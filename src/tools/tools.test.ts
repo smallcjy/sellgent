@@ -1,0 +1,109 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { MockProductStore } from '../mock/mockProductStore.js';
+import { buildRegistry } from './index.js';
+import { updatePriceTool } from './updatePrice.js';
+import { updateStockTool } from './updateStock.js';
+import { queryProductTool } from './queryProduct.js';
+
+async function freshStore(): Promise<MockProductStore> {
+  const store = new MockProductStore();
+  await store.load();
+  return store;
+}
+
+test('注册表含三工具且 kind 正确', () => {
+  const reg = buildRegistry();
+  assert.equal(reg.list().length, 3);
+  assert.equal(reg.get('query_product')!.kind, 'read');
+  assert.equal(reg.get('update_price')!.kind, 'write');
+  assert.equal(reg.get('update_stock')!.kind, 'write');
+});
+
+test('toOpenAITools 不暴露实现细节', () => {
+  const reg = buildRegistry();
+  const tools = reg.toOpenAITools();
+  const json = JSON.stringify(tools);
+  assert.ok(!/mock/i.test(json), '工具 schema 不应含 Mock/ERP 字样');
+  assert.equal(tools.length, 3);
+  assert.equal(tools[0].type, 'function');
+});
+
+test('query_product handler 返回商品', async () => {
+  const store = await freshStore();
+  const p = (await queryProductTool.handler({ productId: 'SKU12345' }, store)) as {
+    price: number;
+  };
+  assert.equal(p.price, 59);
+});
+
+test('query_product 商品不存在抛错', async () => {
+  const store = await freshStore();
+  await assert.rejects(() =>
+    queryProductTool.handler({ productId: 'NOPE' }, store),
+  );
+});
+
+test('update_price schema 拒绝非正价格', () => {
+  assert.ok(updatePriceTool.argsSchema.safeParse({ productId: 'X', newPrice: 0 }).success === false);
+  assert.ok(updatePriceTool.argsSchema.safeParse({ productId: 'X', newPrice: -1 }).success === false);
+  assert.ok(updatePriceTool.argsSchema.safeParse({ productId: 'X', newPrice: 49 }).success === true);
+});
+
+test('update_price schema 拒绝缺参', () => {
+  assert.equal(updatePriceTool.argsSchema.safeParse({ productId: 'X' }).success, false);
+});
+
+test('update_price handler 改价', async () => {
+  const store = await freshStore();
+  const p = (await updatePriceTool.handler(
+    { productId: 'SKU12345', newPrice: 49 },
+    store,
+  )) as { price: number };
+  assert.equal(p.price, 49);
+});
+
+test('update_stock absolute 拒绝负数', () => {
+  const r = updateStockTool.argsSchema.safeParse({
+    productId: 'X',
+    mode: 'absolute',
+    value: -5,
+  });
+  assert.equal(r.success, false);
+});
+
+test('update_stock delta 允许负数', () => {
+  const r = updateStockTool.argsSchema.safeParse({
+    productId: 'X',
+    mode: 'delta',
+    value: -5,
+  });
+  assert.equal(r.success, true);
+});
+
+test('update_stock 拒绝非整数', () => {
+  const r = updateStockTool.argsSchema.safeParse({
+    productId: 'X',
+    mode: 'delta',
+    value: 1.5,
+  });
+  assert.equal(r.success, false);
+});
+
+test('update_stock absolute handler 设绝对值', async () => {
+  const store = await freshStore();
+  const p = (await updateStockTool.handler(
+    { productId: 'SKU67890', mode: 'absolute', value: 100 },
+    store,
+  )) as { stock: number };
+  assert.equal(p.stock, 100);
+});
+
+test('update_stock delta handler 增减', async () => {
+  const store = await freshStore();
+  const p = (await updateStockTool.handler(
+    { productId: 'SKU67890', mode: 'delta', value: 50 },
+    store,
+  )) as { stock: number };
+  assert.equal(p.stock, 95);
+});

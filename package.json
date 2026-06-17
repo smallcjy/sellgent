@@ -1,0 +1,22 @@
+{
+  "name": "ecom-agent",
+  "version": "0.0.1",
+  "description": "电商运营 Agent —— v0.0.1 自研内核（CLI + Mock 执行层）",
+  "type": "module",
+  "scripts": {
+    "start": "tsx src/index.ts",
+    "test": "tsx --test src/**/*.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@playwright/mcp": "^0.0.76",
+    "dotenv": "^16.4.5",
+    "openai": "^4.67.0",
+    "zod": "^3.23.8"
+  },
+  "devDependencies": {
+    "@types/node": "^22.7.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.6.0"
+  }
+}
