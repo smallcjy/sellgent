@@ -4,6 +4,8 @@ import type {
   ChatCompletionTool,
 } from 'openai/resources/chat/completions';
 import type { ToolCall } from '../agent/types.js';
+import { withRetry, type RetryConfig, type RetryInfo } from './retry.js';
+import { consumeStream } from './streamAccumulator.js';
 
 /** LLM 一次返回：文字回复与/或工具调用。 */
 export interface LlmResponse {
@@ -15,71 +17,84 @@ export interface LlmResponse {
   raw: ChatCompletionMessageParam;
 }
 
+/**
+ * 一次 chat 的可选回调 —— 让流式文字与重试进度对用户可见（NF-4.1）。
+ * 全部可选：不传则行为与一次性返回完整响应等价（向后兼容，循环零侵入 NF-6.3）。
+ */
+export interface ChatOptions {
+  /** 流式文字 delta，边到边推给 UI。 */
+  onTextDelta?: (delta: string) => void;
+  /** 每次重试前的进度信息。 */
+  onRetry?: (info: RetryInfo) => void;
+}
+
 /** LLM 客户端接口 —— 便于循环以打桩实现做集成测，不消耗真实 token。 */
 export interface LlmClient {
   chat(
     messages: ChatCompletionMessageParam[],
     tools: ChatCompletionTool[],
+    opts?: ChatOptions,
   ): Promise<LlmResponse>;
 }
 
+/** OpenAiClient 构造参数。base_url / apiKey / model 全从配置注入，不绑定厂商。 */
+export interface OpenAiClientOptions {
+  apiKey: string;
+  baseURL: string;
+  model: string;
+  /** 单次请求超时（毫秒）。归可重试类，复用重试路径。 */
+  timeoutMs: number;
+  /** 重试参数。 */
+  retry: RetryConfig;
+}
+
 /**
- * 基于 openai SDK 的实现。base_url / apiKey / model 全从配置注入（NF-3.1），
- * 不绑定厂商。API 失败 / 超时 / 限流时抛出，由 agent 循环捕获并安全终止（NF-2.1）。
+ * 基于 openai SDK 的实现（NF-3.1，凭证经配置注入）。
+ *
+ * 韧性全部收在客户端内（§2.0）：内部串起
+ *   重试循环（withRetry）→ 原生超时 → 流式累积器（consumeStream）。
+ * 对循环封装为一次 `chat` 调用，返回值仍是收齐的完整 LlmResponse（NF-6.3）。
+ * 重试只包裹 LLM 请求，绝不包裹工具执行（NF-1.1）。
  */
 export class OpenAiClient implements LlmClient {
   private client: OpenAI;
 
-  constructor(
-    private readonly opts: { apiKey: string; baseURL: string; model: string },
-  ) {
+  constructor(private readonly opts: OpenAiClientOptions) {
     this.client = new OpenAI({ apiKey: opts.apiKey, baseURL: opts.baseURL });
   }
 
   async chat(
     messages: ChatCompletionMessageParam[],
     tools: ChatCompletionTool[],
+    opts?: ChatOptions,
   ): Promise<LlmResponse> {
-    const completion = await this.client.chat.completions.create({
-      model: this.opts.model,
-      messages,
-      tools,
-      tool_choice: 'auto',
-    });
+    return withRetry(
+      async () => {
+        const stream = await this.client.chat.completions.create(
+          {
+            model: this.opts.model,
+            messages,
+            tools,
+            tool_choice: 'auto',
+            stream: true, // 流式开
+          },
+          { timeout: this.opts.timeoutMs }, // SDK 原生超时（超时 → 可重试类）
+        );
 
-    // 中转站可能返回不符合 OpenAI 规范的结构（如错误信息塞在 body、HTTP 仍为 200）。
-    // 此时 choices 缺失，原样暴露返回体便于定位，而非抛出无意义的下标错误。
-    const choice = completion?.choices?.[0];
-    if (!choice) {
-      const dump = JSON.stringify(completion);
-      throw new Error(
-        `LLM 返回结构异常：缺少 choices。原始返回：${truncate(dump, 800)}`,
-      );
-    }
-    const msg = choice.message;
-    if (!msg) {
-      throw new Error(
-        `LLM 返回结构异常：choices[0] 缺少 message。原始返回：${truncate(
-          JSON.stringify(completion),
-          800,
-        )}`,
-      );
-    }
+        const response = await consumeStream(stream, opts?.onTextDelta);
 
-    const toolCalls: ToolCall[] = (msg.tool_calls ?? []).map((tc) => ({
-      id: tc.id,
-      name: tc.function.name,
-      rawArguments: tc.function.arguments ?? '',
-    }));
-
-    return {
-      text: msg.content ?? null,
-      toolCalls,
-      raw: msg as ChatCompletionMessageParam,
-    };
+        // 中转站异常防御（迁移自非流式版的等价检查）：流既无文字也无工具调用，
+        // 多半是中转站把错误塞进了 body 而 HTTP 仍为 200。给可定位错误而非静默"完成"。
+        if (response.text == null && response.toolCalls.length === 0) {
+          throw new Error(
+            'LLM returned an empty response (no text and no tool calls); ' +
+              'the upstream relay may have returned an error body with HTTP 200.',
+          );
+        }
+        return response;
+      },
+      this.opts.retry,
+      opts?.onRetry,
+    );
   }
-}
-
-function truncate(s: string, max: number): string {
-  return s.length > max ? s.slice(0, max) + '…(已截断)' : s;
 }

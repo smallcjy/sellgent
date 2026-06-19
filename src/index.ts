@@ -23,7 +23,7 @@ async function main(): Promise<void> {
   const cli = new Cli();
 
   const agent = new Agent({
-    llm: new OpenAiClient(config.llm),
+    llm: new OpenAiClient({ ...config.llm, retry: config.retry }),
     registry: buildRegistry(),
     store,
     log: new OperationLog(config.logFile),
@@ -36,6 +36,6 @@ async function main(): Promise<void> {
 }
 
 main().catch((err) => {
-  console.error('启动失败：', err instanceof Error ? err.message : err);
+  console.error('Startup failed:', err instanceof Error ? err.message : err);
   process.exit(1);
 });

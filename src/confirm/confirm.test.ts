@@ -7,19 +7,19 @@ import {
 } from './confirm.js';
 
 const preview: OperationPreview = {
-  action: '修改价格',
+  action: 'Update price',
   productId: 'SKU12345',
-  productTitle: '男士纯棉短袖T恤 黑色 L',
-  field: '价格',
+  productTitle: "Men's cotton T-shirt, black, L",
+  field: 'Price',
   currentValue: '¥59.00',
   targetValue: '¥49.00',
 };
 
 test('预览含四要素', () => {
   const text = renderPreview(preview);
-  assert.match(text, /修改价格/);
+  assert.match(text, /Update price/);
   assert.match(text, /SKU12345/);
-  assert.match(text, /男士纯棉短袖T恤 黑色 L/);
+  assert.match(text, /Men's cotton T-shirt, black, L/);
   assert.match(text, /¥59\.00.*→.*¥49\.00/);
 });
 

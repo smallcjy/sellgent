@@ -5,6 +5,8 @@ import type { Agent, AgentUI } from '../agent/loop.js';
 /** CLI 交互层：readline 输入指令、展示关键步骤、接确认（NF-4.1）。 */
 export class Cli {
   private rl: Interface;
+  /** 本轮是否已通过流式 delta 打印过文字（用于避免重复整段打印）。 */
+  private streamed = false;
 
   constructor() {
     this.rl = createInterface({ input: stdin, output: stdout });
@@ -13,12 +15,34 @@ export class Cli {
   /** 关键步骤对用户可见（NF-4.1）。注入到 Agent.deps.ui。 */
   buildUI(): AgentUI {
     return {
-      onAssistantText: (t) => console.log(`\n助手：${t}`),
+      // 流式文字增量：不换行、边到边输出。首个 delta 前打一个前缀。
+      onAssistantTextDelta: (d) => {
+        if (!this.streamed) {
+          stdout.write('\nAssistant: ');
+          this.streamed = true;
+        }
+        stdout.write(d);
+      },
+      // 完整文字：流式已逐字打印过则只补一个换行，否则整段打印（向后兼容非流式）。
+      onAssistantText: (t) => {
+        if (this.streamed) {
+          stdout.write('\n');
+          this.streamed = false;
+        } else {
+          console.log(`\nAssistant: ${t}`);
+        }
+      },
       onToolCall: (name, args) =>
-        console.log(`\n[解析出工具调用] ${name} ${JSON.stringify(args)}`),
+        console.log(`\n[tool call] ${name} ${JSON.stringify(args)}`),
       onToolResult: (name, summary) =>
-        console.log(`[执行结果] ${name} → ${summary}`),
-      onNotice: (t) => console.log(`\n[提示] ${t}`),
+        console.log(`[result] ${name} → ${summary}`),
+      onRetry: ({ attempt, max, delayMs, reason }) =>
+        console.log(
+          `\n[retry] attempt ${attempt}/${max} (${reason}), retrying in ${(
+            delayMs / 1000
+          ).toFixed(1)}s…`,
+        ),
+      onNotice: (t) => console.log(`\n[notice] ${t}`),
     };
   }
 
@@ -26,26 +50,27 @@ export class Cli {
   ask = (prompt: string): Promise<string> => this.rl.question(`\n${prompt}`);
 
   async start(agent: Agent): Promise<void> {
-    console.log('电商运营 Agent (v0.0.1) —— 输入指令操作商品。');
-    console.log('示例："查一下 SKU12345"、"把 SKU12345 改成 49 块"、"SKU67890 库存加 50"');
-    console.log('输入 exit / quit 退出。\n');
+    console.log('E-commerce operations agent (v0.0.2) — type an instruction to manage a product.');
+    console.log('Examples: "look up SKU12345", "change SKU12345 to 49", "add 50 to SKU67890 stock"');
+    console.log('Type exit / quit to leave.\n');
 
     const history = agent.createHistory();
 
     try {
       while (true) {
-        const input = (await this.rl.question('你：')).trim();
+        const input = (await this.rl.question('You: ')).trim();
         if (input === '') continue;
         if (input === 'exit' || input === 'quit') break;
 
+        this.streamed = false;
         const result = await agent.runTurn(history, input);
         if (result.stopReason === 'error') {
-          console.log('（本轮因异常已安全终止，可重新输入指令。）');
+          console.log('(This turn ended safely due to an error; you can enter a new instruction.)');
         }
       }
     } finally {
       this.rl.close();
-      console.log('再见。');
+      console.log('Goodbye.');
     }
   }
 }

@@ -2,10 +2,10 @@ import { z } from 'zod';
 import type { Tool } from './registry.js';
 
 const argsSchema = z.object({
-  productId: z.string().min(1, 'productId 不能为空'),
+  productId: z.string().min(1, 'productId must not be empty'),
   newPrice: z
-    .number({ invalid_type_error: 'newPrice 必须是数字' })
-    .positive('价格必须大于 0'),
+    .number({ invalid_type_error: 'newPrice must be a number' })
+    .positive('price must be greater than 0'),
 });
 
 type Args = z.infer<typeof argsSchema>;
@@ -14,7 +14,7 @@ type Args = z.infer<typeof argsSchema>;
 export const updatePriceTool: Tool<Args> = {
   name: 'update_price',
   description:
-    '修改单个商品的价格为指定的新价格（绝对值，单位：元）。这是写操作，执行前会要求用户确认。',
+    'Set the price of a single product to the given new price (absolute value, in yuan). This is a write operation and requires user confirmation before executing.',
   kind: 'write',
   argsSchema,
   jsonSchema: {
@@ -22,11 +22,11 @@ export const updatePriceTool: Tool<Args> = {
     properties: {
       productId: {
         type: 'string',
-        description: '商品的唯一标识 ID，例如 SKU12345',
+        description: 'The unique product identifier, e.g. SKU12345',
       },
       newPrice: {
         type: 'number',
-        description: '新价格，单位元，必须大于 0',
+        description: 'The new price in yuan; must be greater than 0',
         exclusiveMinimum: 0,
       },
     },

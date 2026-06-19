@@ -45,8 +45,10 @@ function collectUI(): AgentUI & { events: string[] } {
   return {
     events,
     onAssistantText: (t) => events.push(`text:${t}`),
+    onAssistantTextDelta: (d) => events.push(`delta:${d}`),
     onToolCall: (n, a) => events.push(`call:${n}:${JSON.stringify(a)}`),
     onToolResult: (n, s) => events.push(`result:${n}:${s}`),
+    onRetry: (i) => events.push(`retry:${i.attempt}/${i.max}`),
     onNotice: (t) => events.push(`notice:${t}`),
   };
 }
@@ -160,7 +162,7 @@ test('参数非法：校验失败不执行，不记日志', async () => {
   await agent.runTurn(agent.createHistory(), '把 SKU12345 改成 -5');
   assert.equal((await store.get('SKU12345'))!.price, 59);
   assert.equal((await readLog()).length, 0); // 校验在确认/日志之前就拦下
-  assert.ok(ui.events.some((e) => e.includes('参数校验失败')));
+  assert.ok(ui.events.some((e) => e.includes('argument validation failed')));
   await cleanup();
 });
 
@@ -170,7 +172,7 @@ test('调用不存在的工具：回写错误，不崩', async () => {
   });
   const r = await agent.runTurn(agent.createHistory(), '删库');
   assert.equal(r.stopReason, 'completed');
-  assert.ok(ui.events.some((e) => e.includes('工具不存在')));
+  assert.ok(ui.events.some((e) => e.includes('Unknown tool')));
   await cleanup();
 });
 
@@ -180,7 +182,7 @@ test('参数非合法 JSON：回写错误，不崩', async () => {
   });
   const r = await agent.runTurn(agent.createHistory(), '查询');
   assert.equal(r.stopReason, 'completed');
-  assert.ok(ui.events.some((e) => e.includes('不是合法 JSON')));
+  assert.ok(ui.events.some((e) => e.includes('not valid JSON')));
   await cleanup();
 });
 
@@ -200,7 +202,7 @@ test('LLM 抛错：安全终止，stopReason=error', async () => {
   });
   const r = await agent.runTurn(agent.createHistory(), '随便');
   assert.equal(r.stopReason, 'error');
-  assert.ok(ui.events.some((e) => e.includes('LLM 调用失败')));
+  assert.ok(ui.events.some((e) => e.includes('LLM request failed')));
 });
 
 test('循环有界：反复调用工具达到 maxRounds 安全终止', async () => {
@@ -211,7 +213,7 @@ test('循环有界：反复调用工具达到 maxRounds 安全终止', async () 
   const { agent, ui, cleanup } = await setup({ script, maxRounds: 3 });
   const r = await agent.runTurn(agent.createHistory(), '一直查');
   assert.equal(r.stopReason, 'max_rounds');
-  assert.ok(ui.events.some((e) => e.includes('最大循环轮数')));
+  assert.ok(ui.events.some((e) => e.includes('maximum number of loop rounds')));
   await cleanup();
 });
 

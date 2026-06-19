@@ -3,16 +3,16 @@ import type { Tool } from './registry.js';
 
 const argsSchema = z
   .object({
-    productId: z.string().min(1, 'productId 不能为空'),
+    productId: z.string().min(1, 'productId must not be empty'),
     mode: z.enum(['absolute', 'delta'], {
-      errorMap: () => ({ message: 'mode 必须是 absolute 或 delta' }),
+      errorMap: () => ({ message: 'mode must be absolute or delta' }),
     }),
     value: z
-      .number({ invalid_type_error: 'value 必须是数字' })
-      .int('库存变更必须是整数'),
+      .number({ invalid_type_error: 'value must be a number' })
+      .int('stock change must be an integer'),
   })
   .refine((a) => a.mode !== 'absolute' || a.value >= 0, {
-    message: '绝对库存不能为负数',
+    message: 'absolute stock cannot be negative',
     path: ['value'],
   });
 
@@ -25,7 +25,7 @@ type Args = z.infer<typeof argsSchema>;
 export const updateStockTool: Tool<Args> = {
   name: 'update_stock',
   description:
-    '修改单个商品的库存。mode=absolute 时将库存设为 value；mode=delta 时在当前库存上增减 value（正数增、负数减）。这是写操作，执行前会要求用户确认。',
+    'Update the stock of a single product. When mode=absolute, set the stock to value; when mode=delta, add value to the current stock (positive increases, negative decreases). This is a write operation and requires user confirmation before executing.',
   kind: 'write',
   argsSchema,
   jsonSchema: {
@@ -33,18 +33,18 @@ export const updateStockTool: Tool<Args> = {
     properties: {
       productId: {
         type: 'string',
-        description: '商品的唯一标识 ID，例如 SKU12345',
+        description: 'The unique product identifier, e.g. SKU12345',
       },
       mode: {
         type: 'string',
         enum: ['absolute', 'delta'],
         description:
-          'absolute=把库存设置为某个绝对值；delta=在当前库存上增减（如“加 50”用 delta + 50，“减 10”用 delta -10）',
+          'absolute=set the stock to an absolute value; delta=add to or subtract from the current stock (e.g. "add 50" uses delta + 50, "subtract 10" uses delta -10)',
       },
       value: {
         type: 'integer',
         description:
-          '库存数量。mode=absolute 时为目标库存（>=0）；mode=delta 时为变更量（可正可负）',
+          'Stock quantity. When mode=absolute, the target stock (>=0); when mode=delta, the change amount (positive or negative)',
       },
     },
     required: ['productId', 'mode', 'value'],

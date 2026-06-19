@@ -28,9 +28,9 @@ export function renderPreview(p: OperationPreview): string {
   const line = '─'.repeat(50);
   return [
     line,
-    `⚠ 待确认操作：${p.action}`,
-    `  商品：${p.productId} · ${p.productTitle}`,
-    `  ${p.field}：${p.currentValue}  →  ${p.targetValue}`,
+    `⚠ Pending operation: ${p.action}`,
+    `  Product: ${p.productId} · ${p.productTitle}`,
+    `  ${p.field}: ${p.currentValue}  →  ${p.targetValue}`,
     line,
   ].join('\n');
 }
@@ -43,7 +43,7 @@ export async function confirmOperation(
   preview: OperationPreview,
   ask: AskFn,
 ): Promise<boolean> {
-  const answer = (await ask(`${renderPreview(preview)}\n确认执行？(y/N)：`))
+  const answer = (await ask(`${renderPreview(preview)}\nConfirm execution? (y/N): `))
     .trim()
     .toLowerCase();
   return answer === 'y' || answer === 'yes';

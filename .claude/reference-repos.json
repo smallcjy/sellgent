@@ -1,0 +1,23 @@
+{
+  "_comment": "参考仓库清单。arch-reference-mining skill 读它来决定去哪个开源/参考项目里挖掘架构借鉴。path 用本机绝对路径。三份源码级调研见 doc/specs/notes/*_build_vs_reuse_study.md。",
+  "repos": [
+    {
+      "path": "C:/D盘/Project/agents/claude-code",
+      "description": "Anthropic 官方 CLI agent（还原后的 TS/TSX 源码）。自研 async generator 状态机循环 + Tool 接口契约 + 多层权限管控 + fail-closed 默认。",
+      "tech_stack": "TypeScript, Node",
+      "good_for": "管控工业化范式、LLM 客户端韧性（重试/退避/超时/流式）、provider-switch、错误分类、并发分区"
+    },
+    {
+      "path": "C:/D盘/Project/agents/openclaw",
+      "description": "TS/Node agent 工具。自研事件流循环 + 双层注册表（API 注册表按协议族分发 wire + 插件契约）+ beforeToolCall/afterToolCall hook。",
+      "tech_stack": "TypeScript, Node",
+      "good_for": "契约/注册表分层、wire 层多 provider 复用、事件流循环、流式事件建模"
+    },
+    {
+      "path": "C:/D盘/Project/agents/OpenHarness",
+      "description": "Python agent 工具。自研单文件 async 循环 + BaseTool(pydantic) + PermissionChecker + 数据驱动探测表，无中间层。轻量落地与 vendor 策略样本。",
+      "tech_stack": "Python",
+      "good_for": "轻量重试/退避落地、错误分类、注入式打桩测试、vendor 策略、流式实现"
+    }
+  ]
+}

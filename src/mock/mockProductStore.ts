@@ -37,7 +37,7 @@ export class MockProductStore implements ProductStore {
   private mustGet(id: string): Product {
     const p = this.products.get(id);
     if (!p) {
-      throw new Error(`商品不存在：${id}`);
+      throw new Error(`Product not found: ${id}`);
     }
     return p;
   }
@@ -59,7 +59,7 @@ export class MockProductStore implements ProductStore {
     const next = p.stock + delta;
     if (next < 0) {
       throw new Error(
-        `库存调整后为负数（当前 ${p.stock}，调整 ${delta}），已拒绝。`,
+        `Stock would become negative (current ${p.stock}, change ${delta}); rejected.`,
       );
     }
     p.stock = next;

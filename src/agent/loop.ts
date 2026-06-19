@@ -10,15 +10,21 @@ import {
 } from '../confirm/confirm.js';
 import { History } from './history.js';
 import type { LoopResult, ToolCall } from './types.js';
+import { classifyLlmError } from '../llm/errors.js';
+import type { RetryInfo } from '../llm/retry.js';
 
 /** UI 回调：让关键步骤对用户可见（NF-4.1）。CLI 注入真实输出，测试注入收集器。 */
 export interface AgentUI {
-  /** LLM 的文字回复。 */
+  /** LLM 的文字回复（非流式或流式收尾的完整文本）。 */
   onAssistantText(text: string): void;
+  /** 流式文字增量，边到边输出（v0.0.2，NF-4.1）。 */
+  onAssistantTextDelta(delta: string): void;
   /** 解析出的工具调用（执行前）。 */
   onToolCall(name: string, args: unknown): void;
   /** 工具执行结果反馈。 */
   onToolResult(name: string, summary: string): void;
+  /** 重试进度（v0.0.2，用户能看到正在重试 NF-4.1）。 */
+  onRetry(info: RetryInfo): void;
   /** 系统提示 / 错误。 */
   onNotice(text: string): void;
 }
@@ -33,12 +39,12 @@ export interface AgentDeps {
   maxRounds: number;
 }
 
-const SYSTEM_PROMPT = `你是一个电商运营助手，帮助用户查询和修改单个商品的价格与库存。
-- 你只能通过提供的工具操作商品，不要假装自己直接改了数据。
-- 改价、改库存属于写操作，系统会在执行前要求用户人工确认，这是正常流程。
-- 如果用户的指令缺少必要信息（比如没说改成多少钱、没说哪个商品），向用户追问澄清，不要猜测参数。
-- 如果商品不存在或操作失败，如实告知用户，不要编造结果。
-- 回复使用简体中文，简洁明了。`;
+const SYSTEM_PROMPT = `You are an e-commerce operations assistant that helps the user query and modify the price and stock of a single product.
+- You can only act on products through the provided tools. Never pretend you changed data directly.
+- Changing price or stock are write operations; the system requires explicit user confirmation before executing them. This is the normal flow.
+- If the user's instruction is missing required information (e.g. the new price, or which product), ask the user to clarify. Do not guess parameters.
+- If a product does not exist or an operation fails, tell the user truthfully. Do not fabricate results.
+- Reply in English, concise and clear.`;
 
 export class Agent {
   private readonly deps: AgentDeps;
@@ -64,12 +70,16 @@ export class Agent {
     for (let round = 1; round <= maxRounds; round++) {
       let response;
       try {
-        response = await llm.chat(history.all(), tools);
+        response = await llm.chat(history.all(), tools, {
+          onTextDelta: (d) => ui.onAssistantTextDelta(d), // 流式文字边到边
+          onRetry: (info) => ui.onRetry(info), // 重试进度可见（NF-4.1）
+        });
       } catch (err) {
-        // LLM API 失败 / 超时 / 限流：提示 + 安全终止本轮，不自动重试（NF-2.1）。
-        const msg = err instanceof Error ? err.message : String(err);
-        ui.onNotice(`LLM 调用失败：${msg}`);
-        return { stopReason: 'error', message: msg };
+        // LLM 请求最终失败（重试耗尽 / 不可重试）：分类给差异化提示后安全终止本轮。
+        // 失败发生在 LLM 请求阶段，根本没走到工具执行（失败安全延续 NF-1.3）。
+        const cls = classifyLlmError(err);
+        ui.onNotice(`LLM request failed [${cls.kind}]: ${cls.message}`);
+        return { stopReason: 'error', message: cls.message };
       }
 
       history.addAssistant(response.raw);
@@ -91,7 +101,9 @@ export class Agent {
     }
 
     // 超过最大轮数兜底（NF-2.2）。
-    ui.onNotice(`已达到最大循环轮数（${maxRounds}），为防止异常循环已安全终止。`);
+    ui.onNotice(
+      `Reached the maximum number of loop rounds (${maxRounds}); stopped safely to prevent an abnormal loop.`,
+    );
     return { stopReason: 'max_rounds' };
   }
 
@@ -110,9 +122,9 @@ export class Agent {
 
     const tool = registry.get(call.name);
     if (!tool) {
-      const msg = `工具不存在：${call.name}`;
+      const msg = `Unknown tool: ${call.name}`;
       ui.onNotice(msg);
-      return `错误：${msg}`;
+      return `Error: ${msg}`;
     }
 
     // 解析 + 校验参数（NF-1.4：非法即回写错误、不执行）。
@@ -120,19 +132,19 @@ export class Agent {
     try {
       args = JSON.parse(call.rawArguments || '{}');
     } catch {
-      const msg = `工具 ${call.name} 的参数不是合法 JSON，已拒绝执行。`;
+      const msg = `Tool ${call.name} arguments are not valid JSON; execution rejected.`;
       ui.onNotice(msg);
-      return `错误：${msg}`;
+      return `Error: ${msg}`;
     }
 
     const parsed = tool.argsSchema.safeParse(args);
     if (!parsed.success) {
       const detail = parsed.error.issues
         .map((i) => `${i.path.join('.') || '(root)'}: ${i.message}`)
-        .join('；');
-      const msg = `工具 ${call.name} 参数校验失败：${detail}`;
+        .join('; ');
+      const msg = `Tool ${call.name} argument validation failed: ${detail}`;
       ui.onNotice(msg);
-      return `错误：${msg}（请向用户澄清后重试，不要猜测参数）`;
+      return `Error: ${msg} (ask the user to clarify before retrying; do not guess parameters)`;
     }
 
     ui.onToolCall(call.name, parsed.data);
@@ -153,8 +165,8 @@ export class Agent {
       return text;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      ui.onToolResult(tool.name, `失败：${msg}`);
-      return `错误：${msg}`;
+      ui.onToolResult(tool.name, `Failed: ${msg}`);
+      return `Error: ${msg}`;
     }
   }
 
@@ -173,8 +185,8 @@ export class Agent {
     const productId = args.productId as string;
     const current = await store.get(productId);
     if (!current) {
-      const msg = `商品不存在：${productId}`;
-      ui.onToolResult(tool.name, `失败：${msg}`);
+      const msg = `Product not found: ${productId}`;
+      ui.onToolResult(tool.name, `Failed: ${msg}`);
       await log.append({
         timestamp: new Date().toISOString(),
         rawInstruction,
@@ -184,7 +196,7 @@ export class Agent {
         status: 'failed',
         error: msg,
       });
-      return `错误：${msg}`;
+      return `Error: ${msg}`;
     }
 
     const preview = buildPreview(tool.name, args, current);
@@ -192,7 +204,7 @@ export class Agent {
     const confirmed = await confirmOperation(preview, ask);
     if (!confirmed) {
       // 取消：零副作用（NF-1.3），仍记日志（NF-4.2）。
-      ui.onToolResult(tool.name, '用户已取消，未做任何修改。');
+      ui.onToolResult(tool.name, 'Cancelled by user; no changes made.');
       await log.append({
         timestamp: new Date().toISOString(),
         rawInstruction,
@@ -201,13 +213,13 @@ export class Agent {
         after: snapshot(current),
         status: 'cancelled',
       });
-      return '用户已取消该操作，未做任何修改。';
+      return 'The user cancelled this operation; no changes were made.';
     }
 
     // 确认后执行。
     try {
       const updated = (await tool.handler(args, store)) as Product;
-      const text = `已执行：${JSON.stringify(updated)}`;
+      const text = `Executed: ${JSON.stringify(updated)}`;
       ui.onToolResult(tool.name, text);
       await log.append({
         timestamp: new Date().toISOString(),
@@ -220,7 +232,7 @@ export class Agent {
       return text;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      ui.onToolResult(tool.name, `失败：${msg}`);
+      ui.onToolResult(tool.name, `Failed: ${msg}`);
       await log.append({
         timestamp: new Date().toISOString(),
         rawInstruction,
@@ -230,7 +242,7 @@ export class Agent {
         status: 'failed',
         error: msg,
       });
-      return `错误：${msg}`;
+      return `Error: ${msg}`;
     }
   }
 }
@@ -247,10 +259,10 @@ function buildPreview(
 ): OperationPreview {
   if (toolName === 'update_price') {
     return {
-      action: '修改价格',
+      action: 'Update price',
       productId: current.id,
       productTitle: current.title,
-      field: '价格',
+      field: 'Price',
       currentValue: `¥${current.price.toFixed(2)}`,
       targetValue: `¥${Number(args.newPrice).toFixed(2)}`,
     };
@@ -261,12 +273,12 @@ function buildPreview(
         ? Number(args.value)
         : current.stock + Number(args.value);
     return {
-      action: '修改库存',
+      action: 'Update stock',
       productId: current.id,
       productTitle: current.title,
-      field: '库存',
-      currentValue: `${current.stock} 件`,
-      targetValue: `${target} 件`,
+      field: 'Stock',
+      currentValue: `${current.stock} units`,
+      targetValue: `${target} units`,
     };
   }
   // 兜底：未知写工具仍给出可读预览。
@@ -274,7 +286,7 @@ function buildPreview(
     action: toolName,
     productId: current.id,
     productTitle: current.title,
-    field: '值',
+    field: 'Value',
     currentValue: JSON.stringify(snapshot(current)),
     targetValue: JSON.stringify(args),
   };

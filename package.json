@@ -1,7 +1,7 @@
 {
   "name": "ecom-agent",
-  "version": "0.0.1",
-  "description": "电商运营 Agent —— v0.0.1 自研内核（CLI + Mock 执行层）",
+  "version": "0.0.2",
+  "description": "电商运营 Agent —— v0.0.2 接入层加厚（重试 / 超时 / 流式 / 错误分类）",
   "type": "module",
   "scripts": {
     "start": "tsx src/index.ts",

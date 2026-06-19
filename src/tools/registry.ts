@@ -26,7 +26,7 @@ export class ToolRegistry {
 
   register<A>(tool: Tool<A>): void {
     if (this.tools.has(tool.name)) {
-      throw new Error(`工具重复注册：${tool.name}`);
+      throw new Error(`Tool already registered: ${tool.name}`);
     }
     this.tools.set(tool.name, tool);
   }
