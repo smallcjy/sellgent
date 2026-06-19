@@ -1,8 +1,9 @@
-import { loadConfig } from './config/config.js';
+import { loadConfig, contextBudget } from './config/config.js';
 import { OpenAiClient } from './llm/client.js';
 import { buildRegistry } from './tools/index.js';
 import { MockProductStore } from './mock/mockProductStore.js';
 import { OperationLog } from './logging/operationLog.js';
+import { JsonlSessionStore } from './session/jsonlSessionStore.js';
 import { Agent } from './agent/loop.js';
 import { Cli } from './cli/cli.js';
 
@@ -21,6 +22,7 @@ async function main(): Promise<void> {
   await store.load();
 
   const cli = new Cli();
+  const sessionStore = new JsonlSessionStore(config.session.sessionFile);
 
   const agent = new Agent({
     llm: new OpenAiClient({ ...config.llm, retry: config.retry }),
@@ -30,9 +32,13 @@ async function main(): Promise<void> {
     ask: cli.ask,
     ui: cli.buildUI(),
     maxRounds: config.maxRounds,
+    sessionStore,
+    budget: contextBudget(config.session),
+    minKeepTurns: config.session.minKeepTurns,
+    charsPerToken: config.session.charsPerToken,
   });
 
-  await cli.start(agent);
+  await cli.start(agent, sessionStore);
 }
 
 main().catch((err) => {

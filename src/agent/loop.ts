@@ -1,4 +1,5 @@
 import type { LlmClient } from '../llm/client.js';
+import type { ChatCompletionMessageParam } from 'openai/resources/chat/completions';
 import type { ToolRegistry, Tool } from '../tools/registry.js';
 import type { ProductStore } from '../domain/productStore.js';
 import type { Product } from '../domain/product.js';
@@ -10,7 +11,8 @@ import {
   type BatchChoice,
   type OperationPreview,
 } from '../confirm/confirm.js';
-import { History } from './history.js';
+import { Session } from './history.js';
+import type { SessionStore } from '../session/sessionStore.js';
 import type { LoopResult, PreparedCall, ToolCall } from './types.js';
 import { classifyLlmError } from '../llm/errors.js';
 import type { RetryInfo } from '../llm/retry.js';
@@ -39,6 +41,14 @@ export interface AgentDeps {
   ask: AskFn;
   ui: AgentUI;
   maxRounds: number;
+  /** 会话存储（v0.0.4）：每轮结束追加落盘，使进程退出后可恢复（NF-2.2）。 */
+  sessionStore: SessionStore;
+  /** 上下文 token 预算 = 窗口 − 输出安全余量（v0.0.4，实现计划 §4.6）。 */
+  budget: number;
+  /** 至少保留的最近回合数（v0.0.4）。 */
+  minKeepTurns: number;
+  /** 字符折算系数（v0.0.4），透传给裁剪估算。 */
+  charsPerToken: number;
 }
 
 const SYSTEM_PROMPT = `You are an e-commerce operations assistant that helps the user query and modify the price and stock of a single product.
@@ -55,24 +65,44 @@ export class Agent {
     this.deps = deps;
   }
 
-  /** 创建一段新会话的历史（多轮共享一个 History 实例）。 */
-  createHistory(): History {
-    return new History(SYSTEM_PROMPT);
+  /** 创建一段新会话（仅 system；多轮共享一个 Session 实例）。 */
+  createSession(): Session {
+    return Session.create(SYSTEM_PROMPT);
+  }
+
+  /**
+   * 从盘恢复的全量历史重建会话（v0.0.4）。
+   * 以当前 SYSTEM_PROMPT 为准替换历史里的旧 system（防版本间 system 变更，实现计划 §4.4）。
+   */
+  restoreSession(messages: ChatCompletionMessageParam[]): Session {
+    return Session.restore(SYSTEM_PROMPT, messages);
   }
 
   /**
    * 处理用户一条指令，跑 agent 循环直到 LLM 不再调用工具或触发兜底（NF-2.2）。
    * @param rawInstruction 本轮用户原始自然语言指令（用于日志）。
    */
-  async runTurn(history: History, rawInstruction: string): Promise<LoopResult> {
-    const { llm, registry, ui, maxRounds } = this.deps;
-    history.addUser(rawInstruction);
+  async runTurn(session: Session, rawInstruction: string): Promise<LoopResult> {
+    const { llm, registry, ui, maxRounds, budget, minKeepTurns, charsPerToken } =
+      this.deps;
+    session.addUser(rawInstruction);
     const tools = registry.toOpenAITools();
 
     for (let round = 1; round <= maxRounds; round++) {
+      // 发往 LLM 的视图 = 按 token 预算裁剪全量历史（裁剪只改视图、不改 full，NF-1.1）。
+      const { view, trimmed } = session.viewForLlm({
+        budget,
+        minKeepTurns,
+        charsPerToken,
+      });
+      if (trimmed) {
+        // 裁剪可见（NF-4.1）：仅首次触发或每轮提示均可，这里每轮裁剪都提示一次。
+        ui.onNotice('Trimmed early history to fit the context budget.');
+      }
+
       let response;
       try {
-        response = await llm.chat(history.all(), tools, {
+        response = await llm.chat(view, tools, {
           onTextDelta: (d) => ui.onAssistantTextDelta(d), // 流式文字边到边
           onRetry: (info) => ui.onRetry(info), // 重试进度可见（NF-4.1）
         });
@@ -81,10 +111,12 @@ export class Agent {
         // 失败发生在 LLM 请求阶段，根本没走到工具执行（失败安全延续 NF-1.3）。
         const cls = classifyLlmError(err);
         ui.onNotice(`LLM request failed [${cls.kind}]: ${cls.message}`);
+        // 即便本轮异常终止，已进 full 的本轮新增消息仍落盘（崩溃可恢复 NF-2.2）。
+        await this.persistTurn(session);
         return { stopReason: 'error', message: cls.message };
       }
 
-      history.addAssistant(response.raw);
+      session.addAssistant(response.raw);
 
       if (response.text) {
         ui.onAssistantText(response.text);
@@ -92,18 +124,34 @@ export class Agent {
 
       // 停止条件：LLM 不再调用工具 → 正常终止。
       if (response.toolCalls.length === 0) {
+        await this.persistTurn(session);
         return { stopReason: 'completed' };
       }
 
-      // ── 一轮内分派（v0.0.3 主角，实现计划 §4.1）：准备 → 分区 → 读并行 / 写串行 → 保序回写 ──
-      await this.dispatchTurn(response.toolCalls, history, rawInstruction);
+      // ── 一轮内分派（v0.0.3 主角）：准备 → 分区 → 读并行 / 写串行 → 保序回写 ──
+      await this.dispatchTurn(response.toolCalls, session, rawInstruction);
     }
 
     // 超过最大轮数兜底（NF-2.2）。
     ui.onNotice(
       `Reached the maximum number of loop rounds (${maxRounds}); stopped safely to prevent an abnormal loop.`,
     );
+    await this.persistTurn(session);
     return { stopReason: 'max_rounds' };
+  }
+
+  /**
+   * 落盘本轮新增消息（每轮结束 / 异常终止时调用，append-only，NF-2.2）。
+   * 落盘失败安全（NF-1.4）：发提示但不中断、不触发任何写重放——落盘是会话状态层的副作用。
+   */
+  private async persistTurn(session: Session): Promise<void> {
+    const pending = session.pendingAppend();
+    if (pending.length === 0) return;
+    try {
+      await this.deps.sessionStore.append(pending);
+    } catch {
+      this.deps.ui.onNotice('Failed to persist session; continuing in-memory.');
+    }
   }
 
   /**
@@ -113,7 +161,7 @@ export class Agent {
    */
   private async dispatchTurn(
     toolCalls: ToolCall[],
-    history: History,
+    session: Session,
     rawInstruction: string,
   ): Promise<void> {
     // ── 1) 准备：逐个解析 + 校验，决定 kind 或产出即时错误（不执行任何工具）。
@@ -154,7 +202,7 @@ export class Agent {
 
     // ── 4) 按 LLM 原始顺序保序回写（不串号、不丢项，NF-2.1）。
     for (const call of toolCalls) {
-      history.addToolResult(
+      session.addToolResult(
         call.id,
         results.get(call.id) ?? 'Error: no result produced.',
       );

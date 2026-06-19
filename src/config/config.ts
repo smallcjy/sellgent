@@ -15,8 +15,24 @@ export interface Config {
   };
   /** 重试参数（v0.0.2 新增韧性层）。 */
   retry: RetryConfig;
+  /** 会话状态 / 上下文管理参数（v0.0.4）。 */
+  session: SessionConfig;
   maxRounds: number;
   logFile: string;
+}
+
+/** 会话状态层配置（v0.0.4，实现计划 §4.6）。预算 = 窗口 − 输出安全余量。 */
+export interface SessionConfig {
+  /** 上下文窗口 token 数。 */
+  contextWindowTokens: number;
+  /** 输出安全余量 token 数（为本轮模型输出留空间）。 */
+  outputReserveTokens: number;
+  /** 至少保留的最近回合数（即便单回合超预算也保，避免发空）。 */
+  minKeepTurns: number;
+  /** 字符折算系数（约 N 字符 / token）。 */
+  charsPerToken: number;
+  /** 会话落盘文件路径。 */
+  sessionFile: string;
 }
 
 function required(name: string): string {
@@ -50,7 +66,19 @@ export function loadConfig(): Config {
       baseDelayMs: numberEnv('RETRY_BASE_DELAY_MS', 1000),
       maxDelayMs: numberEnv('RETRY_MAX_DELAY_MS', 30000),
     },
+    session: {
+      contextWindowTokens: numberEnv('SESSION_CONTEXT_WINDOW_TOKENS', 32000),
+      outputReserveTokens: numberEnv('SESSION_OUTPUT_RESERVE_TOKENS', 8000),
+      minKeepTurns: numberEnv('SESSION_MIN_KEEP_TURNS', 2),
+      charsPerToken: numberEnv('SESSION_CHARS_PER_TOKEN', 4),
+      sessionFile: process.env.SESSION_FILE ?? 'sessions/last.jsonl',
+    },
     maxRounds: numberEnv('MAX_ROUNDS', 10),
     logFile: process.env.LOG_FILE ?? 'logs/operations.jsonl',
   };
+}
+
+/** 上下文 token 预算 = max(0, 窗口 − 输出安全余量)（实现计划 §4.6）。 */
+export function contextBudget(session: SessionConfig): number {
+  return Math.max(0, session.contextWindowTokens - session.outputReserveTokens);
 }

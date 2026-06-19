@@ -7,6 +7,7 @@ node_modules/
 # 运行期产物
 logs/
 *.log
+sessions/
 
 # 构建产物
 dist/

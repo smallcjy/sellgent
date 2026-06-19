@@ -1,7 +1,7 @@
 {
   "name": "ecom-agent",
-  "version": "0.0.3",
-  "description": "电商运营 Agent —— v0.0.3 循环层一轮内分派（读并行 / 写串行批量确认）",
+  "version": "0.0.4",
+  "description": "电商运营 Agent —— v0.0.4 会话状态层（按 token 预算裁剪发往 LLM 的视图 + 会话历史 JSONL 持久化与恢复）",
   "type": "module",
   "scripts": {
     "start": "tsx src/index.ts",

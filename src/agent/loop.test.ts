@@ -9,6 +9,23 @@ import type { ToolCall } from './types.js';
 import { MockProductStore } from '../mock/mockProductStore.js';
 import { buildRegistry } from '../tools/index.js';
 import { OperationLog, type OperationLogEntry } from '../logging/operationLog.js';
+import type { SessionStore } from '../session/sessionStore.js';
+import type { ChatCompletionMessageParam } from 'openai/resources/chat/completions';
+
+/** 内存会话存储桩：集成测里不落真盘，仅收集 append 的消息。 */
+class MemorySessionStore implements SessionStore {
+  appended: ChatCompletionMessageParam[] = [];
+  async exists(): Promise<boolean> {
+    return false;
+  }
+  async load(): Promise<ChatCompletionMessageParam[] | null> {
+    return null;
+  }
+  async append(messages: ChatCompletionMessageParam[]): Promise<void> {
+    this.appended.push(...messages);
+  }
+  async archive(): Promise<void> {}
+}
 
 /** 打桩 LLM：按预设脚本逐轮返回，不消耗真实 token。 */
 class StubLlm implements LlmClient {
@@ -72,6 +89,10 @@ async function setup(opts: {
     ask: opts.ask ?? (async () => 'n'),
     ui,
     maxRounds: opts.maxRounds ?? 10,
+    sessionStore: new MemorySessionStore(),
+    budget: Number.POSITIVE_INFINITY, // 既有用例不测裁剪：预算无限 → 永不裁剪
+    minKeepTurns: 2,
+    charsPerToken: 4,
   });
   const readLog = async (): Promise<OperationLogEntry[]> => {
     try {
@@ -102,7 +123,7 @@ test('查询商品：read 工具直接执行，无确认，不记日志', async 
       { text: '该商品价格 ¥59，库存 120 件。' },
     ],
   });
-  const r = await agent.runTurn(agent.createHistory(), '查一下 SKU12345');
+  const r = await agent.runTurn(agent.createSession(), '查一下 SKU12345');
   assert.equal(r.stopReason, 'completed');
   assert.ok(ui.events.some((e) => e.startsWith('result:query_product:')));
   assert.equal((await readLog()).length, 0); // read 不记日志
@@ -114,7 +135,7 @@ test('改价：确认后执行，store 更新，日志 executed', async () => {
     script: [{ toolCalls: [call('c1', 'update_price', { productId: 'SKU12345', newPrice: 49 })] }],
     ask: async () => 'y',
   });
-  const r = await agent.runTurn(agent.createHistory(), '把 SKU12345 改成 49 块');
+  const r = await agent.runTurn(agent.createSession(), '把 SKU12345 改成 49 块');
   assert.equal(r.stopReason, 'completed');
   assert.equal((await store.get('SKU12345'))!.price, 49);
   const logs = await readLog();
@@ -130,7 +151,7 @@ test('改库存 delta：确认后执行', async () => {
     script: [{ toolCalls: [call('c1', 'update_stock', { productId: 'SKU67890', mode: 'delta', value: 50 })] }],
     ask: async () => 'y',
   });
-  await agent.runTurn(agent.createHistory(), 'SKU67890 库存加 50');
+  await agent.runTurn(agent.createSession(), 'SKU67890 库存加 50');
   assert.equal((await store.get('SKU67890'))!.stock, 95);
   assert.equal((await readLog())[0].status, 'executed');
   await cleanup();
@@ -141,7 +162,7 @@ test('取消：store 零变更，日志 cancelled', async () => {
     script: [{ toolCalls: [call('c1', 'update_price', { productId: 'SKU12345', newPrice: 49 })] }],
     ask: async () => 'n',
   });
-  await agent.runTurn(agent.createHistory(), '把 SKU12345 改成 49 块');
+  await agent.runTurn(agent.createSession(), '把 SKU12345 改成 49 块');
   assert.equal((await store.get('SKU12345'))!.price, 59); // 不变
   const logs = await readLog();
   assert.equal(logs[0].status, 'cancelled');
@@ -154,7 +175,7 @@ test('商品不存在：写操作不执行，日志 failed', async () => {
     script: [{ toolCalls: [call('c1', 'update_price', { productId: 'NOPE', newPrice: 49 })] }],
     ask: async () => 'y', // 即便确认也不应执行（商品不存在，确认前就拦截）
   });
-  await agent.runTurn(agent.createHistory(), '把 NOPE 改成 49');
+  await agent.runTurn(agent.createSession(), '把 NOPE 改成 49');
   const logs = await readLog();
   assert.equal(logs[0].status, 'failed');
   await cleanup();
@@ -165,7 +186,7 @@ test('参数非法：校验失败不执行，不记日志', async () => {
     script: [{ toolCalls: [call('c1', 'update_price', { productId: 'SKU12345', newPrice: -5 })] }],
     ask: async () => 'y',
   });
-  await agent.runTurn(agent.createHistory(), '把 SKU12345 改成 -5');
+  await agent.runTurn(agent.createSession(), '把 SKU12345 改成 -5');
   assert.equal((await store.get('SKU12345'))!.price, 59);
   assert.equal((await readLog()).length, 0); // 校验在确认/日志之前就拦下
   assert.ok(ui.events.some((e) => e.includes('argument validation failed')));
@@ -176,7 +197,7 @@ test('调用不存在的工具：回写错误，不崩', async () => {
   const { agent, ui, cleanup } = await setup({
     script: [{ toolCalls: [call('c1', 'delete_everything', {})] }],
   });
-  const r = await agent.runTurn(agent.createHistory(), '删库');
+  const r = await agent.runTurn(agent.createSession(), '删库');
   assert.equal(r.stopReason, 'completed');
   assert.ok(ui.events.some((e) => e.includes('Unknown tool')));
   await cleanup();
@@ -186,7 +207,7 @@ test('参数非合法 JSON：回写错误，不崩', async () => {
   const { agent, ui, cleanup } = await setup({
     script: [{ toolCalls: [{ id: 'c1', name: 'query_product', rawArguments: '{bad json' }] }],
   });
-  const r = await agent.runTurn(agent.createHistory(), '查询');
+  const r = await agent.runTurn(agent.createSession(), '查询');
   assert.equal(r.stopReason, 'completed');
   assert.ok(ui.events.some((e) => e.includes('not valid JSON')));
   await cleanup();
@@ -205,8 +226,12 @@ test('LLM 抛错：安全终止，stopReason=error', async () => {
     ask: async () => 'y',
     ui,
     maxRounds: 10,
+    sessionStore: new MemorySessionStore(),
+    budget: Number.POSITIVE_INFINITY,
+    minKeepTurns: 2,
+    charsPerToken: 4,
   });
-  const r = await agent.runTurn(agent.createHistory(), '随便');
+  const r = await agent.runTurn(agent.createSession(), '随便');
   assert.equal(r.stopReason, 'error');
   assert.ok(ui.events.some((e) => e.includes('LLM request failed')));
 });
@@ -217,7 +242,7 @@ test('循环有界：反复调用工具达到 maxRounds 安全终止', async () 
     toolCalls: [call('c', 'query_product', { productId: 'SKU12345' })],
   }));
   const { agent, ui, cleanup } = await setup({ script, maxRounds: 3 });
-  const r = await agent.runTurn(agent.createHistory(), '一直查');
+  const r = await agent.runTurn(agent.createSession(), '一直查');
   assert.equal(r.stopReason, 'max_rounds');
   assert.ok(ui.events.some((e) => e.includes('maximum number of loop rounds')));
   await cleanup();
@@ -237,7 +262,7 @@ test('多轮：连续两个写操作走批量确认，approve all 各落地一�
     ],
     ask: async () => { asks++; return 'a'; },
   });
-  await agent.runTurn(agent.createHistory(), '把两个都降价');
+  await agent.runTurn(agent.createSession(), '把两个都降价');
   assert.equal(asks, 1); // 批量只问一次（approve all）
   assert.equal((await store.get('SKU12345'))!.price, 49);
   assert.equal((await store.get('SKU67890'))!.price, 99);
@@ -262,7 +287,7 @@ test('验收1 一轮多查询：结果各对应正确商品、id 不串号、无
       { text: 'Here are the three products.' },
     ],
   });
-  const history = agent.createHistory();
+  const history = agent.createSession();
   const r = await agent.runTurn(history, '看看三个商品');
   assert.equal(r.stopReason, 'completed');
   // 每个 id 都有且仅有一条 tool 结果，内容对应正确商品（不串号 NF-2.1）。
@@ -291,7 +316,7 @@ test('验收1/5(读侧) 一轮多查询含不存在商品：其余正确、失�
       { text: 'done' },
     ],
   });
-  const history = agent.createHistory();
+  const history = agent.createSession();
   const r = await agent.runTurn(history, '查三个其中一个不存在');
   assert.equal(r.stopReason, 'completed');
   const byId = new Map(
@@ -319,7 +344,7 @@ test('验收2/7 批量改价 approve all：汇总含旧→新、各落地、各�
     ],
     ask: async (p) => { askLog.push(p); return 'a'; },
   });
-  await agent.runTurn(agent.createHistory(), '三个都降到 39');
+  await agent.runTurn(agent.createSession(), '三个都降到 39');
   // 汇总披露：批量 prompt 含每项旧值→新值（NF-1.1）。
   assert.equal(askLog.length, 1); // 一次批量汇总
   assert.match(askLog[0], /59.*→.*39/);
@@ -349,7 +374,7 @@ test('验收3 批量改价 review each：某项取消、其余确认、取消项
     // 先选 review each，再逐项 y / n / y。
     ask: scriptedAsk(['r', 'y', 'n', 'y']),
   });
-  await agent.runTurn(agent.createHistory(), '逐个看着改');
+  await agent.runTurn(agent.createSession(), '逐个看着改');
   assert.equal((await store.get('SKU12345'))!.price, 39); // 确认
   assert.equal((await store.get('SKU67890'))!.price, 129); // 取消 → 原价不变
   assert.equal((await store.get('SKU24680'))!.price, 39); // 确认
@@ -373,7 +398,7 @@ test('验收4 整批 cancel：所有商品不变、无 executed 日志', async (
     ],
     ask: async () => 'c',
   });
-  await agent.runTurn(agent.createHistory(), '算了别改');
+  await agent.runTurn(agent.createSession(), '算了别改');
   assert.equal((await store.get('SKU12345'))!.price, 59);
   assert.equal((await store.get('SKU67890'))!.price, 129);
   const logs = await readLog();
@@ -395,7 +420,7 @@ test('验收5 部分失败不污染：某项商品不存在，其余落地、各
     ],
     ask: async () => 'a',
   });
-  const history = agent.createHistory();
+  const history = agent.createSession();
   const r = await agent.runTurn(history, '三个其中一个不存在');
   assert.equal(r.stopReason, 'completed'); // 不崩
   assert.equal((await store.get('SKU12345'))!.price, 39); // 落地
@@ -447,7 +472,7 @@ test('验收6 读写混合分区：读并行、写串行确认、无并行写、
       ],
       ask: async () => 'a',
     });
-    await agent.runTurn(agent.createHistory(), '查两个并都改价');
+    await agent.runTurn(agent.createSession(), '查两个并都改价');
     assert.equal(overlapDetected, false); // 无并行写（NF-1.2 / NF-5.2）
     assert.equal((await store.get('SKU12345'))!.price, 39);
     assert.equal((await store.get('SKU67890'))!.price, 39);
@@ -479,7 +504,7 @@ test('验收7 门控不被批量破坏：cancel 时写 handler 零调用（无�
       ],
       ask: async () => 'c', // 整批取消
     });
-    await agent.runTurn(agent.createHistory(), '都别改');
+    await agent.runTurn(agent.createSession(), '都别改');
     assert.equal(writeCalls, 0); // 未确认 → store 写零次（不变量 1）
     await cleanup();
   } finally {
