@@ -2,6 +2,8 @@
  * 内核类型 —— agent 循环、工具调用、停止条件相关。
  */
 
+import type { Tool } from '../tools/registry.js';
+
 /** LLM 请求执行的一次工具调用。 */
 export interface ToolCall {
   /** OpenAI 工具调用 ID，回写结果时需对应。 */
@@ -30,3 +32,13 @@ export interface LoopResult {
   /** 终止时给用户的提示文本（若有）。 */
   message?: string;
 }
+
+/**
+ * 一个 tool_call 经「准备段」（解析 + 校验）后的结果（v0.0.3，实现计划 §4.2）。
+ * - ok=true：可执行，带解析好的 tool 与 args，供分区按 kind 归类；
+ * - ok=false：非法 / 未知 / 校验失败，直接落为即时错误结果，不进读 / 写批（NF-1.4）。
+ * 准备段不触达任何工具执行，故失败安全天然成立。
+ */
+export type PreparedCall =
+  | { ok: true; id: string; tool: Tool<any>; args: any }
+  | { ok: false; id: string; error: string };

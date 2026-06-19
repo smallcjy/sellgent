@@ -5,11 +5,13 @@ import type { Product } from '../domain/product.js';
 import { OperationLog } from '../logging/operationLog.js';
 import {
   confirmOperation,
+  askBatchChoice,
   type AskFn,
+  type BatchChoice,
   type OperationPreview,
 } from '../confirm/confirm.js';
 import { History } from './history.js';
-import type { LoopResult, ToolCall } from './types.js';
+import type { LoopResult, PreparedCall, ToolCall } from './types.js';
 import { classifyLlmError } from '../llm/errors.js';
 import type { RetryInfo } from '../llm/retry.js';
 
@@ -93,11 +95,8 @@ export class Agent {
         return { stopReason: 'completed' };
       }
 
-      // 逐个执行工具调用（写类逐个拦截确认，NF-1.1 判据）。
-      for (const call of response.toolCalls) {
-        const resultText = await this.executeToolCall(call, rawInstruction);
-        history.addToolResult(call.id, resultText);
-      }
+      // ── 一轮内分派（v0.0.3 主角，实现计划 §4.1）：准备 → 分区 → 读并行 / 写串行 → 保序回写 ──
+      await this.dispatchTurn(response.toolCalls, history, rawInstruction);
     }
 
     // 超过最大轮数兜底（NF-2.2）。
@@ -108,54 +107,102 @@ export class Agent {
   }
 
   /**
-   * 执行单个工具调用。这是工具执行的唯一通路：
-   * - read 工具直接执行；
-   * - write 工具强制走确认节点（NF-1.1，无绕过路径）。
-   * 任一步异常都被捕获并作为结构化结果回写（NF-2.1，不崩、不乱写）。
-   * 返回写回历史的结果文本。
+   * 一轮内分派（实现计划 §4.1）：准备 → 分区 → 读并行 / 写串行批确认 → 保序回写。
+   * 仿 claude-code「prepare 串行 → 按属性分区 → 读并发 / 写串行」与 openclaw
+   * 「准备阶段串行、执行阶段并发、结果按原始顺序回写」。
    */
-  private async executeToolCall(
-    call: ToolCall,
+  private async dispatchTurn(
+    toolCalls: ToolCall[],
+    history: History,
     rawInstruction: string,
-  ): Promise<string> {
+  ): Promise<void> {
+    // ── 1) 准备：逐个解析 + 校验，决定 kind 或产出即时错误（不执行任何工具）。
+    //    准备阶段串行、廉价；非法项（未知工具 / 坏 JSON / 校验失败）直接落为错误结果，
+    //    不进入读 / 写批（NF-1.4：异常默认不执行任何写）。
+    const prepared: PreparedCall[] = [];
+    for (const call of toolCalls) {
+      prepared.push(await this.prepareCall(call));
+    }
+
+    // ── 2) 分区：按 tool.kind 归类，不依赖 LLM 返回顺序（需求 §2.2）。
+    const reads = prepared.filter(
+      (p): p is Extract<PreparedCall, { ok: true }> =>
+        p.ok && p.tool.kind === 'read',
+    );
+    const writes = prepared.filter(
+      (p): p is Extract<PreparedCall, { ok: true }> =>
+        p.ok && p.tool.kind === 'write',
+    );
+
+    // results 是单一收口：成功 / 失败 / 取消 / 即时错误都写进同一个 Map。
+    const results = new Map<string, string>();
+    for (const p of prepared) {
+      if (!p.ok) results.set(p.id, p.error); // 即时错误先入
+    }
+
+    // ── 3a) 只读并行：executeRead 是 total 函数（内部 try/catch，永不 throw），
+    //        故 Promise.all 不会因单项失败整体 reject——失败隔离（NF-2.2）。
+    //        本版不设并发上限（Mock 无压力、只读无副作用）；接真实 ERP 时按需加 limit。
+    await Promise.all(
+      reads.map(async (r) => {
+        results.set(r.id, await this.executeRead(r.tool, r.args));
+      }),
+    );
+
+    // ── 3b) 写串行 + 批量确认：绝不并行写（NF-1.2 / NF-5.2）。
+    await this.executeWriteBatch(writes, rawInstruction, results);
+
+    // ── 4) 按 LLM 原始顺序保序回写（不串号、不丢项，NF-2.1）。
+    for (const call of toolCalls) {
+      history.addToolResult(
+        call.id,
+        results.get(call.id) ?? 'Error: no result produced.',
+      );
+    }
+  }
+
+  /**
+   * 准备段（实现计划 §4.2）：解析 + 校验，产出可执行的 PreparedCall 或即时错误。
+   * 不执行任何工具——让分区能在执行前拿到 kind（NF-1.4 失败安全在此天然成立）。
+   */
+  private async prepareCall(call: ToolCall): Promise<PreparedCall> {
     const { registry, ui } = this.deps;
 
     const tool = registry.get(call.name);
     if (!tool) {
       const msg = `Unknown tool: ${call.name}`;
       ui.onNotice(msg);
-      return `Error: ${msg}`;
+      return { ok: false, id: call.id, error: `Error: ${msg}` };
     }
 
-    // 解析 + 校验参数（NF-1.4：非法即回写错误、不执行）。
-    let args: unknown;
+    let raw: unknown;
     try {
-      args = JSON.parse(call.rawArguments || '{}');
+      raw = JSON.parse(call.rawArguments || '{}');
     } catch {
       const msg = `Tool ${call.name} arguments are not valid JSON; execution rejected.`;
       ui.onNotice(msg);
-      return `Error: ${msg}`;
+      return { ok: false, id: call.id, error: `Error: ${msg}` };
     }
 
-    const parsed = tool.argsSchema.safeParse(args);
+    const parsed = tool.argsSchema.safeParse(raw);
     if (!parsed.success) {
       const detail = parsed.error.issues
         .map((i) => `${i.path.join('.') || '(root)'}: ${i.message}`)
         .join('; ');
       const msg = `Tool ${call.name} argument validation failed: ${detail}`;
       ui.onNotice(msg);
-      return `Error: ${msg} (ask the user to clarify before retrying; do not guess parameters)`;
+      return {
+        ok: false,
+        id: call.id,
+        error: `Error: ${msg} (ask the user to clarify before retrying; do not guess parameters)`,
+      };
     }
 
-    ui.onToolCall(call.name, parsed.data);
-
-    if (tool.kind === 'read') {
-      return this.executeRead(tool, parsed.data);
-    }
-    return this.executeWrite(tool, parsed.data, rawInstruction);
+    ui.onToolCall(call.name, parsed.data); // 解析出的工具调用对用户可见（NF-4.1）
+    return { ok: true, id: call.id, tool, args: parsed.data };
   }
 
-  /** read 工具：直接执行，不记日志、不确认。 */
+  /** read 工具：直接执行，不记日志、不确认。total 函数，永不外抛（Promise.all 安全前提）。 */
   private async executeRead(tool: Tool<any>, args: any): Promise<string> {
     const { store, ui } = this.deps;
     try {
@@ -171,52 +218,88 @@ export class Agent {
   }
 
   /**
-   * write 工具：实时查 store 渲染预览 → 确认 → 执行 / 取消 → 记日志。
-   * 当前值实时查 store（不取 LLM 值，避免幻觉污染预览，§4.2）。
+   * 写批编排（实现计划 §4.3）—— 写严格串行，绝不并行（NF-1.2 / NF-5.2）。
+   * 先实时查 store 构造每项预览（当前值取 store，不取 LLM 值，避免幻觉污染——沿用 v0.0.1），
+   * 再按形态确认：单写退化为 y/n；多写走批量预览汇总 + 三态选择。
    */
-  private async executeWrite(
-    tool: Tool<any>,
-    args: any,
+  private async executeWriteBatch(
+    writes: Array<Extract<PreparedCall, { ok: true }>>,
+    rawInstruction: string,
+    results: Map<string, string>,
+  ): Promise<void> {
+    if (writes.length === 0) return;
+
+    const { store, ask } = this.deps;
+
+    // 实时查 store：商品不存在的项预览阶段即标记，落地阶段直接失败（不并入需确认集，NF-1.4）。
+    const items = await Promise.all(
+      writes.map(async (w) => ({
+        w,
+        current: await store.get(w.args.productId as string),
+      })),
+    );
+    const valid = items.filter((it) => it.current); // 可预览可确认
+    const invalid = items.filter((it) => !it.current); // 商品不存在 → 直接 failed
+
+    // 不存在项：零变更、记 failed、回写错误（与 v0.0.1 单写一致，失败隔离 NF-1.3）。
+    for (const it of invalid) {
+      results.set(it.w.id, await this.performWriteFailure(it.w, rawInstruction));
+    }
+
+    if (valid.length === 0) return;
+
+    const previews = valid.map((it) =>
+      buildPreview(it.w.tool.name, it.w.args, it.current!),
+    );
+
+    // 单写退化：等价 v0.0.1 单步 y/n，不强制走重型三态流程（需求 §2.3 末）。
+    const choice: BatchChoice =
+      valid.length === 1
+        ? (await confirmOperation(previews[0], ask))
+          ? 'approve_all'
+          : 'cancel'
+        : await askBatchChoice(previews, ask);
+
+    if (choice === 'cancel') {
+      // 整批零变更，仍逐项记 cancelled（NF-1.1 判据 / NF-4.2）。
+      for (const it of valid) {
+        results.set(
+          it.w.id,
+          await this.recordCancelled(it.w, it.current!, rawInstruction),
+        );
+      }
+      return;
+    }
+
+    // approve all / review each：写严格串行逐个落地，每项独立执行、独立留痕（NF-1.3 / NF-4.2）。
+    for (let i = 0; i < valid.length; i++) {
+      const it = valid[i];
+      let confirmed = true;
+      if (choice === 'review_each') {
+        // 逐项弹完整预览 + y/n；取消单项 → 继续问下一项（评审定档语义）。
+        confirmed = await confirmOperation(previews[i], ask);
+      }
+      results.set(
+        it.w.id,
+        confirmed
+          ? await this.performWrite(it.w, it.current!, rawInstruction)
+          : await this.recordCancelled(it.w, it.current!, rawInstruction),
+      );
+    }
+  }
+
+  /**
+   * 落地单个写操作 + 记 executed 日志（实现计划 §4.3，从 v0.0.2 executeWrite 抽出）。
+   * 仅在「该项已被确认」分支被调用——写工具 handler 唯一执行通路（不变量 1）。
+   * current 是确认前实时查得的 store 当前值，作日志 before。
+   */
+  private async performWrite(
+    prepared: Extract<PreparedCall, { ok: true }>,
+    current: Product,
     rawInstruction: string,
   ): Promise<string> {
-    const { store, ui, ask, log } = this.deps;
-
-    // 实时查目标商品作为当前值与日志 before（NF-1.2 / NF-4.2）。
-    const productId = args.productId as string;
-    const current = await store.get(productId);
-    if (!current) {
-      const msg = `Product not found: ${productId}`;
-      ui.onToolResult(tool.name, `Failed: ${msg}`);
-      await log.append({
-        timestamp: new Date().toISOString(),
-        rawInstruction,
-        toolCall: { name: tool.name, args },
-        before: null,
-        after: null,
-        status: 'failed',
-        error: msg,
-      });
-      return `Error: ${msg}`;
-    }
-
-    const preview = buildPreview(tool.name, args, current);
-
-    const confirmed = await confirmOperation(preview, ask);
-    if (!confirmed) {
-      // 取消：零副作用（NF-1.3），仍记日志（NF-4.2）。
-      ui.onToolResult(tool.name, 'Cancelled by user; no changes made.');
-      await log.append({
-        timestamp: new Date().toISOString(),
-        rawInstruction,
-        toolCall: { name: tool.name, args },
-        before: snapshot(current),
-        after: snapshot(current),
-        status: 'cancelled',
-      });
-      return 'The user cancelled this operation; no changes were made.';
-    }
-
-    // 确认后执行。
+    const { store, ui, log } = this.deps;
+    const { tool, args } = prepared;
     try {
       const updated = (await tool.handler(args, store)) as Product;
       const text = `Executed: ${JSON.stringify(updated)}`;
@@ -244,6 +327,47 @@ export class Agent {
       });
       return `Error: ${msg}`;
     }
+  }
+
+  /** 取消单个写操作：零副作用（NF-1.3），仍记 cancelled 日志（NF-4.2）。 */
+  private async recordCancelled(
+    prepared: Extract<PreparedCall, { ok: true }>,
+    current: Product,
+    rawInstruction: string,
+  ): Promise<string> {
+    const { ui, log } = this.deps;
+    const { tool, args } = prepared;
+    ui.onToolResult(tool.name, 'Cancelled by user; no changes made.');
+    await log.append({
+      timestamp: new Date().toISOString(),
+      rawInstruction,
+      toolCall: { name: tool.name, args },
+      before: snapshot(current),
+      after: snapshot(current),
+      status: 'cancelled',
+    });
+    return 'The user cancelled this operation; no changes were made.';
+  }
+
+  /** 商品不存在的写操作：零变更、记 failed 日志（实现计划 §4.3，与 v0.0.1 单写一致）。 */
+  private async performWriteFailure(
+    prepared: Extract<PreparedCall, { ok: true }>,
+    rawInstruction: string,
+  ): Promise<string> {
+    const { ui, log } = this.deps;
+    const { tool, args } = prepared;
+    const msg = `Product not found: ${args.productId}`;
+    ui.onToolResult(tool.name, `Failed: ${msg}`);
+    await log.append({
+      timestamp: new Date().toISOString(),
+      rawInstruction,
+      toolCall: { name: tool.name, args },
+      before: null,
+      after: null,
+      status: 'failed',
+      error: msg,
+    });
+    return `Error: ${msg}`;
   }
 }
 

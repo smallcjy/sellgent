@@ -50,8 +50,9 @@ export class Cli {
   ask = (prompt: string): Promise<string> => this.rl.question(`\n${prompt}`);
 
   async start(agent: Agent): Promise<void> {
-    console.log('E-commerce operations agent (v0.0.2) — type an instruction to manage a product.');
-    console.log('Examples: "look up SKU12345", "change SKU12345 to 49", "add 50 to SKU67890 stock"');
+    console.log('E-commerce operations agent (v0.0.3) — type an instruction to manage products.');
+    console.log('Examples: "look up SKU12345", "change SKU12345 to 49", "add 50 to SKU67890 stock",');
+    console.log('          "look up SKU12345 and SKU67890", "mark down SKU12345 and SKU67890 to 39"');
     console.log('Type exit / quit to leave.\n');
 
     const history = agent.createHistory();
