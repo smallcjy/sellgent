@@ -5,6 +5,7 @@ import { MockProductStore } from './mock/mockProductStore.js';
 import { OperationLog } from './logging/operationLog.js';
 import { JsonlSessionStore } from './session/jsonlSessionStore.js';
 import { Agent } from './agent/loop.js';
+import { RollbackService } from './agent/rollback.js';
 import { Cli } from './cli/cli.js';
 
 /** 入口：装配依赖、启动 CLI。 */
@@ -21,14 +22,22 @@ async function main(): Promise<void> {
   const store = new MockProductStore();
   await store.load();
 
-  const cli = new Cli();
+  const cli = new Cli(config.ctrlCExitWindowMs);
   const sessionStore = new JsonlSessionStore(config.session.sessionFile);
+  const log = new OperationLog(config.logFile);
+
+  // 'undo session' 的本进程起点：启动时审计中已有的 executed 写条数（spec §6 范围定档）。
+  const sessionStartIndex = (await log.executedWrites()).length;
+  const rollback = new RollbackService(
+    { store, log, ask: cli.ask, ui: cli.buildUI() },
+    sessionStartIndex,
+  );
 
   const agent = new Agent({
     llm: new OpenAiClient({ ...config.llm, retry: config.retry }),
     registry: buildRegistry(),
     store,
-    log: new OperationLog(config.logFile),
+    log,
     ask: cli.ask,
     ui: cli.buildUI(),
     maxRounds: config.maxRounds,
@@ -38,7 +47,7 @@ async function main(): Promise<void> {
     charsPerToken: config.session.charsPerToken,
   });
 
-  await cli.start(agent, sessionStore);
+  await cli.start(agent, sessionStore, rollback);
 }
 
 main().catch((err) => {

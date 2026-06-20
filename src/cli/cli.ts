@@ -3,14 +3,22 @@ import { stdin, stdout } from 'node:process';
 import type { Agent, AgentUI } from '../agent/loop.js';
 import type { Session } from '../agent/history.js';
 import type { SessionStore } from '../session/sessionStore.js';
+import type { RollbackService } from '../agent/rollback.js';
+import {
+  resolveCtrlCAction,
+  type CtrlCState,
+} from '../agent/interrupt.js';
 
 /** CLI 交互层：readline 输入指令、展示关键步骤、接确认（NF-4.1）。 */
 export class Cli {
   private rl: Interface;
   /** 本轮是否已通过流式 delta 打印过文字（用于避免重复整段打印）。 */
   private streamed = false;
+  /** 当前在跑指令的取消源（v0.0.5）：每轮重建、turn 结束清空，避免陈旧 signal 污染（§4.5）。 */
+  private controller: AbortController | null = null;
 
-  constructor() {
+  /** @param exitWindowMs Ctrl+C 双击退出窗口（毫秒，默认 1000）。 */
+  constructor(private readonly exitWindowMs: number = 1000) {
     this.rl = createInterface({ input: stdin, output: stdout });
   }
 
@@ -48,31 +56,110 @@ export class Cli {
     };
   }
 
-  /** 确认节点用的输入函数（注入到 Agent.deps.ask）。 */
-  ask = (prompt: string): Promise<string> => this.rl.question(`\n${prompt}`);
+  /**
+   * 确认节点用的输入函数（注入到 Agent.deps.ask 与 RollbackService.ask）。
+   * 接当前 controller 的 signal：确认等待中按 Ctrl+C → abort → question 抛 AbortError，
+   * 这里吞掉返回空串 → confirmOperation 收到非 y → 写不执行（不变量 2 / NF-1.2）。
+   */
+  ask = async (prompt: string): Promise<string> => {
+    const signal = this.controller?.signal;
+    try {
+      return await this.rl.question(
+        `\n${prompt}`,
+        signal ? { signal } : {},
+      );
+    } catch (err) {
+      if ((err as { name?: string } | null)?.name === 'AbortError') {
+        return ''; // 取消视为非 y（默认安全方向）
+      }
+      throw err;
+    }
+  };
 
-  async start(agent: Agent, sessionStore: SessionStore): Promise<void> {
-    console.log('E-commerce operations agent (v0.0.4) — type an instruction to manage products.');
+  async start(
+    agent: Agent,
+    sessionStore: SessionStore,
+    rollback: RollbackService,
+  ): Promise<void> {
+    console.log('E-commerce operations agent (v0.0.5) — type an instruction to manage products.');
     console.log('Examples: "look up SKU12345", "change SKU12345 to 49", "add 50 to SKU67890 stock",');
     console.log('          "look up SKU12345 and SKU67890", "mark down SKU12345 and SKU67890 to 39"');
+    console.log('Undo: type "undo" (undo last write) or "undo session" (undo this session\'s writes).');
+    console.log('Press Ctrl+C to interrupt a running command; press it again while idle to exit.');
     console.log('Type exit / quit to leave.\n');
+
+    const ctrlC: CtrlCState = { running: false, lastCtrlCAt: null };
+    let exiting = false;
+
+    // SIGINT 双击处理（§4.5）：运行中取消当前指令；空闲态双击安全退出。
+    // 监听 readline 的 'SIGINT'（TTY 下由 readline 接管 Ctrl+C）。
+    this.rl.on('SIGINT', () => {
+      const action = resolveCtrlCAction(ctrlC, Date.now(), this.exitWindowMs);
+      if (action === 'cancel-run') {
+        // 取消当前指令：abort 透传到 chat（SDK 请求级）与分派 / 确认检查点。
+        this.controller?.abort();
+        ctrlC.lastCtrlCAt = Date.now();
+      } else if (action === 'warn-exit') {
+        ctrlC.lastCtrlCAt = Date.now();
+        console.log('\n(press Ctrl+C again to exit)');
+      } else {
+        // exit：标记退出并关闭 readline，使主循环的 You: question 解除阻塞。
+        exiting = true;
+        this.rl.close();
+      }
+    });
 
     const session = await this.resolveSession(agent, sessionStore);
 
     try {
-      while (true) {
-        const input = (await this.rl.question('You: ')).trim();
+      while (!exiting) {
+        let input: string;
+        try {
+          input = (await this.rl.question('You: ')).trim();
+        } catch (err) {
+          // readline 关闭（Ctrl+C 退出 / EOF）→ question 抛错 → 退出循环。
+          if (exiting || (err as { code?: string } | null)?.code === 'ERR_USE_AFTER_CLOSE') {
+            break;
+          }
+          throw err;
+        }
         if (input === '') continue;
         if (input === 'exit' || input === 'quit') break;
 
+        // ── undo 指令分发（确定性显式指令，不经 LLM，spec §3.0）──
+        if (input === 'undo' || input === 'undo last' || input === 'undo session') {
+          ctrlC.running = true;
+          this.controller = new AbortController();
+          try {
+            if (input === 'undo session') {
+              await rollback.rollbackSession(this.controller.signal);
+            } else {
+              await rollback.rollbackLast(this.controller.signal);
+            }
+          } finally {
+            ctrlC.running = false;
+            this.controller = null;
+            ctrlC.lastCtrlCAt = null;
+          }
+          continue;
+        }
+
+        // ── 普通指令：每轮重建 controller（不用单例，避免陈旧 signal 污染下一轮）──
+        ctrlC.running = true;
+        this.controller = new AbortController();
         this.streamed = false;
-        const result = await agent.runTurn(session, input);
+        const result = await agent.runTurn(session, input, this.controller.signal);
+        ctrlC.running = false;
+        this.controller = null;
+        ctrlC.lastCtrlCAt = null; // turn 结束清空双击窗口
+
         if (result.stopReason === 'error') {
           console.log('(This turn ended safely due to an error; you can enter a new instruction.)');
         }
+        // stopReason === 'aborted' 时 runTurn 已发 'Interrupted; stopped safely.' 提示，回到 You: 输入态。
       }
     } finally {
-      this.rl.close();
+      if (!exiting) this.rl.close();
       console.log('Goodbye.');
     }
   }

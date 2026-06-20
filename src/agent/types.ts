@@ -25,12 +25,28 @@ export interface ToolResult {
 export type StopReason =
   | 'completed' // LLM 不再调用工具，正常终止
   | 'max_rounds' // 达到最大轮数兜底（NF-2.2）
-  | 'error'; // 本轮异常安全终止（NF-2.1）
+  | 'error' // 本轮异常安全终止（NF-2.1）
+  | 'aborted'; // 用户中断，停在一致状态（v0.0.5，NF-2.1）
 
 export interface LoopResult {
   stopReason: StopReason;
   /** 终止时给用户的提示文本（若有）。 */
   message?: string;
+}
+
+/**
+ * 回滚一批逆向写的结果汇总（v0.0.5，实现计划 §4.3）。
+ * 逐条独立确认 / 独立落地 / 允许部分成功——各计数互不影响（NF-1.6）。
+ */
+export interface RollbackResult {
+  /** 成功还原（记 rolledback）的条数。 */
+  rolledback: number;
+  /** 用户取消（记 cancelled）的条数。 */
+  cancelled: number;
+  /** 落地报错（记 failed）的条数。 */
+  failed: number;
+  /** 跳过的条数（商品不存在 / 不可逆 / 无字段变更可还原）。 */
+  skipped: number;
 }
 
 /**

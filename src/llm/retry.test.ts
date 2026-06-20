@@ -105,3 +105,68 @@ test('withRetry：超时（APIConnectionTimeoutError）走重试', async () => {
   assert.equal(r, 'recovered');
   assert.equal(calls, 2);
 });
+
+// ── v0.0.5 取消不重试（NF-2.2，实现计划 §4.2）──
+
+const FAST: RetryConfig = { maxRetries: 3, baseDelayMs: 1, maxDelayMs: 5 };
+
+test('withRetry：signal 已 aborted → 不发请求即抛 AbortError', async () => {
+  const controller = new AbortController();
+  controller.abort();
+  let calls = 0;
+  await assert.rejects(
+    () =>
+      withRetry(
+        async () => {
+          calls++;
+          return 'ok';
+        },
+        FAST,
+        undefined,
+        controller.signal,
+      ),
+    (err: unknown) => (err as { name?: string })?.name === 'AbortError',
+  );
+  assert.equal(calls, 0); // 已取消 → fn 根本不被调用
+});
+
+test('withRetry：fn 抛 AbortError → 不当可重试，立即上抛', async () => {
+  let calls = 0;
+  await assert.rejects(
+    () =>
+      withRetry(
+        async () => {
+          calls++;
+          throw new DOMException('Aborted', 'AbortError');
+        },
+        FAST,
+      ),
+    (err: unknown) => (err as { name?: string })?.name === 'AbortError',
+  );
+  assert.equal(calls, 1); // 取消不重试
+});
+
+test('withRetry：退避期间取消 → 下一轮 attempt 开头查 aborted 停重试', async () => {
+  const controller = new AbortController();
+  let calls = 0;
+  await assert.rejects(
+    () =>
+      withRetry(
+        async () => {
+          calls++;
+          // 第一次失败（可重试），触发退避；退避中取消。
+          if (calls === 1) {
+            setTimeout(() => controller.abort(), 0);
+            throw fakeApiError(503);
+          }
+          return 'ok';
+        },
+        FAST,
+        undefined,
+        controller.signal,
+      ),
+    (err: unknown) => (err as { name?: string })?.name === 'AbortError',
+  );
+  // 第一次尝试失败后退避，第二轮开头查 aborted → 不再调用 fn。
+  assert.equal(calls, 1);
+});

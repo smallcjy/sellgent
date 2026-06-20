@@ -133,3 +133,46 @@ export class TimeoutClient implements LlmClient {
     );
   }
 }
+
+/**
+ * 可控阻塞客户端（v0.0.5，NF-5.1）：chat 阻塞直到 signal 被 abort，
+ * 然后抛 AbortError —— 模拟"流式请求进行中按 Ctrl+C"（验收 1）。
+ * 集成测在该阻塞点手动 controller.abort()，等价于用户此刻按了 Ctrl+C。
+ * 走真实 withRetry 路径，可断言取消不重试（NF-2.2）。
+ */
+export class BlockUntilAbortedClient implements LlmClient {
+  /** chat 被实际调用的次数（断言取消不增加调用次数）。 */
+  calls = 0;
+  /** chat 进入阻塞时触发的回调（集成测据此知道"请求已发出，可以 abort 了"）。 */
+  constructor(
+    private readonly onBlocked?: () => void,
+    private readonly retry: RetryConfig = FAST_RETRY,
+  ) {}
+
+  async chat(
+    _messages: ChatCompletionMessageParam[],
+    _tools: ChatCompletionTool[],
+    opts?: ChatOptions,
+  ): Promise<LlmResponse> {
+    return withRetry(
+      async () => {
+        this.calls++;
+        const signal = opts?.signal;
+        if (signal?.aborted) {
+          throw new DOMException('Aborted', 'AbortError');
+        }
+        await new Promise<void>((_resolve, reject) => {
+          const onAbort = () => reject(new DOMException('Aborted', 'AbortError'));
+          signal?.addEventListener('abort', onAbort, { once: true });
+          // 通知集成测：请求已进入阻塞，可以 abort 了。
+          this.onBlocked?.();
+        });
+        // 永不正常返回（仅靠 abort 解除阻塞）。
+        return makeResponse('unreachable', []);
+      },
+      this.retry,
+      opts?.onRetry,
+      opts?.signal,
+    );
+  }
+}

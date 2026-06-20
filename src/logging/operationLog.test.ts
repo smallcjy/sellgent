@@ -34,3 +34,94 @@ test('append 写出 JSONL，目录自动创建', async () => {
   assert.ok(!/sk-|apiKey|api_key/i.test(await readFile(path, 'utf-8')));
   await rm(dir, { recursive: true, force: true });
 });
+
+// ── v0.0.5 读能力 + rolledback 状态 ──
+
+function entry(
+  status: 'executed' | 'cancelled' | 'failed' | 'rolledback',
+  productId: string,
+  before: unknown,
+  after: unknown,
+) {
+  return {
+    timestamp: new Date().toISOString(),
+    rawInstruction: `op ${productId}`,
+    toolCall: { name: 'update_price', args: { productId } },
+    before,
+    after,
+    status,
+  };
+}
+
+test('load：逐行 parse、坏行跳过、文件缺失返回 []', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'oplog-'));
+  const missing = new OperationLog(join(dir, 'none.jsonl'));
+  assert.deepEqual(await missing.load(), []); // 文件缺失
+
+  const path = join(dir, 'ops.jsonl');
+  const log = new OperationLog(path);
+  await log.append(entry('executed', 'SKU1', { price: 10, stock: 1 }, { price: 20, stock: 1 }));
+  await log.append(entry('cancelled', 'SKU2', { price: 5, stock: 2 }, { price: 5, stock: 2 }));
+  // 手动追加一行坏 JSON + 一行半截，应被跳过。
+  const { appendFile } = await import('node:fs/promises');
+  await appendFile(path, '{bad json\n', 'utf-8');
+  await appendFile(path, '{"partial":', 'utf-8');
+
+  const all = await log.load();
+  assert.equal(all.length, 2); // 坏行 / 半截行被跳过
+  assert.equal(all[0].status, 'executed');
+  assert.equal(all[1].status, 'cancelled');
+  await rm(dir, { recursive: true, force: true });
+});
+
+test('executedWrites：只筛 executed，混入其它状态不计', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'oplog-'));
+  const log = new OperationLog(join(dir, 'ops.jsonl'));
+  await log.append(entry('executed', 'A', { price: 10, stock: 1 }, { price: 20, stock: 1 }));
+  await log.append(entry('cancelled', 'B', { price: 5, stock: 2 }, { price: 5, stock: 2 }));
+  await log.append(entry('failed', 'C', null, null));
+  await log.append(entry('rolledback', 'D', { price: 30, stock: 3 }, { price: 10, stock: 3 }));
+  await log.append(entry('executed', 'E', { price: 7, stock: 5 }, { price: 8, stock: 5 }));
+
+  const ew = await log.executedWrites();
+  assert.equal(ew.length, 2);
+  assert.deepEqual(
+    ew.map((e) => (e.toolCall.args as { productId: string }).productId),
+    ['A', 'E'],
+  );
+  await rm(dir, { recursive: true, force: true });
+});
+
+test('lastExecutedWrite：取最近一条 executed；空 / 无 executed 返回 null', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'oplog-'));
+  const empty = new OperationLog(join(dir, 'empty.jsonl'));
+  assert.equal(await empty.lastExecutedWrite(), null);
+
+  const log = new OperationLog(join(dir, 'ops.jsonl'));
+  await log.append(entry('cancelled', 'B', { price: 5, stock: 2 }, { price: 5, stock: 2 }));
+  assert.equal(await log.lastExecutedWrite(), null); // 有记录但无 executed
+
+  await log.append(entry('executed', 'A', { price: 10, stock: 1 }, { price: 20, stock: 1 }));
+  await log.append(entry('executed', 'E', { price: 7, stock: 5 }, { price: 8, stock: 5 }));
+  const last = await log.lastExecutedWrite();
+  assert.ok(last);
+  assert.equal((last!.toolCall.args as { productId: string }).productId, 'E');
+  await rm(dir, { recursive: true, force: true });
+});
+
+test('向后兼容：旧记录（无 rolledback 状态）可被读取', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'oplog-'));
+  const path = join(dir, 'ops.jsonl');
+  // 模拟 v0.0.4 写出的旧记录（只有 executed / cancelled / failed）。
+  const { appendFile } = await import('node:fs/promises');
+  await appendFile(
+    path,
+    JSON.stringify(entry('executed', 'OLD', { price: 1, stock: 1 }, { price: 2, stock: 1 })) + '\n',
+    'utf-8',
+  );
+  const log = new OperationLog(path);
+  const ew = await log.executedWrites();
+  assert.equal(ew.length, 1);
+  assert.equal((ew[0].toolCall.args as { productId: string }).productId, 'OLD');
+  await rm(dir, { recursive: true, force: true });
+});

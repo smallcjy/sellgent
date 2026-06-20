@@ -19,6 +19,8 @@ export interface Config {
   session: SessionConfig;
   maxRounds: number;
   logFile: string;
+  /** Ctrl+C 双击退出窗口（毫秒，v0.0.5）。空闲态窗口内再次 Ctrl+C 视为安全退出。 */
+  ctrlCExitWindowMs: number;
 }
 
 /** 会话状态层配置（v0.0.4，实现计划 §4.6）。预算 = 窗口 − 输出安全余量。 */
@@ -75,6 +77,7 @@ export function loadConfig(): Config {
     },
     maxRounds: numberEnv('MAX_ROUNDS', 10),
     logFile: process.env.LOG_FILE ?? 'logs/operations.jsonl',
+    ctrlCExitWindowMs: numberEnv('CTRL_C_EXIT_WINDOW_MS', 1000),
   };
 }
 

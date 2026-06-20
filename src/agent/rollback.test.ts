@@ -1,0 +1,330 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile, rm, mkdtemp } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { RollbackService, buildInversePlan } from './rollback.js';
+import { MockProductStore } from '../mock/mockProductStore.js';
+import { OperationLog, type OperationLogEntry } from '../logging/operationLog.js';
+import type { AgentUI } from './loop.js';
+import type { Product } from '../domain/product.js';
+
+function collectUI(): AgentUI & { events: string[] } {
+  const events: string[] = [];
+  return {
+    events,
+    onAssistantText: (t) => events.push(`text:${t}`),
+    onAssistantTextDelta: (d) => events.push(`delta:${d}`),
+    onToolCall: (n, a) => events.push(`call:${n}:${JSON.stringify(a)}`),
+    onToolResult: (n, s) => events.push(`result:${n}:${s}`),
+    onRetry: (i) => events.push(`retry:${i.attempt}/${i.max}`),
+    onNotice: (t) => events.push(`notice:${t}`),
+  };
+}
+
+/** scriptedAsk：按序列返回答案，超出后返回最后一个。 */
+function scriptedAsk(answers: string[]): (p: string) => Promise<string> {
+  let i = 0;
+  return async () => answers[i++] ?? answers[answers.length - 1] ?? 'n';
+}
+
+async function setup(opts: {
+  /** 预置审计条目（在 sessionStart 计算之后写入则属"本进程"产生）。 */
+  preset?: OperationLogEntry[];
+  ask?: (p: string) => Promise<string>;
+  /** sessionStartIndex 之前的已有 executed 写条数（默认 0）。 */
+  sessionStartIndex?: number;
+}) {
+  const store = new MockProductStore();
+  await store.load();
+  const dir = await mkdtemp(join(tmpdir(), 'rollback-'));
+  const logPath = join(dir, 'ops.jsonl');
+  const log = new OperationLog(logPath);
+  for (const e of opts.preset ?? []) await log.append(e);
+  const ui = collectUI();
+  const svc = new RollbackService(
+    { store, log, ask: opts.ask ?? (async () => 'n'), ui },
+    opts.sessionStartIndex ?? 0,
+  );
+  const readLog = async (): Promise<OperationLogEntry[]> => {
+    try {
+      const raw = await readFile(logPath, 'utf-8');
+      return raw.trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
+    } catch {
+      return [];
+    }
+  };
+  const cleanup = () => rm(dir, { recursive: true, force: true });
+  return { store, log, svc, ui, readLog, cleanup, logPath };
+}
+
+function executedEntry(
+  productId: string,
+  toolName: string,
+  before: { price: number; stock: number },
+  after: { price: number; stock: number },
+): OperationLogEntry {
+  return {
+    timestamp: new Date().toISOString(),
+    rawInstruction: `set ${productId}`,
+    toolCall: { name: toolName, args: { productId } },
+    before,
+    after,
+    status: 'executed',
+  };
+}
+
+// ── buildInversePlan 纯函数单测 ──
+
+test('buildInversePlan：改价逆向，current → before 目标值与文案正确', () => {
+  const entry = executedEntry('SKU12345', 'update_price', { price: 10, stock: 5 }, { price: 20, stock: 5 });
+  const current: Product = { id: 'SKU12345', title: 'Widget', price: 20, stock: 5 };
+  const plan = buildInversePlan(entry, current);
+  assert.ok(plan);
+  assert.equal(plan!.field, 'price');
+  assert.equal(plan!.targetValue, 10);
+  assert.equal(plan!.preview.currentValue, '¥20.00');
+  assert.equal(plan!.preview.targetValue, '¥10.00');
+});
+
+test('buildInversePlan：改库存逆向，target=before.stock', () => {
+  const entry = executedEntry('SKU67890', 'update_stock', { price: 5, stock: 100 }, { price: 5, stock: 150 });
+  const current: Product = { id: 'SKU67890', title: 'Gadget', price: 5, stock: 150 };
+  const plan = buildInversePlan(entry, current);
+  assert.ok(plan);
+  assert.equal(plan!.field, 'stock');
+  assert.equal(plan!.targetValue, 100);
+  assert.equal(plan!.preview.currentValue, '150 units');
+  assert.equal(plan!.preview.targetValue, '100 units');
+});
+
+test('buildInversePlan：当前值实时(≠审计 after)，预览仍显示实时当前值（NF-1.4）', () => {
+  // 审计 after=20，但当前 store 已被别处改成 30：预览应显示 30 → 10。
+  const entry = executedEntry('SKU12345', 'update_price', { price: 10, stock: 5 }, { price: 20, stock: 5 });
+  const current: Product = { id: 'SKU12345', title: 'Widget', price: 30, stock: 5 };
+  const plan = buildInversePlan(entry, current);
+  assert.equal(plan!.preview.currentValue, '¥30.00'); // 实时
+  assert.equal(plan!.preview.targetValue, '¥10.00'); // before
+  assert.equal(plan!.targetValue, 10);
+});
+
+test('buildInversePlan：before/after 缺失返回 null', () => {
+  const entry: OperationLogEntry = {
+    timestamp: new Date().toISOString(),
+    rawInstruction: 'x',
+    toolCall: { name: 'update_price', args: { productId: 'X' } },
+    before: null,
+    after: null,
+    status: 'executed',
+  };
+  const current: Product = { id: 'X', title: 'X', price: 1, stock: 1 };
+  assert.equal(buildInversePlan(entry, current), null);
+});
+
+// ── 集成测（验收 5/6/7/8/9/10）──
+
+test('验收5 撤销上一次写：undo → setPrice(before)、新增 rolledback 记录', async () => {
+  // 预置：SKU12345 已改价 59→49（executed before.price=59）。先把 store 改成 49 模拟已落地。
+  const { store, svc, readLog, cleanup } = await setup({
+    preset: [executedEntry('SKU12345', 'update_price', { price: 59, stock: 120 }, { price: 49, stock: 120 })],
+    ask: scriptedAsk(['y']),
+  });
+  await store.setPrice('SKU12345', 49);
+
+  const r = await svc.rollbackLast();
+  assert.equal(r.rolledback, 1);
+  assert.equal((await store.get('SKU12345'))!.price, 59); // 还原到 before
+  const logs = await readLog();
+  const rb = logs.filter((l) => l.status === 'rolledback');
+  assert.equal(rb.length, 1);
+  assert.deepEqual(rb[0].before, { price: 49, stock: 120 }); // 回滚前当前值
+  assert.deepEqual(rb[0].after, { price: 59, stock: 120 }); // 还原值
+  await cleanup();
+});
+
+test('验收6 回滚走确认门、取消即零变更：预览处 n → store 不变、记 cancelled', async () => {
+  const { store, svc, readLog, cleanup } = await setup({
+    preset: [executedEntry('SKU12345', 'update_price', { price: 59, stock: 120 }, { price: 49, stock: 120 })],
+    ask: scriptedAsk(['n']),
+  });
+  await store.setPrice('SKU12345', 49);
+
+  const r = await svc.rollbackLast();
+  assert.equal(r.cancelled, 1);
+  assert.equal(r.rolledback, 0);
+  assert.equal((await store.get('SKU12345'))!.price, 49); // 零变更
+  const logs = await readLog();
+  const last = logs[logs.length - 1];
+  assert.equal(last.status, 'cancelled'); // 记 cancelled，绝非 rolledback
+  await cleanup();
+});
+
+test('验收7 回滚不脏还原：10→20 后别处改 30，undo 显示当前30→目标10，确认后为10', async () => {
+  const askPrompts: string[] = [];
+  const { store, svc, readLog, cleanup } = await setup({
+    preset: [executedEntry('SKU12345', 'update_price', { price: 10, stock: 120 }, { price: 20, stock: 120 })],
+    ask: async (p) => { askPrompts.push(p); return 'y'; },
+  });
+  // 模拟：执行写后别处把价格改成 30。
+  await store.setPrice('SKU12345', 30);
+
+  const r = await svc.rollbackLast();
+  assert.equal(r.rolledback, 1);
+  // 预览文案显示「当前 30 → 目标 10」（实时当前值 + 绝对设值 before）。
+  assert.match(askPrompts[0], /30\.00/);
+  assert.match(askPrompts[0], /10\.00/);
+  assert.equal((await store.get('SKU12345'))!.price, 10); // 绝对设值，不相对错位
+  const rb = (await readLog()).filter((l) => l.status === 'rolledback');
+  assert.deepEqual(rb[0].before, { price: 30, stock: 120 });
+  assert.deepEqual(rb[0].after, { price: 10, stock: 120 });
+  await cleanup();
+});
+
+test('验收8 undo session 部分成功：逆序逐条，某条商品不存在跳过，其余 rolledback', async () => {
+  const { store, svc, readLog, cleanup } = await setup({
+    preset: [
+      executedEntry('SKU12345', 'update_price', { price: 59, stock: 120 }, { price: 39, stock: 120 }),
+      executedEntry('NOPE', 'update_price', { price: 10, stock: 1 }, { price: 5, stock: 1 }),
+      executedEntry('SKU67890', 'update_price', { price: 129, stock: 80 }, { price: 99, stock: 80 }),
+    ],
+    ask: scriptedAsk(['a']), // approve all
+    sessionStartIndex: 0,
+  });
+  // 模拟两个存在商品已落地到 after。
+  await store.setPrice('SKU12345', 39);
+  await store.setPrice('SKU67890', 99);
+
+  const r = await svc.rollbackSession();
+  assert.equal(r.rolledback, 2); // 两个存在的还原
+  assert.equal(r.skipped, 1); // NOPE 不存在 → 跳过
+  assert.equal((await store.get('SKU12345'))!.price, 59);
+  assert.equal((await store.get('SKU67890'))!.price, 129);
+  const rb = (await readLog()).filter((l) => l.status === 'rolledback');
+  assert.equal(rb.length, 2);
+  await cleanup();
+});
+
+test('验收8 时间逆序：undo session 先撤最近一条', async () => {
+  const order: string[] = [];
+  const { store, svc, cleanup } = await setup({
+    preset: [
+      executedEntry('SKU12345', 'update_price', { price: 59, stock: 120 }, { price: 50, stock: 120 }),
+      executedEntry('SKU67890', 'update_price', { price: 129, stock: 80 }, { price: 100, stock: 80 }),
+    ],
+    // review each：记录确认提示顺序即可看出逆序（先 SKU67890 后 SKU12345）。
+    ask: async (p) => {
+      const m = p.match(/SKU\d+/);
+      if (m && p.includes('Confirm execution')) order.push(m[0]);
+      return p.includes('a/r/c') ? 'r' : 'y';
+    },
+  });
+  await store.setPrice('SKU12345', 50);
+  await store.setPrice('SKU67890', 100);
+
+  await svc.rollbackSession();
+  assert.deepEqual(order, ['SKU67890', 'SKU12345']); // 逆序：先撤最近
+  await cleanup();
+});
+
+test('验收9 回滚可被中断：undo session 第1条落地后 abort，剩余 cancelled、已落地保留', async () => {
+  const controller = new AbortController();
+  let confirms = 0;
+  const { store, svc, readLog, cleanup } = await setup({
+    preset: [
+      executedEntry('SKU12345', 'update_price', { price: 59, stock: 120 }, { price: 39, stock: 120 }),
+      executedEntry('SKU67890', 'update_price', { price: 129, stock: 80 }, { price: 99, stock: 80 }),
+    ],
+    // approve all，逐条落地；第1条落地后（确认门只问一次 a），用 abort 让第2条命中检查点。
+    ask: async (p) => {
+      if (p.includes('a/r/c')) return 'a';
+      return 'y';
+    },
+  });
+  await store.setPrice('SKU12345', 39);
+  await store.setPrice('SKU67890', 99);
+
+  // approve_all 下不再逐条 ask，第1条落地为同步；用 setPrice 探针在第1次还原后 abort。
+  const origSetPrice = MockProductStore.prototype.setPrice;
+  MockProductStore.prototype.setPrice = async function (id: string, price: number) {
+    confirms++;
+    const out = await origSetPrice.call(this, id, price);
+    if (confirms === 1) controller.abort(); // 第1条还原后取消
+    return out;
+  };
+  try {
+    const r = await svc.rollbackSession(controller.signal);
+    // 逆序：先撤 SKU67890（第1条还原），abort 后 SKU12345 被 cancelled。
+    assert.equal(r.rolledback, 1);
+    assert.equal(r.cancelled, 1);
+    assert.equal((await store.get('SKU67890'))!.price, 129); // 已落地保留
+    assert.equal((await store.get('SKU12345'))!.price, 39); // 未落地，保持 after
+    const logs = await readLog();
+    assert.ok(logs.some((l) => l.status === 'rolledback'));
+    assert.ok(logs.some((l) => l.status === 'cancelled'));
+  } finally {
+    MockProductStore.prototype.setPrice = origSetPrice;
+  }
+  await cleanup();
+});
+
+test('验收10 无可回滚记录：undo → Nothing to undo.、不报错', async () => {
+  const { svc, ui, cleanup } = await setup({ preset: [] });
+  const r = await svc.rollbackLast();
+  assert.equal(r.rolledback, 0);
+  assert.ok(ui.events.some((e) => e.includes('Nothing to undo')));
+  await cleanup();
+});
+
+test('undo session 无本进程写：Nothing to undo in this session.', async () => {
+  // sessionStartIndex 等于已有 executed 条数 → slice 后为空。
+  const { svc, ui, cleanup } = await setup({
+    preset: [executedEntry('SKU12345', 'update_price', { price: 59, stock: 120 }, { price: 49, stock: 120 })],
+    sessionStartIndex: 1,
+  });
+  const r = await svc.rollbackSession();
+  assert.equal(r.rolledback, 0);
+  assert.ok(ui.events.some((e) => e.includes('Nothing to undo in this session')));
+  await cleanup();
+});
+
+test('验收11 凭证不泄露：rolledback 审计不含明文 key', async () => {
+  const { store, svc, logPath, cleanup } = await setup({
+    preset: [executedEntry('SKU12345', 'update_price', { price: 59, stock: 120 }, { price: 49, stock: 120 })],
+    ask: scriptedAsk(['y']),
+  });
+  await store.setPrice('SKU12345', 49);
+  await svc.rollbackLast();
+  const raw = await readFile(logPath, 'utf-8');
+  assert.ok(!/sk-|apiKey|api_key|LLM_API_KEY/i.test(raw));
+  await cleanup();
+});
+
+test('部分成功：store 报错 → 该条 failed，其余 rolledback、各自留痕', async () => {
+  const { store, svc, readLog, cleanup } = await setup({
+    preset: [
+      executedEntry('SKU12345', 'update_price', { price: 59, stock: 120 }, { price: 39, stock: 120 }),
+      executedEntry('SKU67890', 'update_price', { price: 129, stock: 80 }, { price: 99, stock: 80 }),
+    ],
+    ask: scriptedAsk(['a']),
+  });
+  await store.setPrice('SKU12345', 39);
+  await store.setPrice('SKU67890', 99);
+
+  // 让 SKU12345 的 setPrice 报错（逆序时它是第2条）。
+  const origSetPrice = MockProductStore.prototype.setPrice;
+  MockProductStore.prototype.setPrice = async function (id: string, price: number) {
+    if (id === 'SKU12345') throw new Error('store boom');
+    return origSetPrice.call(this, id, price);
+  };
+  try {
+    const r = await svc.rollbackSession();
+    assert.equal(r.rolledback, 1); // SKU67890 成功
+    assert.equal(r.failed, 1); // SKU12345 报错
+    const logs = await readLog();
+    assert.ok(logs.some((l) => l.status === 'rolledback'));
+    assert.ok(logs.some((l) => l.status === 'failed' && l.error === 'store boom'));
+  } finally {
+    MockProductStore.prototype.setPrice = origSetPrice;
+  }
+  await cleanup();
+});

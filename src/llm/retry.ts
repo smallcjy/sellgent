@@ -1,4 +1,5 @@
 import { classifyLlmError } from './errors.js';
+import { isAbortError } from '../agent/interrupt.js';
 
 /** 重试参数（全走配置，见 config.ts）。 */
 export interface RetryConfig {
@@ -48,16 +49,27 @@ function sleep(ms: number): Promise<void> {
  *
  * 重要：fn 只能是 LLM 请求 —— 绝不在此包裹工具执行（NF-1.1）。重试耗尽或
  * 遇到不可重试错误即上抛，由上层 catch 安全终止本轮（失败安全延续 NF-1.3）。
+ *
+ * 取消（v0.0.5，NF-2.2）：每次 attempt 前查 signal.aborted，命中即抛 AbortError 停重试
+ * （仿 claude-code withRetry.ts:189）；fn 抛出的 AbortError 也不当可重试错误反复退避
+ * （仿 withRetry.ts:377-382）。退避期间被取消，下一轮 attempt 开头查 aborted 即停。
  */
 export async function withRetry<T>(
   fn: () => Promise<T>,
   cfg: RetryConfig,
   onRetry?: (info: RetryInfo) => void,
+  signal?: AbortSignal,
 ): Promise<T> {
   for (let attempt = 1; ; attempt++) {
+    // 取消不进重试：已 aborted 则不再发起新一次尝试（NF-2.2）。
+    if (signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
     try {
       return await fn();
     } catch (err) {
+      // 用户取消（自身 abort 或 SDK abort 异常）绝不当可重试错误。
+      if (isAbortError(err)) throw err;
       const cls = classifyLlmError(err);
       // 不可重试 / 已超出重试上限 → 上抛原始错误。
       if (cls.kind !== 'retryable' || attempt > cfg.maxRetries) {

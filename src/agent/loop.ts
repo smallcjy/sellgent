@@ -16,6 +16,7 @@ import type { SessionStore } from '../session/sessionStore.js';
 import type { LoopResult, PreparedCall, ToolCall } from './types.js';
 import { classifyLlmError } from '../llm/errors.js';
 import type { RetryInfo } from '../llm/retry.js';
+import { isAbortError } from './interrupt.js';
 
 /** UI 回调：让关键步骤对用户可见（NF-4.1）。CLI 注入真实输出，测试注入收集器。 */
 export interface AgentUI {
@@ -81,14 +82,23 @@ export class Agent {
   /**
    * 处理用户一条指令，跑 agent 循环直到 LLM 不再调用工具或触发兜底（NF-2.2）。
    * @param rawInstruction 本轮用户原始自然语言指令（用于日志）。
+   * @param signal 取消信号（v0.0.5）：内核每轮重建并注入，在安全检查点查 aborted；
+   *   不传 = 永不取消（向后兼容，NF-6.3）。中断绝不切开单次写（不变量 1）。
    */
-  async runTurn(session: Session, rawInstruction: string): Promise<LoopResult> {
+  async runTurn(
+    session: Session,
+    rawInstruction: string,
+    signal?: AbortSignal,
+  ): Promise<LoopResult> {
     const { llm, registry, ui, maxRounds, budget, minKeepTurns, charsPerToken } =
       this.deps;
     session.addUser(rawInstruction);
     const tools = registry.toOpenAITools();
 
     for (let round = 1; round <= maxRounds; round++) {
+      // 检查点①：入轮——已取消则不再发起新一轮（NF-1.1）。
+      if (signal?.aborted) return this.abortTurn(session);
+
       // 发往 LLM 的视图 = 按 token 预算裁剪全量历史（裁剪只改视图、不改 full，NF-1.1）。
       const { view, trimmed } = session.viewForLlm({
         budget,
@@ -103,10 +113,16 @@ export class Agent {
       let response;
       try {
         response = await llm.chat(view, tools, {
+          signal, // 透传 SDK 请求级取消（§4.2）
           onTextDelta: (d) => ui.onAssistantTextDelta(d), // 流式文字边到边
           onRetry: (info) => ui.onRetry(info), // 重试进度可见（NF-4.1）
         });
       } catch (err) {
+        // 检查点②：LLM 请求抛错时消歧——用户取消 vs 普通失败（仿 claude-code claude.ts:2434）。
+        // 真 aborted → aborted 语义；否则走既有错误分类（超时仍归 retryable，行为不变）。
+        if (isAbortError(err) || signal?.aborted) {
+          return this.abortTurn(session);
+        }
         // LLM 请求最终失败（重试耗尽 / 不可重试）：分类给差异化提示后安全终止本轮。
         // 失败发生在 LLM 请求阶段，根本没走到工具执行（失败安全延续 NF-1.3）。
         const cls = classifyLlmError(err);
@@ -129,7 +145,10 @@ export class Agent {
       }
 
       // ── 一轮内分派（v0.0.3 主角）：准备 → 分区 → 读并行 / 写串行 → 保序回写 ──
-      await this.dispatchTurn(response.toolCalls, session, rawInstruction);
+      await this.dispatchTurn(response.toolCalls, session, rawInstruction, signal);
+
+      // 检查点③：分派后——命中则停止派发后续轮、收尾（NF-1.1）。
+      if (signal?.aborted) return this.abortTurn(session);
     }
 
     // 超过最大轮数兜底（NF-2.2）。
@@ -138,6 +157,19 @@ export class Agent {
     );
     await this.persistTurn(session);
     return { stopReason: 'max_rounds' };
+  }
+
+  /**
+   * 中断收尾（v0.0.5，实现计划 §4.1）：本轮已进 full 的消息照常落盘（NF-2.1 一致状态），
+   * 给明确英文提示（不变量 4）。被取消的写已在分派阶段记 cancelled、已落地的写记 executed，
+   * 故不存在"写了一半 / 审计缺记"——这里只做落盘 + 提示。
+   */
+  private async abortTurn(session: Session): Promise<LoopResult> {
+    await this.persistTurn(session);
+    this.deps.ui.onNotice(
+      'Interrupted; stopped safely. No partial writes were made.',
+    );
+    return { stopReason: 'aborted' };
   }
 
   /**
@@ -163,10 +195,11 @@ export class Agent {
     toolCalls: ToolCall[],
     session: Session,
     rawInstruction: string,
+    signal?: AbortSignal,
   ): Promise<void> {
     // ── 1) 准备：逐个解析 + 校验，决定 kind 或产出即时错误（不执行任何工具）。
-    //    准备阶段串行、廉价；非法项（未知工具 / 坏 JSON / 校验失败）直接落为错误结果，
-    //    不进入读 / 写批（NF-1.4：异常默认不执行任何写）。
+    //    准备阶段串行、廉价、无副作用；非法项（未知工具 / 坏 JSON / 校验失败）直接落为
+    //    错误结果，不进入读 / 写批（NF-1.4：异常默认不执行任何写）。
     const prepared: PreparedCall[] = [];
     for (const call of toolCalls) {
       prepared.push(await this.prepareCall(call));
@@ -188,6 +221,21 @@ export class Agent {
       if (!p.ok) results.set(p.id, p.error); // 即时错误先入
     }
 
+    // 检查点④：读批发起前——命中则剩余可执行项记 cancelled（零副作用，NF-1.2），
+    // 不发起读、不进写批。配对天然成立：每个 toolCall 都会有结果。
+    if (signal?.aborted) {
+      for (const p of prepared) {
+        if (p.ok && !results.has(p.id)) {
+          results.set(
+            p.id,
+            'The operation was interrupted before execution; no changes were made.',
+          );
+        }
+      }
+      this.writeBackResults(toolCalls, session, results);
+      return;
+    }
+
     // ── 3a) 只读并行：executeRead 是 total 函数（内部 try/catch，永不 throw），
     //        故 Promise.all 不会因单项失败整体 reject——失败隔离（NF-2.2）。
     //        本版不设并发上限（Mock 无压力、只读无副作用）；接真实 ERP 时按需加 limit。
@@ -197,10 +245,19 @@ export class Agent {
       }),
     );
 
-    // ── 3b) 写串行 + 批量确认：绝不并行写（NF-1.2 / NF-5.2）。
-    await this.executeWriteBatch(writes, rawInstruction, results);
+    // ── 3b) 写串行 + 批量确认：绝不并行写（NF-1.2 / NF-5.2）。逐项落地前查 signal（不变量 1）。
+    await this.executeWriteBatch(writes, rawInstruction, results, signal);
 
     // ── 4) 按 LLM 原始顺序保序回写（不串号、不丢项，NF-2.1）。
+    this.writeBackResults(toolCalls, session, results);
+  }
+
+  /** 按 LLM 原始顺序回写每个 toolCall 的结果（每项必有结果，含 cancelled 文本，NF-2.1）。 */
+  private writeBackResults(
+    toolCalls: ToolCall[],
+    session: Session,
+    results: Map<string, string>,
+  ): void {
     for (const call of toolCalls) {
       session.addToolResult(
         call.id,
@@ -274,6 +331,7 @@ export class Agent {
     writes: Array<Extract<PreparedCall, { ok: true }>>,
     rawInstruction: string,
     results: Map<string, string>,
+    signal?: AbortSignal,
   ): Promise<void> {
     if (writes.length === 0) return;
 
@@ -322,6 +380,15 @@ export class Agent {
     // approve all / review each：写严格串行逐个落地，每项独立执行、独立留痕（NF-1.3 / NF-4.2）。
     for (let i = 0; i < valid.length; i++) {
       const it = valid[i];
+      // 检查点⑤：单项写落地之前查 signal.aborted（绝不切开 performWrite 内的 store 调用，
+      // 不变量 1 / NF-1.1）。被取消的剩余项记 cancelled（零副作用）。
+      if (signal?.aborted) {
+        results.set(
+          it.w.id,
+          await this.recordCancelled(it.w, it.current!, rawInstruction),
+        );
+        continue;
+      }
       let confirmed = true;
       if (choice === 'review_each') {
         // 逐项弹完整预览 + y/n；取消单项 → 继续问下一项（评审定档语义）。

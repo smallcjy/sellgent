@@ -22,6 +22,11 @@ export interface LlmResponse {
  * 全部可选：不传则行为与一次性返回完整响应等价（向后兼容，循环零侵入 NF-6.3）。
  */
 export interface ChatOptions {
+  /**
+   * 取消信号（v0.0.5，向后兼容：不传 = 现有行为）。
+   * 透传给 SDK 请求级取消 + withRetry 每次 attempt 前检查（实现计划 §4.2，NF-6.3）。
+   */
+  signal?: AbortSignal;
   /** 流式文字 delta，边到边推给 UI。 */
   onTextDelta?: (delta: string) => void;
   /** 每次重试前的进度信息。 */
@@ -78,7 +83,7 @@ export class OpenAiClient implements LlmClient {
             tool_choice: 'auto',
             stream: true, // 流式开
           },
-          { timeout: this.opts.timeoutMs }, // SDK 原生超时（超时 → 可重试类）
+          { timeout: this.opts.timeoutMs, signal: opts?.signal }, // SDK 原生超时 + 请求级取消（§4.2）
         );
 
         const response = await consumeStream(stream, opts?.onTextDelta);
@@ -95,6 +100,7 @@ export class OpenAiClient implements LlmClient {
       },
       this.opts.retry,
       opts?.onRetry,
+      opts?.signal, // 取消不重试：withRetry 每次 attempt 前查 aborted（§4.2，NF-2.2）
     );
   }
 }
