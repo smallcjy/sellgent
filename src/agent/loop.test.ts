@@ -12,6 +12,19 @@ import { OperationLog, type OperationLogEntry } from '../logging/operationLog.js
 import type { SessionStore } from '../session/sessionStore.js';
 import type { ChatCompletionMessageParam } from 'openai/resources/chat/completions';
 import { BlockUntilAbortedClient } from '../llm/stubClients.js';
+import { makeDefaultPolicy } from './policy.js';
+import { RejectStreak } from './rejectStreak.js';
+import type { RiskThresholds } from './gate.js';
+
+/**
+ * 宽松阈值：把高危 / 硬门阈值拉到 >1，使既有 v0.0.3/v0.0.5 用例里的写都不触发上调 / 硬门，
+ * 行为等价于 v0.0.5（写 = medium = 单 y/N）。v0.0.6 新增的分级用例另用 spec 默认阈值。
+ */
+const RELAXED_THRESHOLDS: RiskThresholds = {
+  priceDropHighPct: 9,
+  priceDropGatePct: 9,
+  stockChangeHighPct: 9,
+};
 
 /** 内存会话存储桩：集成测里不落真盘，仅收集 append 的消息。 */
 class MemorySessionStore implements SessionStore {
@@ -94,6 +107,9 @@ async function setup(opts: {
     budget: Number.POSITIVE_INFINITY, // 既有用例不测裁剪：预算无限 → 永不裁剪
     minKeepTurns: 2,
     charsPerToken: 4,
+    policy: makeDefaultPolicy(false),
+    thresholds: RELAXED_THRESHOLDS,
+    rejectStreak: new RejectStreak(2),
   });
   const readLog = async (): Promise<OperationLogEntry[]> => {
     try {
@@ -231,6 +247,9 @@ test('LLM 抛错：安全终止，stopReason=error', async () => {
     budget: Number.POSITIVE_INFINITY,
     minKeepTurns: 2,
     charsPerToken: 4,
+    policy: makeDefaultPolicy(false),
+    thresholds: RELAXED_THRESHOLDS,
+    rejectStreak: new RejectStreak(2),
   });
   const r = await agent.runTurn(agent.createSession(), '随便');
   assert.equal(r.stopReason, 'error');
@@ -540,6 +559,9 @@ async function setupCustom(opts: {
     budget: Number.POSITIVE_INFINITY,
     minKeepTurns: 2,
     charsPerToken: 4,
+    policy: makeDefaultPolicy(false),
+    thresholds: RELAXED_THRESHOLDS,
+    rejectStreak: new RejectStreak(2),
   });
   const readLog = async (): Promise<OperationLogEntry[]> => {
     try {

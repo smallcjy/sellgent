@@ -2,6 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   confirmOperation,
+  confirmStrong,
+  decoratePreviewWithRisk,
   renderPreview,
   renderBatchSummary,
   askBatchChoice,
@@ -96,4 +98,39 @@ test('三态选择：空 / 乱输入一律归 cancel（默认安全方向 NF-1.4
   assert.equal(await askBatchChoice(previews, async () => 'yes'), 'cancel');
   assert.equal(await askBatchChoice(previews, async () => '确认'), 'cancel');
   assert.equal(await askBatchChoice(previews, async () => 'whatever'), 'cancel');
+});
+
+// ── v0.0.6 分级确认扩展 ──
+
+test('confirmStrong：仅全词 yes 返回 true', async () => {
+  assert.equal(await confirmStrong(preview, async () => 'yes'), true);
+  assert.equal(await confirmStrong(preview, async () => 'YES'), true);
+  assert.equal(await confirmStrong(preview, async () => ' yes '), true);
+});
+
+test('confirmStrong：单 y / 空 / 乱输入一律 false（强度更高）', async () => {
+  assert.equal(await confirmStrong(preview, async () => 'y'), false);
+  assert.equal(await confirmStrong(preview, async () => ''), false);
+  assert.equal(await confirmStrong(preview, async () => 'yep'), false);
+  assert.equal(await confirmStrong(preview, async () => 'no'), false);
+});
+
+test('decoratePreviewWithRisk：high → [HIGH RISK] 标注', () => {
+  const decorated = decoratePreviewWithRisk(preview, 'high', false);
+  assert.match(renderPreview(decorated), /\[HIGH RISK\]/);
+});
+
+test('decoratePreviewWithRisk：medium → [MEDIUM RISK] 标注', () => {
+  const decorated = decoratePreviewWithRisk(preview, 'medium', false);
+  assert.match(renderPreview(decorated), /\[MEDIUM RISK\]/);
+});
+
+test('decoratePreviewWithRisk：硬门命中 → 追加 manual-required 说明', () => {
+  const decorated = decoratePreviewWithRisk(preview, 'high', true);
+  assert.match(renderPreview(decorated), /manual confirmation required/i);
+});
+
+test('decoratePreviewWithRisk：low 非硬门 → 无标注', () => {
+  const decorated = decoratePreviewWithRisk(preview, 'low', false);
+  assert.equal(decorated.action, preview.action); // 原样
 });

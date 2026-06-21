@@ -1,5 +1,6 @@
 import type { z } from 'zod';
 import type { ProductStore } from '../domain/productStore.js';
+import type { RiskLevel } from '../agent/types.js';
 
 /** 工具读写分类：决定是否走人工确认节点。 */
 export type ToolKind = 'read' | 'write';
@@ -12,6 +13,11 @@ export interface Tool<A = unknown> {
   name: string;
   description: string;
   kind: ToolKind;
+  /**
+   * 基线风险元数据（v0.0.6 新增，管控契约一等成员，实现计划 §4.2）。
+   * 读工具可省略 / 恒 low；写工具应显式标注，缺省按 fail-closed 兜底 medium（写默认 ≥ medium）。
+   */
+  baseRisk?: RiskLevel;
   /** 传给 LLM 的 JSON Schema（parameters）。 */
   jsonSchema: Record<string, unknown>;
   /** 运行时参数校验（与 jsonSchema 对应）。 */

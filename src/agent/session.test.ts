@@ -18,6 +18,15 @@ import { Agent, type AgentUI } from './loop.js';
 import type { LlmClient, LlmResponse, ChatOptions } from '../llm/client.js';
 import type { SessionStore } from '../session/sessionStore.js';
 import type { ToolCall } from './types.js';
+import { makeDefaultPolicy } from './policy.js';
+import { RejectStreak } from './rejectStreak.js';
+import type { RiskThresholds } from './gate.js';
+
+const RELAXED_THRESHOLDS: RiskThresholds = {
+  priceDropHighPct: 9,
+  priceDropGatePct: 9,
+  stockChangeHighPct: 9,
+};
 import { MockProductStore } from '../mock/mockProductStore.js';
 import { buildRegistry } from '../tools/index.js';
 import { OperationLog, type OperationLogEntry } from '../logging/operationLog.js';
@@ -383,6 +392,9 @@ async function setupAgent(opts: IntegrationSetup) {
     budget: opts.budget ?? Number.POSITIVE_INFINITY,
     minKeepTurns: 2,
     charsPerToken: 4,
+    policy: makeDefaultPolicy(false),
+    thresholds: RELAXED_THRESHOLDS,
+    rejectStreak: new RejectStreak(2),
   });
   const readLog = async (): Promise<OperationLogEntry[]> => {
     try {

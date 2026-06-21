@@ -27,6 +27,7 @@ export const updateStockTool: Tool<Args> = {
   description:
     'Update the stock of a single product. When mode=absolute, set the stock to value; when mode=delta, add value to the current stock (positive increases, negative decreases). This is a write operation and requires user confirmation before executing.',
   kind: 'write',
+  baseRisk: 'medium', // 写工具基线风险（v0.0.6，最危险假设兜底，实现计划 §4.2）
   argsSchema,
   jsonSchema: {
     type: 'object',

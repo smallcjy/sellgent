@@ -6,6 +6,8 @@ import type { Product } from '../domain/product.js';
 import { OperationLog } from '../logging/operationLog.js';
 import {
   confirmOperation,
+  confirmStrong,
+  decoratePreviewWithRisk,
   askBatchChoice,
   type AskFn,
   type BatchChoice,
@@ -13,10 +15,13 @@ import {
 } from '../confirm/confirm.js';
 import { Session } from './history.js';
 import type { SessionStore } from '../session/sessionStore.js';
-import type { LoopResult, PreparedCall, ToolCall } from './types.js';
+import type { LoopResult, PreparedCall, ToolCall, GateResult } from './types.js';
 import { classifyLlmError } from '../llm/errors.js';
 import type { RetryInfo } from '../llm/retry.js';
 import { isAbortError } from './interrupt.js';
+import type { Policy } from './policy.js';
+import { gateDecision, escalate, intentKey, type RiskThresholds } from './gate.js';
+import type { RejectStreak } from './rejectStreak.js';
 
 /** UI 回调：让关键步骤对用户可见（NF-4.1）。CLI 注入真实输出，测试注入收集器。 */
 export interface AgentUI {
@@ -50,6 +55,15 @@ export interface AgentDeps {
   minKeepTurns: number;
   /** 字符折算系数（v0.0.4），透传给裁剪估算。 */
   charsPerToken: number;
+  /**
+   * 放行策略（v0.0.6，实现计划 §4.1）：可注入的纯裁决函数，循环只认接口、不认实现。
+   * 切策略不改循环代码（NF-6.3）。
+   */
+  policy: Policy;
+  /** 风险阈值（v0.0.6，经 config 注入；硬门数值可调、硬门本身不可关，NF-7.2）。 */
+  thresholds: RiskThresholds;
+  /** 拒绝累计（v0.0.6）：同一意图连续拒绝达阈值停派发、回退人工（不变量 4）。 */
+  rejectStreak: RejectStreak;
 }
 
 const SYSTEM_PROMPT = `You are an e-commerce operations assistant that helps the user query and modify the price and stock of a single product.
@@ -323,9 +337,12 @@ export class Agent {
   }
 
   /**
-   * 写批编排（实现计划 §4.3）—— 写严格串行，绝不并行（NF-1.2 / NF-5.2）。
+   * 写批编排（实现计划 §4.3 + v0.0.6 §4.4）—— 写严格串行，绝不并行（NF-1.2 / NF-5.2）。
    * 先实时查 store 构造每项预览（当前值取 store，不取 LLM 值，避免幻觉污染——沿用 v0.0.1），
-   * 再按形态确认：单写退化为 y/n；多写走批量预览汇总 + 三态选择。
+   * 再对每项跑 gateDecision（定级 → 硬门 → 策略 → 后置改写），按四态 decision 选确认强度；
+   * 拒绝累计 +1 / 清零 / 达阈值停派发该意图（不变量 4）。批量整体强度取批内最高 effectiveRisk。
+   * 裁决插在「确认之前」：不触碰中断检查点⑤、不改 performWrite、不改既有确认原语对外语义
+   * （不变量 6~8）。
    */
   private async executeWriteBatch(
     writes: Array<Extract<PreparedCall, { ok: true }>>,
@@ -335,7 +352,7 @@ export class Agent {
   ): Promise<void> {
     if (writes.length === 0) return;
 
-    const { store, ask } = this.deps;
+    const { store, ask, policy, thresholds, rejectStreak, ui } = this.deps;
 
     // 实时查 store：商品不存在的项预览阶段即标记，落地阶段直接失败（不并入需确认集，NF-1.4）。
     const items = await Promise.all(
@@ -354,52 +371,118 @@ export class Agent {
 
     if (valid.length === 0) return;
 
-    const previews = valid.map((it) =>
-      buildPreview(it.w.tool.name, it.w.args, it.current!),
+    // ── 每项求裁决（定级 → 硬门 → 策略 → 后置改写）。先于批量确认，用于批量整体强度 + 风险标注。──
+    const gated = valid.map((it) => {
+      const gate = gateDecision(
+        it.w.tool,
+        it.w.args,
+        it.current!,
+        policy,
+        thresholds,
+      );
+      const basePreview = buildPreview(it.w.tool.name, it.w.args, it.current!);
+      return {
+        ...it,
+        gate,
+        // 预览带风险标注（NF-4.1）；硬门命中追加 manual-required 说明。
+        preview: decoratePreviewWithRisk(basePreview, gate.effectiveRisk, gate.sensitive),
+      };
+    });
+
+    // 批量整体强度 = 批内最高 effectiveRisk（宁严勿松，spec §2.0）。
+    const batchRisk = gated.reduce<'low' | 'medium' | 'high'>(
+      (m, g) => escalate(m, g.gate.effectiveRisk),
+      'low',
     );
 
-    // 单写退化：等价 v0.0.1 单步 y/n，不强制走重型三态流程（需求 §2.3 末）。
-    const choice: BatchChoice =
-      valid.length === 1
-        ? (await confirmOperation(previews[0], ask))
-          ? 'approve_all'
-          : 'cancel'
-        : await askBatchChoice(previews, ask);
+    // 多写：askBatchChoice 取三态（汇总按 batchRisk 标注）。单写：直接逐项裁决（不走重型三态）。
+    let choice: BatchChoice;
+    if (gated.length === 1) {
+      choice = 'review_each';
+    } else {
+      const summaryPreviews = gated.map((g) =>
+        decoratePreviewWithRisk(g.preview, batchRisk, g.gate.sensitive),
+      );
+      choice = await askBatchChoice(summaryPreviews, ask);
+    }
 
     if (choice === 'cancel') {
-      // 整批零变更，仍逐项记 cancelled（NF-1.1 判据 / NF-4.2）。
-      for (const it of valid) {
-        results.set(
-          it.w.id,
-          await this.recordCancelled(it.w, it.current!, rawInstruction),
-        );
+      // 整批零变更，逐项记 cancelled + 拒绝累计 +1（NF-1.1 判据 / 不变量 4）。
+      for (const g of gated) {
+        const key = intentKey(rawInstruction, g.w.tool.name, g.w.args.productId as string);
+        rejectStreak.bump(key);
+        results.set(g.w.id, await this.recordCancelled(g.w, g.current!, rawInstruction, g.gate));
       }
       return;
     }
 
-    // approve all / review each：写严格串行逐个落地，每项独立执行、独立留痕（NF-1.3 / NF-4.2）。
-    for (let i = 0; i < valid.length; i++) {
-      const it = valid[i];
+    // approve all / review each：写严格串行逐个落地，每项独立裁决、独立留痕（NF-1.3 / NF-4.2）。
+    for (const g of gated) {
+      const key = intentKey(rawInstruction, g.w.tool.name, g.w.args.productId as string);
+
       // 检查点⑤：单项写落地之前查 signal.aborted（绝不切开 performWrite 内的 store 调用，
-      // 不变量 1 / NF-1.1）。被取消的剩余项记 cancelled（零副作用）。
+      // 不变量 1 / NF-1.1）。被取消的剩余项记 cancelled（零副作用）。中断优先于拒绝累计。
       if (signal?.aborted) {
-        results.set(
-          it.w.id,
-          await this.recordCancelled(it.w, it.current!, rawInstruction),
-        );
+        results.set(g.w.id, await this.recordCancelled(g.w, g.current!, rawInstruction, g.gate));
         continue;
       }
-      let confirmed = true;
-      if (choice === 'review_each') {
-        // 逐项弹完整预览 + y/n；取消单项 → 继续问下一项（评审定档语义）。
-        confirmed = await confirmOperation(previews[i], ask);
+
+      // ★ 拒绝累计回退（不变量 4）：该意图已达阈值 → 停派发、回退人工、不自动执行。
+      if (rejectStreak.shouldFallback(key)) {
+        ui.onNotice(
+          'This operation was rejected repeatedly; please confirm explicitly whether to proceed.',
+        );
+        results.set(g.w.id, await this.recordCancelled(g.w, g.current!, rawInstruction, g.gate));
+        continue;
       }
-      results.set(
-        it.w.id,
-        confirmed
-          ? await this.performWrite(it.w, it.current!, rawInstruction)
-          : await this.recordCancelled(it.w, it.current!, rawInstruction),
-      );
+
+      // ── 按四态 decision 选确认强度（替换固定 y/N）──
+      const confirmed = await this.confirmByDecision(g.gate.decision, g.preview, choice);
+
+      if (confirmed) {
+        rejectStreak.reset(key); // 放行清零连续计数
+        results.set(
+          g.w.id,
+          await this.performWrite(g.w, g.current!, rawInstruction, g.gate),
+        );
+      } else {
+        rejectStreak.bump(key); // 拒绝累计 +1
+        results.set(g.w.id, await this.recordCancelled(g.w, g.current!, rawInstruction, g.gate));
+      }
+    }
+  }
+
+  /**
+   * 按四态 decision 选确认强度（v0.0.6，实现计划 §4.4）。复用既有确认执行器，不替换（不变量 6）。
+   * - auto_approve：免确认（仅未命中硬门的低风险，后置兜底已保证不覆盖硬门项）。
+   * - confirm：单次 y/N（批量 approve_all 已在批层满足该强度，故不再追问）。
+   * - double_confirm：二次确认；任一道未过即未确认（强度未满足 → 零变更，验收 7）。
+   * - deny：直接拒绝，零确认。
+   */
+  private async confirmByDecision(
+    decision: GateResult['decision'],
+    preview: OperationPreview,
+    choice: BatchChoice,
+  ): Promise<boolean> {
+    const { ask } = this.deps;
+    switch (decision) {
+      case 'auto_approve':
+        return true;
+      case 'deny':
+        return false;
+      case 'confirm':
+        // 批量 approve_all 已在批层给出 confirm 强度的整体放行；review_each / 单写则逐项问。
+        if (choice === 'approve_all') return true;
+        return confirmOperation(preview, ask);
+      case 'double_confirm':
+        // 二次确认：approve_all 下批层已是第一道，仍需 confirmStrong 第二道；
+        // review_each / 单写则两道都过才放行。
+        if (choice === 'approve_all') return confirmStrong(preview, ask);
+        return (
+          (await confirmOperation(preview, ask)) && (await confirmStrong(preview, ask))
+        );
+      default:
+        return false; // fail-closed
     }
   }
 
@@ -412,6 +495,7 @@ export class Agent {
     prepared: Extract<PreparedCall, { ok: true }>,
     current: Product,
     rawInstruction: string,
+    gate?: GateResult,
   ): Promise<string> {
     const { store, ui, log } = this.deps;
     const { tool, args } = prepared;
@@ -426,6 +510,7 @@ export class Agent {
         before: snapshot(current),
         after: snapshot(updated),
         status: 'executed',
+        ...(gate ? { risk: gate.effectiveRisk, decision: gate.decision } : {}),
       });
       return text;
     } catch (err) {
@@ -439,6 +524,7 @@ export class Agent {
         after: snapshot(current),
         status: 'failed',
         error: msg,
+        ...(gate ? { risk: gate.effectiveRisk, decision: gate.decision } : {}),
       });
       return `Error: ${msg}`;
     }
@@ -449,6 +535,7 @@ export class Agent {
     prepared: Extract<PreparedCall, { ok: true }>,
     current: Product,
     rawInstruction: string,
+    gate?: GateResult,
   ): Promise<string> {
     const { ui, log } = this.deps;
     const { tool, args } = prepared;
@@ -460,6 +547,7 @@ export class Agent {
       before: snapshot(current),
       after: snapshot(current),
       status: 'cancelled',
+      ...(gate ? { risk: gate.effectiveRisk, decision: gate.decision } : {}),
     });
     return 'The user cancelled this operation; no changes were made.';
   }

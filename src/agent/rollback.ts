@@ -17,19 +17,31 @@ import type { Product } from '../domain/product.js';
 import type { OperationLog, OperationLogEntry } from '../logging/operationLog.js';
 import {
   confirmOperation,
+  confirmStrong,
+  decoratePreviewWithRisk,
   askBatchChoice,
   type AskFn,
   type BatchChoice,
   type OperationPreview,
 } from '../confirm/confirm.js';
 import type { AgentUI } from './loop.js';
-import type { RollbackResult } from './types.js';
+import type { RollbackResult, GateResult } from './types.js';
+import type { Policy } from './policy.js';
+import { gateDecision, escalate, type RiskThresholds } from './gate.js';
+import { updatePriceTool } from '../tools/updatePrice.js';
+import { updateStockTool } from '../tools/updateStock.js';
 
 export interface RollbackDeps {
   store: ProductStore;
   log: OperationLog;
   ask: AskFn;
   ui: AgentUI;
+  /**
+   * 放行策略 + 风险阈值（v0.0.6，实现计划 §4.6）：回滚逆向写复用与正向写完全相同的
+   * 一套定级 + 策略 + 硬门，不自建第二套（不变量 5 / NF-1.6）。
+   */
+  policy: Policy;
+  thresholds: RiskThresholds;
 }
 
 /** 字段快照（与 OperationLog before/after 结构一致）。 */
@@ -55,6 +67,8 @@ interface RollbackPlan {
   targetDisplay: string;
   /** 复用确认门用的预览。 */
   preview: OperationPreview;
+  /** 本条逆向写的分级裁决（v0.0.6，弹确认前计算，NF-1.6）。 */
+  gate?: GateResult;
 }
 
 export class RollbackService {
@@ -126,18 +140,47 @@ export class RollbackService {
         result.skipped++;
         continue;
       }
+      // 逆向写也是写：对其求 gateDecision（复用同一定级 + 策略 + 硬门，不变量 5 / NF-1.6）。
+      //   还原 price → 视作 update_price(newPrice=before)；还原 stock → update_stock(absolute, before)。
+      const inverseTool = plan.field === 'price' ? updatePriceTool : updateStockTool;
+      const inverseArgs =
+        plan.field === 'price'
+          ? { productId, newPrice: plan.targetValue }
+          : { productId, mode: 'absolute', value: plan.targetValue };
+      plan.gate = gateDecision(
+        inverseTool,
+        inverseArgs,
+        current,
+        this.deps.policy,
+        this.deps.thresholds,
+      );
+      // 预览带风险标注（NF-4.1）；命中硬门追加 manual-required 说明。
+      plan.preview = decoratePreviewWithRisk(
+        plan.preview,
+        plan.gate.effectiveRisk,
+        plan.gate.sensitive,
+      );
       plans.push(plan);
     }
     if (plans.length === 0) return result;
 
+    // 批量整体强度 = 批内最高 effectiveRisk（宁严勿松，与正向写一致）。
+    const batchRisk = plans.reduce<'low' | 'medium' | 'high'>(
+      (m, p) => escalate(m, p.gate?.effectiveRisk ?? 'medium'),
+      'low',
+    );
+
     // 2) 复用既有确认门唯一通路（fail-closed 不破例，不变量 1 / NF-1.3）。
-    const previews = plans.map((p) => p.preview);
-    const choice: BatchChoice =
-      plans.length === 1
-        ? (await confirmOperation(previews[0], this.deps.ask))
-          ? 'approve_all'
-          : 'cancel'
-        : await askBatchChoice(previews, this.deps.ask);
+    //    单条退化为逐项裁决；多条走批量三态（汇总按 batchRisk 标注）。
+    let choice: BatchChoice;
+    if (plans.length === 1) {
+      choice = 'review_each';
+    } else {
+      const summaryPreviews = plans.map((p) =>
+        decoratePreviewWithRisk(p.preview, batchRisk, p.gate?.sensitive ?? false),
+      );
+      choice = await askBatchChoice(summaryPreviews, this.deps.ask);
+    }
 
     if (choice === 'cancel') {
       // 整批取消：零变更，逐条记 cancelled（NF-1.3 / 验收 6）。
@@ -156,10 +199,8 @@ export class RollbackService {
         result.cancelled++;
         continue;
       }
-      let confirmed = true;
-      if (choice === 'review_each') {
-        confirmed = await confirmOperation(p.preview, this.deps.ask);
-      }
+      // 按逆向写的分级裁决选确认强度（与正向写同一 switch，不旁路，NF-1.6）。
+      const confirmed = await this.confirmRollbackByDecision(p, choice);
       if (!confirmed) {
         await this.recordRollbackCancelled(p);
         result.cancelled++;
@@ -170,6 +211,34 @@ export class RollbackService {
       else result.failed++;
     }
     return result;
+  }
+
+  /**
+   * 按逆向写的分级裁决选确认强度（v0.0.6，实现计划 §4.6）。复用确认执行器，不替换（不变量 6）。
+   * auto_approve → 直接放行；confirm → confirmOperation；double_confirm → +confirmStrong；deny → 拒绝。
+   */
+  private async confirmRollbackByDecision(
+    p: RollbackPlan,
+    choice: BatchChoice,
+  ): Promise<boolean> {
+    const { ask } = this.deps;
+    const decision = p.gate?.decision ?? 'double_confirm'; // 无裁决 → fail-closed 偏严
+    switch (decision) {
+      case 'auto_approve':
+        return true;
+      case 'deny':
+        return false;
+      case 'confirm':
+        if (choice === 'approve_all') return true;
+        return confirmOperation(p.preview, ask);
+      case 'double_confirm':
+        if (choice === 'approve_all') return confirmStrong(p.preview, ask);
+        return (
+          (await confirmOperation(p.preview, ask)) && (await confirmStrong(p.preview, ask))
+        );
+      default:
+        return false;
+    }
   }
 
   /**

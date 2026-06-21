@@ -49,6 +49,50 @@ export async function confirmOperation(
   return answer === 'y' || answer === 'yes';
 }
 
+// ── v0.0.6 分级确认扩展 ──────────────────────────────────────────────
+// 既有 confirmOperation / askBatchChoice 一字不动（确认执行器复用不替换，不变量 6）。
+// 下面新增 double_confirm 第二道 + 风险标注，供管控契约层在「确认之前」调用。
+
+/** 风险等级（与 agent/types.ts RiskLevel 对应；此处独立声明避免反向依赖）。 */
+export type PreviewRisk = 'low' | 'medium' | 'high';
+
+/**
+ * double_confirm 第二道（v0.0.6，实现计划 §4.5）：要求输入全词 `yes`（比单 y 更强），
+ * 其余一律未确认（默认安全方向，NF-1.7）。CLI 确认等待中 Ctrl+C → ask 返回空 → 未确认。
+ */
+export async function confirmStrong(
+  _preview: OperationPreview,
+  ask: AskFn,
+): Promise<boolean> {
+  const answer = (
+    await ask(
+      'This is a high-risk operation. Type "yes" in full to confirm, anything else cancels: ',
+    )
+  )
+    .trim()
+    .toLowerCase();
+  return answer === 'yes'; // 仅全词 yes；单 y 不够（强度更高）
+}
+
+/**
+ * 预览风险标注（v0.0.6，NF-4.1）：返回一个新的 OperationPreview，把风险等级标注与
+ * 硬门「manual-required」说明并入 action 字段。这样既有 confirmOperation / confirmStrong
+ * （内部调 renderPreview）无需改动即可显示风险（确认执行器复用不替换，不变量 6）。
+ * high → [HIGH RISK]、medium → [MEDIUM RISK]；命中硬门 → 追加 manual-required。
+ */
+export function decoratePreviewWithRisk(
+  p: OperationPreview,
+  risk: PreviewRisk,
+  sensitive: boolean,
+): OperationPreview {
+  const tag =
+    risk === 'high' ? '[HIGH RISK] ' : risk === 'medium' ? '[MEDIUM RISK] ' : '';
+  const note = sensitive
+    ? ' (manual confirmation required, cannot be skipped)'
+    : '';
+  return { ...p, action: `${tag}${p.action}${note}` };
+}
+
 // ── v0.0.3 批量确认原语 ──────────────────────────────────────────────
 // 单写 y/n（confirmOperation / renderPreview）原样保留；下面是新增的批量层。
 // 三样本均无此层，是本项目误操作防护的差异化自研（实现计划 §4.3）。

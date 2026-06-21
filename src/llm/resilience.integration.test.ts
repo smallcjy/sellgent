@@ -17,6 +17,15 @@ import {
 import type { LlmClient } from '../llm/client.js';
 import type { SessionStore } from '../session/sessionStore.js';
 import type { ChatCompletionMessageParam } from 'openai/resources/chat/completions';
+import { makeDefaultPolicy } from '../agent/policy.js';
+import { RejectStreak } from '../agent/rejectStreak.js';
+import type { RiskThresholds } from '../agent/gate.js';
+
+const RELAXED_THRESHOLDS: RiskThresholds = {
+  priceDropHighPct: 9,
+  priceDropGatePct: 9,
+  stockChangeHighPct: 9,
+};
 
 /** 内存会话存储桩：本套韧性测不落真盘，仅满足 SessionStore 契约。 */
 class MemorySessionStore implements SessionStore {
@@ -74,6 +83,9 @@ async function setup(llm: LlmClient, ask: () => Promise<string> = async () => 'y
     budget: Number.POSITIVE_INFINITY,
     minKeepTurns: 2,
     charsPerToken: 4,
+    policy: makeDefaultPolicy(false),
+    thresholds: RELAXED_THRESHOLDS,
+    rejectStreak: new RejectStreak(2),
   });
   const readLog = async (): Promise<OperationLogEntry[]> => {
     try {

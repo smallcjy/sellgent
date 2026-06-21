@@ -6,6 +6,9 @@ import { OperationLog } from './logging/operationLog.js';
 import { JsonlSessionStore } from './session/jsonlSessionStore.js';
 import { Agent } from './agent/loop.js';
 import { RollbackService } from './agent/rollback.js';
+import { makeDefaultPolicy, makeLenientPolicy } from './agent/policy.js';
+import { RejectStreak } from './agent/rejectStreak.js';
+import type { RiskThresholds } from './agent/gate.js';
 import { Cli } from './cli/cli.js';
 
 /** 入口：装配依赖、启动 CLI。 */
@@ -28,8 +31,22 @@ async function main(): Promise<void> {
 
   // 'undo session' 的本进程起点：启动时审计中已有的 executed 写条数（spec §6 范围定档）。
   const sessionStartIndex = (await log.executedWrites()).length;
+
+  // 管控契约层装配（v0.0.6）：按 config 选 policy 实例，Agent / RollbackService 共用同一套
+  //   policy + thresholds（回滚逆向写复用同一分级，不变量 5 / NF-1.6）。
+  const policy =
+    config.gate.policy === 'lenient'
+      ? makeLenientPolicy()
+      : makeDefaultPolicy(config.gate.lowAutoApprove);
+  const thresholds: RiskThresholds = {
+    priceDropHighPct: config.gate.priceDropHighPct,
+    priceDropGatePct: config.gate.priceDropGatePct,
+    stockChangeHighPct: config.gate.stockChangeHighPct,
+  };
+  const rejectStreak = new RejectStreak(config.gate.rejectThreshold);
+
   const rollback = new RollbackService(
-    { store, log, ask: cli.ask, ui: cli.buildUI() },
+    { store, log, ask: cli.ask, ui: cli.buildUI(), policy, thresholds },
     sessionStartIndex,
   );
 
@@ -45,6 +62,9 @@ async function main(): Promise<void> {
     budget: contextBudget(config.session),
     minKeepTurns: config.session.minKeepTurns,
     charsPerToken: config.session.charsPerToken,
+    policy,
+    thresholds,
+    rejectStreak,
   });
 
   await cli.start(agent, sessionStore, rollback);

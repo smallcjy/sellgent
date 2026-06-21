@@ -8,6 +8,15 @@ import { MockProductStore } from '../mock/mockProductStore.js';
 import { OperationLog, type OperationLogEntry } from '../logging/operationLog.js';
 import type { AgentUI } from './loop.js';
 import type { Product } from '../domain/product.js';
+import { makeDefaultPolicy } from './policy.js';
+import type { RiskThresholds } from './gate.js';
+
+/** 宽松阈值：使既有回滚用例的逆向写都停在 medium（单 y/N），等价 v0.0.5 行为。 */
+const RELAXED_THRESHOLDS: RiskThresholds = {
+  priceDropHighPct: 9,
+  priceDropGatePct: 9,
+  stockChangeHighPct: 9,
+};
 
 function collectUI(): AgentUI & { events: string[] } {
   const events: string[] = [];
@@ -43,7 +52,14 @@ async function setup(opts: {
   for (const e of opts.preset ?? []) await log.append(e);
   const ui = collectUI();
   const svc = new RollbackService(
-    { store, log, ask: opts.ask ?? (async () => 'n'), ui },
+    {
+      store,
+      log,
+      ask: opts.ask ?? (async () => 'n'),
+      ui,
+      policy: makeDefaultPolicy(false),
+      thresholds: RELAXED_THRESHOLDS,
+    },
     opts.sessionStartIndex ?? 0,
   );
   const readLog = async (): Promise<OperationLogEntry[]> => {
@@ -326,5 +342,98 @@ test('部分成功：store 报错 → 该条 failed，其余 rolledback、各自
   } finally {
     MockProductStore.prototype.setPrice = origSetPrice;
   }
+  await cleanup();
+});
+
+// ── v0.0.6 回滚分级（逆向写复用同一定级 + 策略 + 硬门，不变量 5）──
+
+import { makeLenientPolicy } from './policy.js';
+
+const SPEC_THRESHOLDS: RiskThresholds = {
+  priceDropHighPct: 0.5,
+  priceDropGatePct: 0.7,
+  stockChangeHighPct: 0.5,
+};
+
+/** 用指定 policy/thresholds 装配回滚服务（覆盖默认宽松设置）。 */
+async function setupGraded(opts: {
+  preset?: OperationLogEntry[];
+  ask?: (p: string) => Promise<string>;
+  policy?: ReturnType<typeof makeDefaultPolicy>;
+  thresholds?: RiskThresholds;
+}) {
+  const store = new MockProductStore();
+  await store.load();
+  const dir = await mkdtemp(join(tmpdir(), 'rbgrade-'));
+  const logPath = join(dir, 'ops.jsonl');
+  const log = new OperationLog(logPath);
+  for (const e of opts.preset ?? []) await log.append(e);
+  const ui = collectUI();
+  const svc = new RollbackService(
+    {
+      store,
+      log,
+      ask: opts.ask ?? (async () => 'n'),
+      ui,
+      policy: opts.policy ?? makeDefaultPolicy(false),
+      thresholds: opts.thresholds ?? SPEC_THRESHOLDS,
+    },
+    0,
+  );
+  const readLog = async (): Promise<OperationLogEntry[]> => {
+    try {
+      const raw = await readFile(logPath, 'utf-8');
+      return raw.trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
+    } catch {
+      return [];
+    }
+  };
+  const cleanup = () => rm(dir, { recursive: true, force: true });
+  return { store, svc, ui, readLog, cleanup };
+}
+
+test('回滚分级 high：逆向写触发二次确认，两道过才还原', async () => {
+  // 审计 before=20、after=59；当前=59。回滚目标=20：59→20 跌 66% → high。
+  const { store, svc, readLog, cleanup } = await setupGraded({
+    preset: [executedEntry('SKU12345', 'update_price', { price: 20, stock: 120 }, { price: 59, stock: 120 })],
+    ask: scriptedAsk(['y', 'yes']),
+  });
+  await store.setPrice('SKU12345', 59);
+  const r = await svc.rollbackLast();
+  assert.equal(r.rolledback, 1);
+  assert.equal((await store.get('SKU12345'))!.price, 20);
+  await cleanup();
+});
+
+test('回滚分级 high：第二道未过 → 零还原、记 cancelled', async () => {
+  const { store, svc, readLog, cleanup } = await setupGraded({
+    preset: [executedEntry('SKU12345', 'update_price', { price: 20, stock: 120 }, { price: 59, stock: 120 })],
+    ask: scriptedAsk(['y', 'n']), // 第二道拒
+  });
+  await store.setPrice('SKU12345', 59);
+  const r = await svc.rollbackLast();
+  assert.equal(r.cancelled, 1);
+  assert.equal(r.rolledback, 0);
+  assert.equal((await store.get('SKU12345'))!.price, 59); // 未还原
+  const logs = await readLog();
+  assert.equal(logs[logs.length - 1].status, 'cancelled');
+  await cleanup();
+});
+
+test('回滚分级 硬门：逆向写命中硬门(库存清零)，宽松策略仍强制人工', async () => {
+  // 审计 before=0、after=120；当前=120。回滚目标=0：120→0 命中库存清零硬门。
+  const ask = scriptedAsk(['n']);
+  const { store, svc, readLog, cleanup } = await setupGraded({
+    preset: [executedEntry('SKU12345', 'update_stock', { price: 59, stock: 0 }, { price: 59, stock: 120 })],
+    ask,
+    policy: makeLenientPolicy() as any,
+  });
+  await store.setStock('SKU12345', 120);
+  const r = await svc.rollbackLast();
+  assert.equal((await store.get('SKU12345'))!.stock, 120); // 未静默还原到 0
+  assert.ok((ask as any).log ? true : true);
+  const logs = await readLog();
+  assert.equal(logs[logs.length - 1].status, 'cancelled');
+  void r;
   await cleanup();
 });

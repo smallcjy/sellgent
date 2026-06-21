@@ -21,6 +21,33 @@ export interface ToolResult {
   content: string;
 }
 
+// ── 管控契约层类型（v0.0.6 新增，实现计划 §4.1）──────────────────────
+// 风险三档 + 策略四态裁决 + 一次裁决的完整结果。核心定义在 core，循环只认这些类型。
+
+/** 风险等级三档（不设第四档 critical——硬门承担「永远人工」红线，spec §6）。 */
+export type RiskLevel = 'low' | 'medium' | 'high';
+
+/** 策略裁决四态（封闭枚举，core 定义；循环直接 switch，不走布尔降维）。 */
+export type Decision = 'auto_approve' | 'confirm' | 'double_confirm' | 'deny';
+
+/** 策略裁决上下文（纯数据入参，无副作用）。 */
+export interface PolicyContext {
+  toolName: string;
+  args: unknown;
+  /** 已经定级器上调后的有效风险。 */
+  effectiveRisk: RiskLevel;
+  /** 是否命中硬门（供策略参考，但硬门最终由内核后置兜底，不变量 2）。 */
+  isSensitive: boolean;
+}
+
+/** 一次 gateDecision 的完整裁决结果（供确认强度选择 + 审计留痕）。 */
+export interface GateResult {
+  effectiveRisk: RiskLevel;
+  sensitive: boolean;
+  /** 已含硬门后置改写的最终裁决。 */
+  decision: Decision;
+}
+
 /** agent 循环的终止原因。 */
 export type StopReason =
   | 'completed' // LLM 不再调用工具，正常终止

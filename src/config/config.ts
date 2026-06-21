@@ -21,6 +21,28 @@ export interface Config {
   logFile: string;
   /** Ctrl+C 双击退出窗口（毫秒，v0.0.5）。空闲态窗口内再次 Ctrl+C 视为安全退出。 */
   ctrlCExitWindowMs: number;
+  /** 管控契约层配置（v0.0.6，实现计划 §4.7）。硬门无禁用开关（NF-7.2）。 */
+  gate: GateConfig;
+}
+
+/**
+ * 管控契约层配置（v0.0.6，NF-7.1 / NF-7.2）。全经环境变量注入。
+ * 注意：这里没有「disableHardGate」之类字段——硬门是内核红线，Config 物理上引用不到它。
+ * 可配的只有「一般风险规则阈值 / 硬门红线数值」，红线本身不可关。
+ */
+export interface GateConfig {
+  /** 一般高危：降价跌幅超此 → high（GATE_PRICE_DROP_HIGH_PCT，默认 0.5）。 */
+  priceDropHighPct: number;
+  /** 硬门红线：降价跌幅超此 → 强制人工（GATE_PRICE_DROP_GATE_PCT，默认 0.7）。 */
+  priceDropGatePct: number;
+  /** 库存波动超此占比 → high（GATE_STOCK_CHANGE_HIGH_PCT，默认 0.5）。 */
+  stockChangeHighPct: number;
+  /** 同一意图连续拒绝达此值 → 回退人工（GATE_REJECT_THRESHOLD，默认 2）。 */
+  rejectThreshold: number;
+  /** low 风险是否免确认（GATE_LOW_AUTO_APPROVE，默认 false，保守）。 */
+  lowAutoApprove: boolean;
+  /** 选用哪个内置策略（GATE_POLICY，默认 'default'）。 */
+  policy: 'default' | 'lenient';
 }
 
 /** 会话状态层配置（v0.0.4，实现计划 §4.6）。预算 = 窗口 − 输出安全余量。 */
@@ -55,6 +77,14 @@ function numberEnv(name: string, fallback: number): number {
   return Number.isFinite(n) ? n : fallback;
 }
 
+/** 读取可选布尔型环境变量（'true'/'1' 为真），缺省回退默认值。 */
+function boolEnv(name: string, fallback: boolean): boolean {
+  const raw = process.env[name];
+  if (raw == null || raw.trim() === '') return fallback;
+  const v = raw.trim().toLowerCase();
+  return v === 'true' || v === '1' || v === 'yes';
+}
+
 export function loadConfig(): Config {
   return {
     llm: {
@@ -78,6 +108,14 @@ export function loadConfig(): Config {
     maxRounds: numberEnv('MAX_ROUNDS', 10),
     logFile: process.env.LOG_FILE ?? 'logs/operations.jsonl',
     ctrlCExitWindowMs: numberEnv('CTRL_C_EXIT_WINDOW_MS', 1000),
+    gate: {
+      priceDropHighPct: numberEnv('GATE_PRICE_DROP_HIGH_PCT', 0.5),
+      priceDropGatePct: numberEnv('GATE_PRICE_DROP_GATE_PCT', 0.7),
+      stockChangeHighPct: numberEnv('GATE_STOCK_CHANGE_HIGH_PCT', 0.5),
+      rejectThreshold: numberEnv('GATE_REJECT_THRESHOLD', 2),
+      lowAutoApprove: boolEnv('GATE_LOW_AUTO_APPROVE', false),
+      policy: process.env.GATE_POLICY === 'lenient' ? 'lenient' : 'default',
+    },
   };
 }
 

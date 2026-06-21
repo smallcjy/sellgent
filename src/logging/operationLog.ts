@@ -1,5 +1,6 @@
 import { appendFile, mkdir, readFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
+import type { RiskLevel, Decision } from '../agent/types.js';
 
 /**
  * 写操作的结果状态（NF-4.2）。
@@ -26,6 +27,14 @@ export interface OperationLogEntry {
   status: OperationStatus;
   /** 失败时的错误信息。 */
   error?: string;
+  /**
+   * 本次写的有效风险等级（v0.0.6 可选，NF-4.2）。向后兼容：旧记录无此字段仍可读。
+   */
+  risk?: RiskLevel;
+  /**
+   * 本次写的策略裁决结果（v0.0.6 可选，NF-4.2）。便于事后追溯按什么强度放行。
+   */
+  decision?: Decision;
 }
 
 /**
