@@ -4,14 +4,15 @@ import { buildRegistry } from './tools/index.js';
 import { MockProductStore } from './mock/mockProductStore.js';
 import { OperationLog } from './logging/operationLog.js';
 import { JsonlSessionStore } from './session/jsonlSessionStore.js';
-import { Agent } from './agent/loop.js';
-import { RollbackService } from './agent/rollback.js';
 import { makeDefaultPolicy, makeLenientPolicy } from './agent/policy.js';
 import { RejectStreak } from './agent/rejectStreak.js';
 import type { RiskThresholds } from './agent/gate.js';
+import { MemoryTraceSink, NoopTraceSink } from './trace/sinks.js';
+import type { TraceSink } from './trace/types.js';
+import { createKernel } from './kernel/kernel.js';
 import { Cli } from './cli/cli.js';
 
-/** 入口：装配依赖、启动 CLI。 */
+/** 入口（v0.1.0）：读 config → 造实现实例 → createKernel(...) → 交 CLI。 */
 async function main(): Promise<void> {
   let config;
   try {
@@ -45,29 +46,35 @@ async function main(): Promise<void> {
   };
   const rejectStreak = new RejectStreak(config.gate.rejectThreshold);
 
-  const rollback = new RollbackService(
-    { store, log, ask: cli.ask, ui: cli.buildUI(), policy, thresholds },
+  // 只读 trace 旁路（v0.1.0）：开关注入。开 = MemoryTraceSink（进程内收集，可丢弃）；
+  //   关 = NoopTraceSink（控制流与开启时一致，仅少 emit 副作用，验收 8）。
+  const trace: TraceSink = config.trace.enabled
+    ? new MemoryTraceSink()
+    : new NoopTraceSink();
+
+  // ★ 唯一装配入口：把散落的 new 收敛进 createKernel（不变量 2 / 验收 2）。
+  const kernel = createKernel(
+    {
+      llm: new OpenAiClient({ ...config.llm, retry: config.retry }),
+      registry: buildRegistry(),
+      store,
+      log,
+      ask: cli.ask,
+      ui: cli.buildUI(),
+      sessionStore,
+      maxRounds: config.maxRounds,
+      budget: contextBudget(config.session),
+      minKeepTurns: config.session.minKeepTurns,
+      charsPerToken: config.session.charsPerToken,
+      policy,
+      thresholds,
+      rejectStreak,
+      trace,
+    },
     sessionStartIndex,
   );
 
-  const agent = new Agent({
-    llm: new OpenAiClient({ ...config.llm, retry: config.retry }),
-    registry: buildRegistry(),
-    store,
-    log,
-    ask: cli.ask,
-    ui: cli.buildUI(),
-    maxRounds: config.maxRounds,
-    sessionStore,
-    budget: contextBudget(config.session),
-    minKeepTurns: config.session.minKeepTurns,
-    charsPerToken: config.session.charsPerToken,
-    policy,
-    thresholds,
-    rejectStreak,
-  });
-
-  await cli.start(agent, sessionStore, rollback);
+  await cli.start(kernel); // CLI 只接 Kernel（不再持有 Agent / RollbackService / store）
 }
 
 main().catch((err) => {

@@ -22,6 +22,10 @@ import { isAbortError } from './interrupt.js';
 import type { Policy } from './policy.js';
 import { gateDecision, escalate, intentKey, type RiskThresholds } from './gate.js';
 import type { RejectStreak } from './rejectStreak.js';
+import type { TraceSink } from '../trace/types.js';
+import { NoopTraceSink } from '../trace/types.js';
+import { TraceEmitter } from '../trace/emitter.js';
+import { digestInstruction } from '../trace/redact.js';
 
 /** UI 回调：让关键步骤对用户可见（NF-4.1）。CLI 注入真实输出，测试注入收集器。 */
 export interface AgentUI {
@@ -64,6 +68,11 @@ export interface AgentDeps {
   thresholds: RiskThresholds;
   /** 拒绝累计（v0.0.6）：同一意图连续拒绝达阈值停派发、回退人工（不变量 4）。 */
   rejectStreak: RejectStreak;
+  /**
+   * 只读 trace 旁路（v0.1.0，实现计划 §4.4）：可选，不传 = NoopTraceSink（向后兼容 NF-7.3）。
+   * 内核仅在关键检查点旁路 emit，emit 失败被吞、绝不影响控制流（不变量 3 / NF-1.3）。
+   */
+  trace?: TraceSink;
 }
 
 const SYSTEM_PROMPT = `You are an e-commerce operations assistant that helps the user query and modify the price and stock of a single product.
@@ -75,9 +84,15 @@ const SYSTEM_PROMPT = `You are an e-commerce operations assistant that helps the
 
 export class Agent {
   private readonly deps: AgentDeps;
+  /** 只读 trace 发射器（v0.1.0）：恒非空，关闭 = NoopTraceSink。失败通知接 ui.onNotice（fail-safe）。 */
+  private readonly trace: TraceEmitter;
 
   constructor(deps: AgentDeps) {
     this.deps = deps;
+    this.trace = new TraceEmitter(
+      deps.trace ?? new NoopTraceSink(),
+      (msg) => deps.ui.onNotice(msg),
+    );
   }
 
   /** 创建一段新会话（仅 system；多轮共享一个 Session 实例）。 */
@@ -109,6 +124,12 @@ export class Agent {
     session.addUser(rawInstruction);
     const tools = registry.toOpenAITools();
 
+    // 旁路：本轮开始（指令脱敏摘要后入轨迹，凭证绝不入 trace，不变量 4）。
+    this.trace.emit({
+      type: 'turn_start',
+      instructionDigest: digestInstruction(rawInstruction),
+    });
+
     for (let round = 1; round <= maxRounds; round++) {
       // 检查点①：入轮——已取消则不再发起新一轮（NF-1.1）。
       if (signal?.aborted) return this.abortTurn(session);
@@ -124,12 +145,16 @@ export class Agent {
         ui.onNotice('Trimmed early history to fit the context budget.');
       }
 
+      let retried = false;
       let response;
       try {
         response = await llm.chat(view, tools, {
           signal, // 透传 SDK 请求级取消（§4.2）
           onTextDelta: (d) => ui.onAssistantTextDelta(d), // 流式文字边到边
-          onRetry: (info) => ui.onRetry(info), // 重试进度可见（NF-4.1）
+          onRetry: (info) => {
+            retried = true; // 旁路标记本轮发生过重试（trace 用）
+            ui.onRetry(info); // 重试进度可见（NF-4.1）
+          },
         });
       } catch (err) {
         // 检查点②：LLM 请求抛错时消歧——用户取消 vs 普通失败（仿 claude-code claude.ts:2434）。
@@ -143,8 +168,12 @@ export class Agent {
         ui.onNotice(`LLM request failed [${cls.kind}]: ${cls.message}`);
         // 即便本轮异常终止，已进 full 的本轮新增消息仍落盘（崩溃可恢复 NF-2.2）。
         await this.persistTurn(session);
+        this.trace.emit({ type: 'turn_stop', stopReason: 'error' }); // 旁路
         return { stopReason: 'error', message: cls.message };
       }
+
+      // 旁路：本轮一次 LLM 调用已返回（round + 裁剪/重试标记，无请求/响应原文，NF-1.5）。
+      this.trace.emit({ type: 'llm_call', round, trimmed, retried });
 
       session.addAssistant(response.raw);
 
@@ -155,6 +184,7 @@ export class Agent {
       // 停止条件：LLM 不再调用工具 → 正常终止。
       if (response.toolCalls.length === 0) {
         await this.persistTurn(session);
+        this.trace.emit({ type: 'turn_stop', stopReason: 'completed' }); // 旁路
         return { stopReason: 'completed' };
       }
 
@@ -170,6 +200,7 @@ export class Agent {
       `Reached the maximum number of loop rounds (${maxRounds}); stopped safely to prevent an abnormal loop.`,
     );
     await this.persistTurn(session);
+    this.trace.emit({ type: 'turn_stop', stopReason: 'max_rounds' }); // 旁路
     return { stopReason: 'max_rounds' };
   }
 
@@ -183,6 +214,7 @@ export class Agent {
     this.deps.ui.onNotice(
       'Interrupted; stopped safely. No partial writes were made.',
     );
+    this.trace.emit({ type: 'turn_stop', stopReason: 'aborted' }); // 旁路
     return { stopReason: 'aborted' };
   }
 
@@ -217,6 +249,17 @@ export class Agent {
     const prepared: PreparedCall[] = [];
     for (const call of toolCalls) {
       prepared.push(await this.prepareCall(call));
+    }
+
+    // 旁路：每个可执行项发一条 tool_dispatch（工具名 + 读写分类，无参数原文，NF-1.5）。
+    for (const p of prepared) {
+      if (p.ok) {
+        this.trace.emit({
+          type: 'tool_dispatch',
+          toolName: p.tool.name,
+          kind: p.tool.kind,
+        });
+      }
     }
 
     // ── 2) 分区：按 tool.kind 归类，不依赖 LLM 返回顺序（需求 §2.2）。
@@ -412,6 +455,7 @@ export class Agent {
         const key = intentKey(rawInstruction, g.w.tool.name, g.w.args.productId as string);
         rejectStreak.bump(key);
         results.set(g.w.id, await this.recordCancelled(g.w, g.current!, rawInstruction, g.gate));
+        this.emitGateDecision(g.w.tool.name, g.gate, false); // 旁路：放行结果已定后
       }
       return;
     }
@@ -424,6 +468,7 @@ export class Agent {
       // 不变量 1 / NF-1.1）。被取消的剩余项记 cancelled（零副作用）。中断优先于拒绝累计。
       if (signal?.aborted) {
         results.set(g.w.id, await this.recordCancelled(g.w, g.current!, rawInstruction, g.gate));
+        this.emitGateDecision(g.w.tool.name, g.gate, false); // 旁路
         continue;
       }
 
@@ -433,6 +478,7 @@ export class Agent {
           'This operation was rejected repeatedly; please confirm explicitly whether to proceed.',
         );
         results.set(g.w.id, await this.recordCancelled(g.w, g.current!, rawInstruction, g.gate));
+        this.emitGateDecision(g.w.tool.name, g.gate, false); // 旁路
         continue;
       }
 
@@ -449,7 +495,29 @@ export class Agent {
         rejectStreak.bump(key); // 拒绝累计 +1
         results.set(g.w.id, await this.recordCancelled(g.w, g.current!, rawInstruction, g.gate));
       }
+      // 旁路：在 performWrite / recordCancelled 已执行之后才记 executed——
+      //   观测读的是「已发生的放行结果」，与「是否放行」无因果（绝不 fail-open，不变量 3）。
+      this.emitGateDecision(g.w.tool.name, g.gate, confirmed);
     }
+  }
+
+  /**
+   * 旁路 emit 一条 gate_decision（v0.1.0，实现计划 §4.4）。在放行结果已定之后调用，
+   * emit 与「写是否放行」之间无数据依赖（不变量 3 / NF-1.3）。
+   */
+  private emitGateDecision(
+    toolName: string,
+    gate: GateResult,
+    executed: boolean,
+  ): void {
+    this.trace.emit({
+      type: 'gate_decision',
+      toolName,
+      effectiveRisk: gate.effectiveRisk,
+      decision: gate.decision,
+      sensitive: gate.sensitive,
+      executed,
+    });
   }
 
   /**

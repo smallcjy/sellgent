@@ -23,6 +23,18 @@ export interface Config {
   ctrlCExitWindowMs: number;
   /** 管控契约层配置（v0.0.6，实现计划 §4.7）。硬门无禁用开关（NF-7.2）。 */
   gate: GateConfig;
+  /** 只读 trace 旁路配置（v0.1.0，实现计划 §4.6）。本版唯一新增配置段。 */
+  trace: TraceConfig;
+}
+
+/**
+ * 只读 trace 旁路配置（v0.1.0，NF-7.4 / 不变量 5）。
+ * 注意：本段只有「trace 是否开启」一个开关——绝不含任何「禁用硬门 / 关闭确认 / 跳过分级」
+ * 字段。硬门覆盖项是内核常量，Config 物理上引用不到它（硬门在统一配置体系下仍打不穿）。
+ */
+export interface TraceConfig {
+  /** trace 是否开启（TRACE_ENABLED，默认 false：生产零开销优先）。关闭时注入 NoopTraceSink。 */
+  enabled: boolean;
 }
 
 /**
@@ -115,6 +127,11 @@ export function loadConfig(): Config {
       rejectThreshold: numberEnv('GATE_REJECT_THRESHOLD', 2),
       lowAutoApprove: boolEnv('GATE_LOW_AUTO_APPROVE', false),
       policy: process.env.GATE_POLICY === 'lenient' ? 'lenient' : 'default',
+    },
+    // 本版唯一新增配置位：trace 开关。沿用 boolEnv 缺省回退（非法值回退默认，NF-2.x）。
+    // 绝不在此（或别处）新增任何「禁用硬门 / 关闭确认 / 跳过分级」字段（NF-7.4 / 不变量 5）。
+    trace: {
+      enabled: boolEnv('TRACE_ENABLED', false),
     },
   };
 }

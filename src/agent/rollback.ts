@@ -30,6 +30,9 @@ import type { Policy } from './policy.js';
 import { gateDecision, escalate, type RiskThresholds } from './gate.js';
 import { updatePriceTool } from '../tools/updatePrice.js';
 import { updateStockTool } from '../tools/updateStock.js';
+import type { TraceSink } from '../trace/types.js';
+import { NoopTraceSink } from '../trace/types.js';
+import { TraceEmitter } from '../trace/emitter.js';
 
 export interface RollbackDeps {
   store: ProductStore;
@@ -42,6 +45,11 @@ export interface RollbackDeps {
    */
   policy: Policy;
   thresholds: RiskThresholds;
+  /**
+   * 只读 trace 旁路（v0.1.0，实现计划 §4.5）：可选，不传 = NoopTraceSink（向后兼容 NF-7.3）。
+   * 回滚汇总在 result 已定后旁路 emit rollback_summary，不参与回滚是否放行（不变量 1 / 3）。
+   */
+  trace?: TraceSink;
 }
 
 /** 字段快照（与 OperationLog before/after 结构一致）。 */
@@ -72,6 +80,9 @@ interface RollbackPlan {
 }
 
 export class RollbackService {
+  /** 只读 trace 发射器（v0.1.0）：恒非空，关闭 = NoopTraceSink。失败通知接 ui.onNotice。 */
+  private readonly trace: TraceEmitter;
+
   /**
    * @param sessionStartIndex 本进程启动时审计中已有的 executed 写条数，
    *   'undo session' 只回滚此后产生的 executed 写（本进程范围，spec §6 定档）。
@@ -79,7 +90,12 @@ export class RollbackService {
   constructor(
     private readonly deps: RollbackDeps,
     private readonly sessionStartIndex: number,
-  ) {}
+  ) {
+    this.trace = new TraceEmitter(
+      deps.trace ?? new NoopTraceSink(),
+      (msg) => deps.ui.onNotice(msg),
+    );
+  }
 
   /** undo / undo last：回滚最近一条 executed 写（NF-1.3 / 验收 5）。 */
   async rollbackLast(signal?: AbortSignal): Promise<RollbackResult> {
@@ -162,7 +178,7 @@ export class RollbackService {
       );
       plans.push(plan);
     }
-    if (plans.length === 0) return result;
+    if (plans.length === 0) return this.finishRollback(result);
 
     // 批量整体强度 = 批内最高 effectiveRisk（宁严勿松，与正向写一致）。
     const batchRisk = plans.reduce<'low' | 'medium' | 'high'>(
@@ -188,7 +204,7 @@ export class RollbackService {
         await this.recordRollbackCancelled(p);
         result.cancelled++;
       }
-      return result;
+      return this.finishRollback(result);
     }
 
     // 3) 写严格串行逐条落地，独立确认 / 独立留痕 / 允许部分成功（NF-1.6 / §3.3）。
@@ -210,6 +226,21 @@ export class RollbackService {
       if (ok) result.rolledback++;
       else result.failed++;
     }
+    return this.finishRollback(result);
+  }
+
+  /**
+   * 收尾（v0.1.0，实现计划 §4.5）：在 result 计数已定后旁路 emit rollback_summary，
+   * 再原样返回 result。emit 与回滚是否放行无因果（不变量 1 / 3）。
+   */
+  private finishRollback(result: RollbackResult): RollbackResult {
+    this.trace.emit({
+      type: 'rollback_summary',
+      rolledback: result.rolledback,
+      cancelled: result.cancelled,
+      failed: result.failed,
+      skipped: result.skipped,
+    });
     return result;
   }
 

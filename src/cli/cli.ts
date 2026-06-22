@@ -1,9 +1,8 @@
 import { createInterface, type Interface } from 'node:readline/promises';
 import { stdin, stdout } from 'node:process';
-import type { Agent, AgentUI } from '../agent/loop.js';
+import type { AgentUI } from '../agent/loop.js';
 import type { Session } from '../agent/history.js';
-import type { SessionStore } from '../session/sessionStore.js';
-import type { RollbackService } from '../agent/rollback.js';
+import type { Kernel } from '../kernel/kernel.js';
 import {
   resolveCtrlCAction,
   type CtrlCState,
@@ -76,12 +75,8 @@ export class Cli {
     }
   };
 
-  async start(
-    agent: Agent,
-    sessionStore: SessionStore,
-    rollback: RollbackService,
-  ): Promise<void> {
-    console.log('E-commerce operations agent (v0.0.5) — type an instruction to manage products.');
+  async start(kernel: Kernel): Promise<void> {
+    console.log('E-commerce operations agent (v0.1.0) — type an instruction to manage products.');
     console.log('Examples: "look up SKU12345", "change SKU12345 to 49", "add 50 to SKU67890 stock",');
     console.log('          "look up SKU12345 and SKU67890", "mark down SKU12345 and SKU67890 to 39"');
     console.log('Undo: type "undo" (undo last write) or "undo session" (undo this session\'s writes).');
@@ -109,7 +104,7 @@ export class Cli {
       }
     });
 
-    const session = await this.resolveSession(agent, sessionStore);
+    const session = await this.resolveSession(kernel);
 
     try {
       while (!exiting) {
@@ -132,9 +127,9 @@ export class Cli {
           this.controller = new AbortController();
           try {
             if (input === 'undo session') {
-              await rollback.rollbackSession(this.controller.signal);
+              await kernel.undoSession(this.controller.signal);
             } else {
-              await rollback.rollbackLast(this.controller.signal);
+              await kernel.undoLast(this.controller.signal);
             }
           } finally {
             ctrlC.running = false;
@@ -148,7 +143,7 @@ export class Cli {
         ctrlC.running = true;
         this.controller = new AbortController();
         this.streamed = false;
-        const result = await agent.runTurn(session, input, this.controller.signal);
+        const result = await kernel.run(session, input, this.controller.signal);
         ctrlC.running = false;
         this.controller = null;
         ctrlC.lastCtrlCAt = null; // turn 结束清空双击窗口
@@ -165,16 +160,15 @@ export class Cli {
   }
 
   /**
-   * 启动时决定用哪个会话（v0.0.4，实现计划 §4.7）：
+   * 启动时决定用哪个会话（v0.1.0，经门面方法续接，实现计划 §4.7）：
    * 检测到上次会话则问「continue?」——继续则加载全量历史（逐行容错 + 尾部不成对丢弃），
    * 否则归档旧文件后新建。损坏 / 空时安全降级新建并提示（NF-2.2）。
+   * CLI 只负责问 y/n 与打印；续接语义全经门面（hasPreviousSession / loadPreviousSession /
+   * archivePreviousSession / createSession）。
    */
-  private async resolveSession(
-    agent: Agent,
-    sessionStore: SessionStore,
-  ): Promise<Session> {
-    if (!(await sessionStore.exists())) {
-      return agent.createSession();
+  private async resolveSession(kernel: Kernel): Promise<Session> {
+    if (!(await kernel.hasPreviousSession())) {
+      return kernel.createSession();
     }
 
     const ans = (
@@ -184,20 +178,19 @@ export class Cli {
       .toLowerCase();
 
     if (ans === 'y' || ans === 'yes') {
-      const restored = await sessionStore.load();
+      const restored = await kernel.loadPreviousSession();
       if (restored) {
-        const session = agent.restoreSession(restored);
-        console.log(`Resumed previous session: ${session.turnCount()} turns.\n`); // NF-4.1
-        return session;
+        console.log(`Resumed previous session: ${restored.turnCount()} turns.\n`); // NF-4.1
+        return restored;
       }
       // 文件存在但为空 / 全损坏：降级新建并提示（NF-2.2）。
       console.log('Previous session was empty or corrupted; starting a new session.\n');
-      await sessionStore.archive();
-      return agent.createSession();
+      await kernel.archivePreviousSession();
+      return kernel.createSession();
     }
 
     // 用户选择不继续：归档旧文件后开新会话（评审定档：归档备份不丢历史）。
-    await sessionStore.archive();
-    return agent.createSession();
+    await kernel.archivePreviousSession();
+    return kernel.createSession();
   }
 }
