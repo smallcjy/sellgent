@@ -30,6 +30,7 @@ import type { Policy } from './policy.js';
 import { gateDecision, escalate, type RiskThresholds } from './gate.js';
 import { updatePriceTool } from '../tools/updatePrice.js';
 import { updateStockTool } from '../tools/updateStock.js';
+import { UnknownWriteError } from '../platform/hupun/errors.js';
 import type { TraceSink } from '../trace/types.js';
 import { NoopTraceSink } from '../trace/types.js';
 import { TraceEmitter } from '../trace/emitter.js';
@@ -143,10 +144,14 @@ export class RollbackService {
         result.skipped++;
         continue;
       }
-      if (!isReversible(e)) {
-        // §3.2 预留：本版 Mock 改价 / 改库存恒可逆，isReversible 恒 true。
-        ui.onNotice(`Refused ${productId}: operation is not reversible.`);
-        result.skipped++;
+      if (!this.isReversible(e)) {
+        // ★ v0.1.2：委托适配器判定（不再恒 true，§4.5 / §10-2）。不可逆 → 记 refused + 提示 + 跳过，
+        //   绝不构造伪造逆向写写出错误状态（不变量 6 / NF-1.5 / NF-2.4）。
+        ui.onNotice(
+          `Cannot undo ${productId}: this operation is irreversible on the platform.`,
+        );
+        await this.recordRollbackRefused(e, productId, current);
+        result.skipped++; // refused 计入 skipped（不影响其余条，§2.4）
         continue;
       }
       const plan = buildInversePlan(e, current);
@@ -222,8 +227,9 @@ export class RollbackService {
         result.cancelled++;
         continue;
       }
-      const ok = await this.applyRollback(p);
-      if (ok) result.rolledback++;
+      const outcome = await this.applyRollback(p);
+      if (outcome === 'rolledback') result.rolledback++;
+      else if (outcome === 'unknown') result.unknown++;
       else result.failed++;
     }
     return this.finishRollback(result);
@@ -274,9 +280,12 @@ export class RollbackService {
 
   /**
    * 落地一条逆向写：绝对设值还原 + 记 rolledback 审计（NF-1.5）。
-   * 失败记 failed，不污染其余（NF-1.6）。返回是否成功。
+   * 逆向写也是真实写——结果三态（rolledback / unknown / failed），不污染其余（NF-1.6 / §4.5）。
+   * 返回三态之一。
    */
-  private async applyRollback(p: RollbackPlan): Promise<boolean> {
+  private async applyRollback(
+    p: RollbackPlan,
+  ): Promise<'rolledback' | 'failed' | 'unknown'> {
     const { store, log, ui } = this.deps;
     try {
       const restored =
@@ -298,8 +307,34 @@ export class RollbackService {
         after: snapshot(restored), // 还原后的实际值
         status: 'rolledback', // 新增状态
       });
-      return true;
+      return 'rolledback';
     } catch (err) {
+      // ★ v0.1.2：逆向写也是真实写——超时 / 网络断 → unknown（提示人工核对，不变量 3）。
+      if (err instanceof UnknownWriteError) {
+        ui.onToolResult(
+          'rollback',
+          `Undo for ${p.productId} may or may not have taken effect; verify on the platform.`,
+        );
+        await log.append({
+          timestamp: new Date().toISOString(),
+          rawInstruction: `undo: revert operation at ${p.sourceTimestamp}`,
+          toolCall: {
+            name: p.field === 'price' ? 'update_price' : 'update_stock',
+            args: { productId: p.productId },
+          },
+          before: p.currentSnapshot,
+          // after=还原目标值但标「未确认生效」（NF-1.6）。
+          after: {
+            ...(p.field === 'price'
+              ? { price: p.targetValue, stock: p.currentSnapshot.stock }
+              : { price: p.currentSnapshot.price, stock: p.targetValue }),
+            unconfirmed: true,
+          },
+          status: 'unknown',
+          error: err.message,
+        });
+        return 'unknown';
+      }
       const msg = err instanceof Error ? err.message : String(err);
       ui.onToolResult('rollback', `Failed to revert ${p.productId}: ${msg}`);
       await log.append({
@@ -314,8 +349,29 @@ export class RollbackService {
         status: 'failed',
         error: msg,
       });
-      return false;
+      return 'failed';
     }
+  }
+
+  /**
+   * 不可逆操作回滚被安全拒绝（v0.1.2，§4.5 / NF-1.5）：零逆向写、零平台副作用，仍记 refused 留痕。
+   * before=回滚前实时查得的当前值，after 相同（零变更），便于事后追溯「为何这条没回滚」。
+   */
+  private async recordRollbackRefused(
+    entry: OperationLogEntry,
+    productId: string,
+    current: Product,
+  ): Promise<void> {
+    const { log } = this.deps;
+    const snap = snapshot(current);
+    await log.append({
+      timestamp: new Date().toISOString(),
+      rawInstruction: `undo refused (irreversible): operation at ${entry.timestamp}`,
+      toolCall: { name: entry.toolCall.name, args: { productId } },
+      before: snap,
+      after: snap, // 零变更（不伪造逆向写，不变量 6）
+      status: 'refused',
+    });
   }
 
   /** 取消一条逆向写：零变更（NF-1.3），仍记 cancelled 留痕（NF-4.2）。 */
@@ -334,22 +390,23 @@ export class RollbackService {
       status: 'cancelled',
     });
   }
+
+  /**
+   * 可逆性判定（v0.1.2，§4.5）：委托 store（适配器最懂 ERP 语义，真相源）。
+   * store 未实现 isReversible?（如 MockProductStore）→ 恒可逆（向后兼容，不变量 7）。
+   */
+  private isReversible(entry: OperationLogEntry): boolean {
+    const s = this.deps.store;
+    return s.isReversible ? s.isReversible(entry) : true; // 可选方法，缺省可逆
+  }
 }
 
 function emptyResult(): RollbackResult {
-  return { rolledback: 0, cancelled: 0, failed: 0, skipped: 0 };
+  return { rolledback: 0, cancelled: 0, failed: 0, unknown: 0, skipped: 0 };
 }
 
 function snapshot(p: Product): FieldSnapshot {
   return { price: p.price, stock: p.stock };
-}
-
-/**
- * 可逆性判定（§3.2 预留）。本版 Mock 改价 / 改库存恒可逆；
- * 接口语义为未来 ERP 预留（如已发货订单不可逆）。本版恒返回 true。
- */
-export function isReversible(_entry: OperationLogEntry): boolean {
-  return true;
 }
 
 /**

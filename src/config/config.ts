@@ -43,6 +43,11 @@ export interface ErpConfig {
   secret: string; // 缺失则 enabled 视为 false；绝不日志化（不变量 4）
   baseURL: string;
   timeoutMs: number;
+  /**
+   * 写超时（v0.1.2，毫秒）。可独立于读 timeoutMs——写不进自动重试，超时即标 unknown，
+   * 宁可早暴露不确定性让用户核对，故写超时可短于读（实现计划 §4.6 / NF-7.4）。
+   */
+  writeTimeoutMs: number;
   retry: RetryConfig; // 复用既有 RetryConfig 形状（独立于 LLM retry 数值）
 }
 
@@ -161,6 +166,8 @@ export function loadConfig(): Config {
       secret: process.env.ERP_SECRET ?? '',
       baseURL: process.env.ERP_BASE_URL ?? 'https://open-api.hupun.com/api',
       timeoutMs: numberEnv('ERP_TIMEOUT_MS', 10000),
+      // 写超时默认短于读（写不重试，超时即 unknown，早暴露更安全，§4.6）。
+      writeTimeoutMs: numberEnv('ERP_WRITE_TIMEOUT_MS', 8000),
       retry: {
         maxRetries: numberEnv('ERP_RETRY_MAX_RETRIES', 2), // 读路径退避保守（不放大限流）
         baseDelayMs: numberEnv('ERP_RETRY_BASE_DELAY_MS', 500),

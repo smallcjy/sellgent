@@ -72,7 +72,9 @@ export interface RollbackResult {
   cancelled: number;
   /** 落地报错（记 failed）的条数。 */
   failed: number;
-  /** 跳过的条数（商品不存在 / 不可逆 / 无字段变更可还原）。 */
+  /** 逆向写未知态（超时 / 网络断，记 unknown）的条数（v0.1.2，NF-1.4）。 */
+  unknown: number;
+  /** 跳过的条数（商品不存在 / 不可逆 refused / 无字段变更可还原）。 */
   skipped: number;
 }
 

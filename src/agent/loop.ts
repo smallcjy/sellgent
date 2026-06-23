@@ -26,6 +26,7 @@ import type { TraceSink } from '../trace/types.js';
 import { NoopTraceSink } from '../trace/types.js';
 import { TraceEmitter } from '../trace/emitter.js';
 import { digestInstruction } from '../trace/redact.js';
+import { UnknownWriteError } from '../platform/hupun/errors.js';
 
 /** UI 回调：让关键步骤对用户可见（NF-4.1）。CLI 注入真实输出，测试注入收集器。 */
 export interface AgentUI {
@@ -582,6 +583,29 @@ export class Agent {
       });
       return text;
     } catch (err) {
+      // ★ v0.1.2 新增增量分支：超时 / 网络断 → unknown（不变量 3 / NF-1.4）。
+      //   绝不当 executed（before/after 会错）、绝不当 failed（用户会重下指令造成重复改）。
+      //   确认前段一行未改——改的只有「写完之后 catch 怎么记账」。
+      if (err instanceof UnknownWriteError) {
+        ui.onToolResult(
+          tool.name,
+          'Write may or may not have taken effect (timeout). Verify on the platform.',
+        );
+        await log.append({
+          timestamp: new Date().toISOString(),
+          rawInstruction,
+          toolCall: { name: tool.name, args },
+          before: snapshot(current), // 写前真实平台值（NF-1.6）
+          // after=目标值但标「未确认生效」，供用户事后人工核对 / v0.2.0 对账。
+          after: { ...targetSnapshot(tool.name, args, current), unconfirmed: true },
+          status: 'unknown',
+          error: err.message,
+          ...(gate ? { risk: gate.effectiveRisk, decision: gate.decision } : {}),
+        });
+        // 回给循环 / LLM 的文本明确「未知」，绝不报「已改好」（不变量 3，LLM 不据此继续编排）。
+        return 'The write may or may not have taken effect (unknown). Please verify on the platform before retrying.';
+      }
+      // 既有 failed 分支：业务拒绝 / 鉴权 / 参数 / 商品不存在 —— 原样不动。
       const msg = err instanceof Error ? err.message : String(err);
       ui.onToolResult(tool.name, `Failed: ${msg}`);
       await log.append({
@@ -644,6 +668,29 @@ export class Agent {
 
 function snapshot(p: Product): { price: number; stock: number } {
   return { price: p.price, stock: p.stock };
+}
+
+/**
+ * unknown 态 after 的目标值快照（v0.1.2，§4.4）：由写工具 + 参数推出「本想改成什么」。
+ * 与 buildPreview 的目标值计算同源——price 取 newPrice、stock 按 mode 算绝对 / 相对，
+ * 其余字段沿用 current（未改的维度不变）。供 unknown 留痕「after=目标值 + unconfirmed」。
+ */
+function targetSnapshot(
+  toolName: string,
+  args: any,
+  current: Product,
+): { price: number; stock: number } {
+  if (toolName === 'update_price') {
+    return { price: Number(args.newPrice), stock: current.stock };
+  }
+  if (toolName === 'update_stock') {
+    const target =
+      args.mode === 'absolute'
+        ? Number(args.value)
+        : current.stock + Number(args.value);
+    return { price: current.price, stock: target };
+  }
+  return snapshot(current); // 未知写工具：保守取当前值
 }
 
 /** 根据写工具与参数构造确认预览。 */

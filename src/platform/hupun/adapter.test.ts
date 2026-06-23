@@ -126,19 +126,190 @@ test('get：响应畸形（非 JSON）抛错被上层兜', async () => {
   await assert.rejects(() => adapter.get('SKU-1'));
 });
 
-// ── 红线：本版无任何真实写（验收 5 / NF-1.1）──
+// ── v0.1.2 写方法真实写（验收 2 / 5 / 6 / 7 / 13）──
 
-test('写方法抛「v0.1.2」错，且零写 HTTP', async () => {
+test('setPrice：成功 → executed，回读真实平台值作 after（NF-1.6）', async () => {
+  // 写返回 {code:0}；随后 requireGet 回读到目标价。
+  const { fetchFn, calls } = recordingFetch([
+    { status: 200, body: JSON.stringify({ code: 0 }) }, // 写
+    {
+      status: 200,
+      body: JSON.stringify({
+        code: 0,
+        data: { data: [{ item_code: 'SKU-1', goods_name: 'X', sale_price: '25', stock: '5' }] },
+      }),
+    }, // 回读
+  ]);
+  const adapter = new HupunAdapter(makeOpts(fetchFn));
+  const p = await adapter.setPrice('SKU-1', 25);
+  assert.deepEqual(p, { id: 'SKU-1', title: 'X', price: 25, stock: 5 });
+  // 写请求 body 带业务字段 + 幂等键，不含 Secret 明文（验收 13）。
+  assert.match(calls[0].body, /item_code=SKU-1/);
+  assert.match(calls[0].body, /_idem=/);
+  assert.ok(!calls[0].body.includes(SECRET));
+});
+
+test('setStock：成功 → executed（绝对设值），回读 after', async () => {
+  const { fetchFn, calls } = recordingFetch([
+    { status: 200, body: JSON.stringify({ code: 0 }) },
+    {
+      status: 200,
+      body: JSON.stringify({
+        code: 0,
+        data: { data: [{ item_code: 'SKU-1', goods_name: 'X', sale_price: '9', stock: '100' }] },
+      }),
+    },
+  ]);
+  const adapter = new HupunAdapter(makeOpts(fetchFn));
+  const p = await adapter.setStock('SKU-1', 100);
+  assert.equal(p.stock, 100);
+  assert.match(calls[0].body, /qty=100/);
+});
+
+test('写超时 → 抛 UnknownWriteError，且【不】重试（fetch 调用计数=1，不变量 4 / NF-1.3）', async () => {
+  const timeout = () => {
+    const e = new Error('The operation was aborted due to timeout');
+    (e as Error).name = 'TimeoutError';
+    throw e;
+  };
+  const { fetchFn, calls } = recordingFetch([timeout]);
+  const adapter = new HupunAdapter(makeOpts(fetchFn));
+  await assert.rejects(
+    () => adapter.setPrice('SKU-1', 25),
+    (e: Error) => e.name === 'UnknownWriteError',
+  );
+  assert.equal(calls.length, 1); // 写不进 withRetry，超时不重试
+});
+
+test('网络断 → 抛 UnknownWriteError，不重试', async () => {
+  const netErr = () => {
+    throw new TypeError('fetch failed');
+  };
+  const { fetchFn, calls } = recordingFetch([netErr]);
+  const adapter = new HupunAdapter(makeOpts(fetchFn));
+  await assert.rejects(
+    () => adapter.setStock('SKU-1', 5),
+    (e: Error) => e.name === 'UnknownWriteError',
+  );
+  assert.equal(calls.length, 1);
+});
+
+test('业务拒绝（code!=0）→ 抛普通 Error（failed），脱敏提示、不重试', async () => {
+  const { fetchFn, calls } = recordingFetch([
+    { status: 200, body: JSON.stringify({ code: 1401, msg: 'rejected' }) },
+  ]);
+  const adapter = new HupunAdapter(makeOpts(fetchFn));
+  await assert.rejects(
+    () => adapter.setPrice('SKU-1', 25),
+    (e: Error) => e.name !== 'UnknownWriteError' && /1401/.test(e.message),
+  );
+  assert.equal(calls.length, 1); // 写不重试
+});
+
+test('写命中限流（801）→ failed（区别于读：写不重试）', async () => {
+  const { fetchFn, calls } = recordingFetch([{ status: 801, body: 'limited' }]);
+  const adapter = new HupunAdapter(makeOpts(fetchFn));
+  await assert.rejects(
+    () => adapter.setPrice('SKU-1', 25),
+    (e: Error) => e.name !== 'UnknownWriteError',
+  );
+  assert.equal(calls.length, 1); // 写路径限流不退避（NF-2.2）
+});
+
+test('200 但写响应畸形 → 抛 UnknownWriteError（保守暴露，不变量 3）', async () => {
+  const { fetchFn } = recordingFetch([{ status: 200, body: 'not-json{' }]);
+  const adapter = new HupunAdapter(makeOpts(fetchFn));
+  await assert.rejects(
+    () => adapter.setPrice('SKU-1', 25),
+    (e: Error) => e.name === 'UnknownWriteError',
+  );
+});
+
+test('同一笔写两次 → 幂等键 _idem 一致（NF-1.3 / 验收 5）', async () => {
+  const okThenRead = [
+    { status: 200, body: JSON.stringify({ code: 0 }) },
+    {
+      status: 200,
+      body: JSON.stringify({
+        code: 0,
+        data: { data: [{ item_code: 'SKU-1', goods_name: 'X', sale_price: '25', stock: '5' }] },
+      }),
+    },
+  ];
+  const { fetchFn, calls } = recordingFetch([...okThenRead, ...okThenRead]);
+  const adapter = new HupunAdapter(makeOpts(fetchFn));
+  await adapter.setPrice('SKU-1', 25);
+  await adapter.setPrice('SKU-1', 25);
+  // 两次写请求（calls[0] 与 calls[2]）的 _idem 字段相同。
+  const idem = (b: string) => new URLSearchParams(b).get('_idem');
+  assert.ok(idem(calls[0].body));
+  assert.equal(idem(calls[0].body), idem(calls[2].body));
+});
+
+test('adjustStock：转「实时查 + 绝对设值」（§2.5）', async () => {
+  const { fetchFn, calls } = recordingFetch([
+    // 1) requireGet（adjustStock 先查当前 stock=10）
+    {
+      status: 200,
+      body: JSON.stringify({
+        code: 0,
+        data: { data: [{ item_code: 'SKU-1', goods_name: 'X', sale_price: '9', stock: '10' }] },
+      }),
+    },
+    // 2) setStock 的写
+    { status: 200, body: JSON.stringify({ code: 0 }) },
+    // 3) setStock 的回读（stock=13）
+    {
+      status: 200,
+      body: JSON.stringify({
+        code: 0,
+        data: { data: [{ item_code: 'SKU-1', goods_name: 'X', sale_price: '9', stock: '13' }] },
+      }),
+    },
+  ]);
+  const adapter = new HupunAdapter(makeOpts(fetchFn));
+  const p = await adapter.adjustStock('SKU-1', 3); // 10 + 3 = 13（绝对设值）
+  assert.equal(p.stock, 13);
+  assert.match(calls[1].body, /qty=13/); // 写的是绝对值 13，不是增量 3
+});
+
+test('reset 仍抛错（真实 ERP 不重置，避免误清真实库）', async () => {
   const { fetchFn, calls } = recordingFetch([{ status: 200, body: '{}' }]);
-  // 经 ProductStore 契约调用（写方法带参数签名），断言一律抛错。
-  const adapter: import('../../domain/productStore.js').ProductStore =
-    new HupunAdapter(makeOpts(fetchFn));
-  await assert.rejects(() => adapter.setPrice('SKU-1', 10), /v0\.1\.2/);
-  await assert.rejects(() => adapter.setStock('SKU-1', 10), /v0\.1\.2/);
-  await assert.rejects(() => adapter.adjustStock('SKU-1', -1), /v0\.1\.2/);
-  await assert.rejects(() => adapter.reset(), /v0\.1\.2/);
-  // 真实 ERP 侧零写请求：stub fetch 一次都不该被调用。
-  assert.equal(calls.length, 0);
+  const adapter = new HupunAdapter(makeOpts(fetchFn));
+  await assert.rejects(() => adapter.reset());
+  assert.equal(calls.length, 0); // 零 HTTP
+});
+
+test('isReversible：本版改价 / 改库存恒可逆（§4.5）', () => {
+  const { fetchFn } = recordingFetch([{ status: 200, body: '{}' }]);
+  const adapter = new HupunAdapter(makeOpts(fetchFn));
+  assert.equal(
+    adapter.isReversible({
+      timestamp: '',
+      rawInstruction: '',
+      toolCall: { name: 'update_price', args: {} },
+      before: null,
+      after: null,
+      status: 'executed',
+    }),
+    true,
+  );
+});
+
+test('写失败抛出的错误不含 Secret 明文（验收 13）', async () => {
+  const { fetchFn, calls } = recordingFetch([{ status: 500, body: 'err' }]);
+  const adapter = new HupunAdapter(makeOpts(fetchFn));
+  let caught: unknown;
+  try {
+    await adapter.setPrice('SKU-1', 25);
+  } catch (e) {
+    caught = e;
+  }
+  assert.ok(!String((caught as Error).message).includes(SECRET));
+  assert.ok(!JSON.stringify(caught, Object.getOwnPropertyNames(caught)).includes(SECRET));
+  for (const c of calls) {
+    assert.ok(!c.body.includes(SECRET), `Secret leaked in write body: ${c.body}`);
+  }
 });
 
 // ── 红线：凭证不泄露（验收 9 / NF-1.4 / 3.1）──

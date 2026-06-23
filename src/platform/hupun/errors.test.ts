@@ -4,6 +4,8 @@ import {
   classifyHttpStatus,
   classifyBusinessCode,
   classifyThrown,
+  classifyWriteResult,
+  UnknownWriteError,
 } from './errors.js';
 
 /**
@@ -69,4 +71,52 @@ test('分类 message 绝不含凭证 / 签名串（不变量 4）', () => {
   const c = classifyThrown(err);
   assert.ok(!c.message.includes('super-secret'));
   assert.ok(!JSON.stringify(c).includes('super-secret'));
+});
+
+// ── v0.1.2 写结果三态分类（验收 4 / 5 / NF-1.4 / §2.6）──
+
+test('classifyWriteResult：200 + code=0 → executed', () => {
+  const o = classifyWriteResult(200, JSON.stringify({ code: 0, data: {} }));
+  assert.equal(o.status, 'executed');
+});
+
+test('classifyWriteResult：200 + code!=0 → failed（明确未生效，脱敏 reason）', () => {
+  const o = classifyWriteResult(200, JSON.stringify({ code: 1401, msg: 'rejected' }));
+  assert.equal(o.status, 'failed');
+  assert.ok(o.status === 'failed' && /1401/.test(o.reason));
+});
+
+test('classifyWriteResult：200 但响应畸形 → unknown（保守暴露，不变量 3）', () => {
+  const o = classifyWriteResult(200, 'not-json{');
+  assert.equal(o.status, 'unknown');
+});
+
+test('classifyWriteResult：非 200（限流 801）→ failed（写不重试，区别于读）', () => {
+  const o = classifyWriteResult(801, 'limited');
+  assert.equal(o.status, 'failed');
+});
+
+test('classifyWriteResult：非 200（鉴权 408）→ failed', () => {
+  const o = classifyWriteResult(408, 'no');
+  assert.equal(o.status, 'failed');
+});
+
+test('classifyWriteResult：非 200（参数 406）→ failed', () => {
+  const o = classifyWriteResult(406, 'bad');
+  assert.equal(o.status, 'failed');
+});
+
+test('classifyWriteResult：failed / unknown 的 reason 不含完整 body / 凭证（不变量 4）', () => {
+  const secret = 'super-secret-xyz';
+  const o = classifyWriteResult(200, JSON.stringify({ code: 1401, secret }));
+  assert.equal(o.status, 'failed');
+  assert.ok(o.status === 'failed' && !o.reason.includes(secret));
+});
+
+test('UnknownWriteError：可被 instanceof 识别，message 自定义', () => {
+  const e = new UnknownWriteError('write sent but response not received');
+  assert.ok(e instanceof UnknownWriteError);
+  assert.ok(e instanceof Error);
+  assert.equal(e.name, 'UnknownWriteError');
+  assert.match(e.message, /response not received/);
 });

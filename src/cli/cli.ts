@@ -76,7 +76,7 @@ export class Cli {
   };
 
   async start(kernel: Kernel): Promise<void> {
-    console.log('E-commerce operations agent (v0.1.0) — type an instruction to manage products.');
+    console.log('E-commerce operations agent (v0.1.2) — type an instruction to manage products.');
     console.log('Examples: "look up SKU12345", "change SKU12345 to 49", "add 50 to SKU67890 stock",');
     console.log('          "look up SKU12345 and SKU67890", "mark down SKU12345 and SKU67890 to 39"');
     console.log('Undo: type "undo" (undo last write) or "undo session" (undo this session\'s writes).');

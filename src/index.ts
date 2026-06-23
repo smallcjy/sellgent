@@ -35,6 +35,7 @@ async function main(): Promise<void> {
       secret: config.erp.secret,
       baseURL: config.erp.baseURL,
       timeoutMs: config.erp.timeoutMs,
+      writeTimeoutMs: config.erp.writeTimeoutMs,
       retry: config.erp.retry,
     });
   } else {

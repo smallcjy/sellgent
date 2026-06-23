@@ -437,3 +437,118 @@ test('回滚分级 硬门：逆向写命中硬门(库存清零)，宽松策略�
   void r;
   await cleanup();
 });
+
+// ── v0.1.2 回滚：可逆性安全拒绝 + 逆向写真实后端三态（验收 8 / 9 / 11）──
+
+import { UnknownWriteError } from '../platform/hupun/errors.js';
+
+/**
+ * 装配回滚服务，store 用可注入可逆性 / 写行为的 MockProductStore 子类。
+ * @param reversible store.isReversible 返回值（undefined = 不实现该方法，走 Mock 向后兼容恒可逆）
+ * @param setPriceImpl 覆盖 setPrice（注入超时 / 报错），不传则用 Mock 原实现
+ */
+async function setupV012(opts: {
+  preset?: OperationLogEntry[];
+  ask?: (p: string) => Promise<string>;
+  reversible?: boolean;
+  setPriceThrows?: 'unknown' | 'error';
+}) {
+  class V012Store extends MockProductStore {
+    isReversibleCalls = 0;
+    setPriceCalls = 0;
+    isReversible?(_e: OperationLogEntry): boolean {
+      this.isReversibleCalls++;
+      return opts.reversible ?? true;
+    }
+    async setPrice(id: string, price: number): Promise<Product> {
+      this.setPriceCalls++;
+      if (opts.setPriceThrows === 'unknown') {
+        throw new UnknownWriteError('write sent but response not received');
+      }
+      if (opts.setPriceThrows === 'error') throw new Error('store boom');
+      return super.setPrice(id, price);
+    }
+  }
+  // reversible 未指定时，不挂 isReversible 方法（测 Mock 向后兼容路径）。
+  if (opts.reversible === undefined) {
+    delete (V012Store.prototype as { isReversible?: unknown }).isReversible;
+  }
+  const store = new V012Store();
+  await store.load();
+  const dir = await mkdtemp(join(tmpdir(), 'rb012-'));
+  const logPath = join(dir, 'ops.jsonl');
+  const log = new OperationLog(logPath);
+  for (const e of opts.preset ?? []) await log.append(e);
+  const ui = collectUI();
+  const svc = new RollbackService(
+    {
+      store,
+      log,
+      ask: opts.ask ?? scriptedAsk(['y']),
+      ui,
+      policy: makeDefaultPolicy(false),
+      thresholds: RELAXED_THRESHOLDS,
+    },
+    0,
+  );
+  const readLog = async (): Promise<OperationLogEntry[]> => {
+    const raw = await readFile(logPath, 'utf-8').catch(() => '');
+    return raw.trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  };
+  const cleanup = () => rm(dir, { recursive: true, force: true });
+  return { store, svc, ui, readLog, cleanup };
+}
+
+test('验收9 不可逆 → 记 refused、零逆向写（store.setPrice 调用计数=0）、提示 irreversible', async () => {
+  const { store, svc, ui, readLog, cleanup } = await setupV012({
+    preset: [executedEntry('SKU12345', 'update_price', { price: 59, stock: 120 }, { price: 49, stock: 120 })],
+    reversible: false,
+  });
+  await store.setPrice('SKU12345', 49); // 落地 after（这次是预置，下面断言回滚阶段零写）
+  const baseCalls = store.setPriceCalls; // 记录回滚前的调用数
+  const r = await svc.rollbackLast();
+  // 不可逆：refused 计入 skipped，零还原、零逆向写。
+  assert.equal(r.skipped, 1);
+  assert.equal(r.rolledback, 0);
+  assert.equal(store.setPriceCalls, baseCalls); // 回滚阶段未再调 setPrice（零逆向写，不变量 6）
+  assert.ok(ui.events.some((e) => /irreversible/i.test(e)));
+  const logs = await readLog();
+  assert.equal(logs[logs.length - 1].status, 'refused');
+  // refused 留痕零变更：before === after。
+  assert.deepEqual(logs[logs.length - 1].before, logs[logs.length - 1].after);
+  await cleanup();
+});
+
+test('验收8 可逆（store 未实现 isReversible）→ 真实还原记 rolledback（向后兼容恒可逆）', async () => {
+  const { store, svc, readLog, cleanup } = await setupV012({
+    preset: [executedEntry('SKU12345', 'update_price', { price: 59, stock: 120 }, { price: 49, stock: 120 })],
+    reversible: undefined, // 不实现 isReversible
+    ask: scriptedAsk(['y']),
+  });
+  await store.setPrice('SKU12345', 49);
+  const r = await svc.rollbackLast();
+  assert.equal(r.rolledback, 1);
+  assert.equal((await store.get('SKU12345'))!.price, 59);
+  const logs = await readLog();
+  assert.ok(logs.some((l) => l.status === 'rolledback'));
+  await cleanup();
+});
+
+test('验收11 逆向写超时 → 记 unknown + 提示人工核对，不污染计数', async () => {
+  const { svc, ui, readLog, cleanup } = await setupV012({
+    preset: [executedEntry('SKU12345', 'update_price', { price: 59, stock: 120 }, { price: 49, stock: 120 })],
+    reversible: true,
+    setPriceThrows: 'unknown',
+    ask: scriptedAsk(['y']),
+  });
+  const r = await svc.rollbackLast();
+  assert.equal(r.unknown, 1);
+  assert.equal(r.rolledback, 0);
+  assert.equal(r.failed, 0);
+  assert.ok(ui.events.some((e) => /may or may not have taken effect/i.test(e)));
+  const logs = await readLog();
+  const last = logs[logs.length - 1];
+  assert.equal(last.status, 'unknown');
+  assert.equal((last.after as { unconfirmed?: boolean }).unconfirmed, true);
+  await cleanup();
+});

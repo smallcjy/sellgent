@@ -82,3 +82,58 @@ export function classifyThrown(err: unknown): ErpClassifiedError {
   // （由 withRetry 的 isAbortError 单独处理，不到这里）。
   return { kind: 'retryable', message: safeMessage(err) || 'ERP network error' };
 }
+
+// ── v0.1.2 写路径：三态分类 + 未知态专用异常（实现计划 §4.2）────────────────
+
+/**
+ * 写未知态专用异常（超时 / 网络断）。
+ *
+ * performWrite / applyRollback 据 `instanceof UnknownWriteError` 把结果记为 unknown
+ * （不变量 3）——超时 / 网络断意味着「写已发出但响应未达」，可能已生效，绝不能当成功
+ * （before/after 会错）、也绝不能当失败（用户会重下指令造成重复改）。
+ */
+export class UnknownWriteError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'UnknownWriteError';
+  }
+}
+
+/**
+ * 写落地三态（spec §2.6 定档）。failed / unknown 带脱敏 reason。
+ * - executed：真实生效。
+ * - failed：明确未生效（业务拒绝 / 鉴权 / 参数 / 限流）——写不盲目重试。
+ * - unknown：无法确认是否生效（200 但响应畸形等）——保守暴露不确定性。
+ */
+export type WriteOutcome =
+  | { status: 'executed' }
+  | { status: 'failed'; reason: string }
+  | { status: 'unknown'; reason: string };
+
+/**
+ * 真实写响应 → 三态（NF-1.4 / §2.6）。
+ *
+ * HTTP 200 且 code=0 → executed；业务拒绝（code!=0）→ failed（明确未生效）；
+ * 非 200（限流 / 鉴权 / 参数）→ failed（写不重试，区别于读，NF-2.2）；
+ * 200 但响应畸形（解析不出 code）→ unknown（无法确认是否生效，保守暴露，不变量 3）。
+ *
+ * 超时 / 网络断不走这里——在适配器 write() 内 catch 后直接抛 UnknownWriteError，
+ * 因为「写已发出但响应未达」是 unknown 的核心场景，需与「收到明确拒绝响应」（failed）严格区分。
+ */
+export function classifyWriteResult(status: number, body: string): WriteOutcome {
+  if (status === 200) {
+    let parsed: { code?: number };
+    try {
+      parsed = JSON.parse(body);
+    } catch {
+      // 200 但响应畸形：无法确认是否生效 → 保守 unknown（绝不当 executed，不变量 3）。
+      return { status: 'unknown', reason: 'Malformed write response; effect unknown' };
+    }
+    if (parsed.code === 0) return { status: 'executed' };
+    // code!=0 业务拒绝：明确未生效（NF-2.3）。脱敏 reason，绝不带完整 body / 凭证（不变量 4）。
+    return { status: 'failed', reason: `ERP rejected the write (code ${parsed.code})` };
+  }
+  // 非 200：写命中限流 / 鉴权 / 参数 → 明确 failed（写不重试，区别于读，NF-2.2）。
+  const cls = classifyHttpStatus(status); // 复用 v0.1.1 五分类拿脱敏 message
+  return { status: 'failed', reason: cls.message };
+}

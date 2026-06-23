@@ -4,28 +4,13 @@
 
 电商运营 Agent —— 将电商店铺日常运营（商品管理、订单处理）托管给 Agent，面向 B 端跨境电商卖家。
 
-当前 **Phase 1**：速卖通（AliExpress），执行层借道第三方 ERP（马帮/旺销王/聚水潭），规避 ISV 资质门槛。
-
-## 当前阶段
-
-处于**规划与调研期**，尚无代码实现。工作集中在 `arch&plan/` 目录下的方案文档撰写。
-
-- `arch&plan/00_project_overview.md` —— 项目定位、架构分层、设计原则（先读这个）
-- `arch&plan/TODO.md` —— 待深化议题清单，每项议题完成后输出编号文档（`01_*.md` ~ `15_*.md`）
-
-新文档按 TODO 中约定的文件名与编号产出，放在 `arch&plan/` 下。
-
-## 核心设计原则
-
-1. **误操作防护优先**：批量改价/下架等写操作必须有人工确认节点，支持回滚。
-2. **LLM 做大脑不做手**：确定性操作走工具调用，LLM 负责编排决策，不直接输出 API 参数。
-3. **工作流模板是核心价值**：预设"大促备货""竞品降价响应"等模板降低门槛。
-4. **CLI 先行，UI 后补**。
-5. **单平台打透再扩展**：Phase 1 专注速卖通，先定平台适配层接口规范。
+当前 **Phase 1**：速卖通（AliExpress），执行层借道第三方 ERP（万里牛开放平台），规避 ISV 资质门槛。
 
 ## 约定
 
-- 文档与回复使用中文。
+- **NEVER** use `write_file` on files larger than 200 lines or 10KB. Writing large files causes output token truncation errors.
+- **ALWAYS** use `edit_file` (search_and_replace) for existing files to make targeted, small-scale modifications.
+- If a file is too large to update via `edit_file`, you must ask the user for permission to split/refactor the file into smaller modules before proceeding.
+
 - 产品中所有面向用户的 UI 文本（CLI 输出、提示、确认预览、错误/进度信息、loading 等）一律使用英文。这与上一条不冲突：上一条管文档与对话语言，本条管产品运行时呈现给用户的文本。
-- 架构分层（概念）：用户层 → Agent 核心层 → 电商领域抽象层 → 平台适配层 → 执行层（ERP API 主路径，Playwright Web 自动化兜底）。
 - 文档中的相对日期写成绝对日期。

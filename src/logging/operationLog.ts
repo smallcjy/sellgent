@@ -6,12 +6,19 @@ import type { RiskLevel, Decision } from '../agent/types.js';
  * 写操作的结果状态（NF-4.2）。
  * - rolledback（v0.0.5）：一条逆向写落地的留痕——before=回滚前实时查得的当前值，
  *   after=还原到的（源操作的）before 值（NF-1.5，实现计划 §4.4）。
+ * - unknown（v0.1.2）：真实写未知态（超时 / 网络断）——写已发出但响应未达，可能已生效。
+ *   before=写前真实平台值，after={ ...目标值, unconfirmed: true }，error 记脱敏 reason
+ *   （NF-1.4，v0.1.2 实现计划 §4.4 / §4.7）。绝不进可回滚集（不能对「可能没生效」的写做逆向写）。
+ * - refused（v0.1.2）：不可逆操作的回滚被安全拒绝——零逆向写、零平台副作用
+ *   （NF-1.5，v0.1.2 实现计划 §4.5）。同样不进可回滚集。
  */
 export type OperationStatus =
   | 'executed'
   | 'cancelled'
   | 'failed'
-  | 'rolledback';
+  | 'rolledback'
+  | 'unknown'
+  | 'refused';
 
 /** 一条操作日志记录。绝不含凭证（NF-3.1）。 */
 export interface OperationLogEntry {

@@ -117,6 +117,7 @@ test('erp：凭证缺失不退出，各字段取默认值（区别于 LLM requir
       assert.equal(erp.secret, '');
       assert.equal(erp.baseURL, 'https://open-api.hupun.com/api');
       assert.equal(erp.timeoutMs, 10000);
+      assert.equal(erp.writeTimeoutMs, 8000); // v0.1.2 写超时默认值
       assert.deepEqual(erp.retry, {
         maxRetries: 2,
         baseDelayMs: 500,
@@ -153,7 +154,7 @@ test('erp 段无任何禁用硬门字段（NF-7.4 / 不变量 5）', () => {
     // erp 段只含连接 / 退避配置——穷举键名，无任何门控削弱开关。
     assert.deepEqual(
       Object.keys(erp).sort(),
-      ['appKey', 'baseURL', 'enabled', 'retry', 'secret', 'timeoutMs'].sort(),
+      ['appKey', 'baseURL', 'enabled', 'retry', 'secret', 'timeoutMs', 'writeTimeoutMs'].sort(),
     );
     const serialized = JSON.stringify(erp).toLowerCase();
     for (const forbidden of [
@@ -165,5 +166,14 @@ test('erp 段无任何禁用硬门字段（NF-7.4 / 不变量 5）', () => {
     ]) {
       assert.ok(!serialized.includes(forbidden), `erp must not contain: ${forbidden}`);
     }
+  });
+});
+
+test('erp.writeTimeoutMs：可经 ERP_WRITE_TIMEOUT_MS 注入；非法值回退默认（v0.1.2 §4.6）', () => {
+  withEnv({ ...BASE, ERP_WRITE_TIMEOUT_MS: '3000' }, () => {
+    assert.equal(loadConfig().erp.writeTimeoutMs, 3000);
+  });
+  withEnv({ ...BASE, ERP_WRITE_TIMEOUT_MS: 'nope' }, () => {
+    assert.equal(loadConfig().erp.writeTimeoutMs, 8000); // 非法回退默认
   });
 });

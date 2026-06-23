@@ -38,7 +38,7 @@ test('append 写出 JSONL，目录自动创建', async () => {
 // ── v0.0.5 读能力 + rolledback 状态 ──
 
 function entry(
-  status: 'executed' | 'cancelled' | 'failed' | 'rolledback',
+  status: 'executed' | 'cancelled' | 'failed' | 'rolledback' | 'unknown' | 'refused',
   productId: string,
   before: unknown,
   after: unknown,
@@ -123,5 +123,53 @@ test('向后兼容：旧记录（无 rolledback 状态）可被读取', async ()
   const ew = await log.executedWrites();
   assert.equal(ew.length, 1);
   assert.equal((ew[0].toolCall.args as { productId: string }).productId, 'OLD');
+  await rm(dir, { recursive: true, force: true });
+});
+
+// ── v0.1.2 新状态 unknown / refused（验收 10 / NF-1.4 / NF-1.5）──
+
+test('unknown / refused 状态可读写、可往返', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'oplog-'));
+  const path = join(dir, 'ops.jsonl');
+  const log = new OperationLog(path);
+  // unknown：真实写未知态，after 标 unconfirmed。
+  await log.append({
+    timestamp: new Date().toISOString(),
+    rawInstruction: 'set SKU1 price 25',
+    toolCall: { name: 'update_price', args: { productId: 'SKU1' } },
+    before: { price: 30, stock: 5 },
+    after: { price: 25, stock: 5, unconfirmed: true },
+    status: 'unknown',
+    error: 'Write may or may not have taken effect (network/timeout)',
+  });
+  // refused：不可逆回滚被安全拒绝。
+  await log.append({
+    timestamp: new Date().toISOString(),
+    rawInstruction: 'undo SKU2',
+    toolCall: { name: 'update_stock', args: { productId: 'SKU2' } },
+    before: null,
+    after: null,
+    status: 'refused',
+  });
+  const all = await log.load();
+  assert.equal(all.length, 2);
+  assert.equal(all[0].status, 'unknown');
+  assert.equal((all[0].after as { unconfirmed?: boolean }).unconfirmed, true);
+  assert.equal(all[1].status, 'refused');
+});
+
+test('executedWrites / lastExecutedWrite 不含 unknown / refused（不进可回滚集，§4.7）', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'oplog-'));
+  const log = new OperationLog(join(dir, 'ops.jsonl'));
+  await log.append(entry('executed', 'A', { price: 10, stock: 1 }, { price: 20, stock: 1 }));
+  await log.append(entry('unknown', 'B', { price: 5, stock: 2 }, { price: 6, stock: 2, unconfirmed: true } as unknown));
+  await log.append(entry('refused', 'C', null, null));
+
+  const ew = await log.executedWrites();
+  assert.equal(ew.length, 1); // 只 A
+  assert.equal((ew[0].toolCall.args as { productId: string }).productId, 'A');
+  const last = await log.lastExecutedWrite();
+  // 最近一条记录是 refused，但 lastExecutedWrite 仍取最近的 executed = A。
+  assert.equal((last!.toolCall.args as { productId: string }).productId, 'A');
   await rm(dir, { recursive: true, force: true });
 });

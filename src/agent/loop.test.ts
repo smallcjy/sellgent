@@ -15,6 +15,7 @@ import { BlockUntilAbortedClient } from '../llm/stubClients.js';
 import { makeDefaultPolicy } from './policy.js';
 import { RejectStreak } from './rejectStreak.js';
 import type { RiskThresholds } from './gate.js';
+import { UnknownWriteError } from '../platform/hupun/errors.js';
 
 /**
  * 宽松阈值：把高危 / 硬门阈值拉到 >1，使既有 v0.0.3/v0.0.5 用例里的写都不触发上调 / 硬门，
@@ -88,9 +89,11 @@ async function setup(opts: {
   script: Array<{ text?: string; toolCalls?: ToolCall[] }>;
   ask?: (p: string) => Promise<string>;
   maxRounds?: number;
+  /** 可选自定义 store（v0.1.2：注入抛 UnknownWriteError 的桩，测 unknown 记录点）。 */
+  store?: import('../domain/productStore.js').ProductStore;
 }) {
-  const store = new MockProductStore();
-  await store.load();
+  const store = opts.store ?? new MockProductStore();
+  if (store instanceof MockProductStore) await store.load();
   const dir = await mkdtemp(join(tmpdir(), 'agentlog-'));
   const logPath = join(dir, 'ops.jsonl');
   const log = new OperationLog(logPath);
@@ -195,6 +198,43 @@ test('商品不存在：写操作不执行，日志 failed', async () => {
   await agent.runTurn(agent.createSession(), '把 NOPE 改成 49');
   const logs = await readLog();
   assert.equal(logs[0].status, 'failed');
+  await cleanup();
+});
+
+// ── v0.1.2：确认后写超时 → 记 unknown 增量分支（验收 6 / 11 / NF-1.4）──
+
+test('确认后写超时 → 记 unknown、after 标 unconfirmed、不重试、LLM 不收到「已改好」', async () => {
+  // 包装 MockProductStore：get 走正常（确认前查到真实 before），setPrice 抛 UnknownWriteError。
+  const base = new MockProductStore();
+  await base.load();
+  let setPriceCalls = 0;
+  const store: import('../domain/productStore.js').ProductStore = {
+    get: (id) => base.get(id),
+    setPrice: async () => {
+      setPriceCalls++;
+      throw new UnknownWriteError('Write may or may not have taken effect (network/timeout)');
+    },
+    setStock: (id, s) => base.setStock(id, s),
+    adjustStock: (id, d) => base.adjustStock(id, d),
+    reset: () => base.reset(),
+  };
+  const { agent, readLog, ui, cleanup } = await setup({
+    script: [{ toolCalls: [call('c1', 'update_price', { productId: 'SKU12345', newPrice: 49 })] }],
+    ask: async () => 'y',
+    store,
+  });
+  const r = await agent.runTurn(agent.createSession(), '把 SKU12345 改成 49');
+  assert.equal(r.stopReason, 'completed'); // 内核不崩，安全收尾
+  assert.equal(setPriceCalls, 1); // 不自动重试（不变量 4）
+  const logs = await readLog();
+  assert.equal(logs.length, 1);
+  assert.equal(logs[0].status, 'unknown');
+  assert.deepEqual(logs[0].before, { price: 59, stock: 120 }); // 写前真实值（NF-1.6）
+  assert.equal((logs[0].after as { price: number }).price, 49); // after=目标值
+  assert.equal((logs[0].after as { unconfirmed?: boolean }).unconfirmed, true);
+  const toolResults = ui.events.filter((e) => e.startsWith('result:update_price:'));
+  assert.ok(toolResults.some((e) => /may or may not/i.test(e)));
+  assert.ok(!toolResults.some((e) => /Executed/.test(e))); // 绝不报「已改好」（不变量 3）
   await cleanup();
 });
 
