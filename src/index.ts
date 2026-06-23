@@ -2,6 +2,8 @@ import { loadConfig, contextBudget } from './config/config.js';
 import { OpenAiClient } from './llm/client.js';
 import { buildRegistry } from './tools/index.js';
 import { MockProductStore } from './mock/mockProductStore.js';
+import { HupunAdapter } from './platform/hupun/adapter.js';
+import type { ProductStore } from './domain/productStore.js';
 import { OperationLog } from './logging/operationLog.js';
 import { JsonlSessionStore } from './session/jsonlSessionStore.js';
 import { makeDefaultPolicy, makeLenientPolicy } from './agent/policy.js';
@@ -22,9 +24,26 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
-  // 执行层：加载 Mock 商品数据。
-  const store = new MockProductStore();
-  await store.load();
+  // 执行层：按 config.erp.enabled + 凭证齐全二选一造 store（v0.1.1 唯一注入边界改动，不变量 1 / 验收 1）。
+  // 即使误开 ERP_ENABLED=true 但漏填凭证，也安全回退 Mock（不变量 5 / 验收 8），不带空凭证打真实 API。
+  const useReal =
+    config.erp.enabled && config.erp.appKey !== '' && config.erp.secret !== '';
+  let store: ProductStore;
+  if (useReal) {
+    store = new HupunAdapter({
+      appKey: config.erp.appKey,
+      secret: config.erp.secret,
+      baseURL: config.erp.baseURL,
+      timeoutMs: config.erp.timeoutMs,
+      retry: config.erp.retry,
+    });
+  } else {
+    const mock = new MockProductStore();
+    await mock.load(); // Mock 启动需加载种子数据；真实 ERP 无此步。
+    store = mock;
+  }
+  // 启动日志：便于运维确认走哪条路——绝不打印凭证（不变量 4）。
+  console.error(`ERP store: ${useReal ? 'real(hupun)' : 'mock'}`);
 
   const cli = new Cli(config.ctrlCExitWindowMs);
   const sessionStore = new JsonlSessionStore(config.session.sessionFile);

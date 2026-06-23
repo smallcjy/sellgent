@@ -1,0 +1,859 @@
+- generic [ref=e3]:
+  - generic [ref=e5]:
+    - img [ref=e6]
+    - generic [ref=e7]:
+      - generic [ref=e10] [cursor=pointer]: 接入指南
+      - generic [ref=e13] [cursor=pointer]: API文档
+      - generic [ref=e16] [cursor=pointer]: 服务支持
+      - generic [ref=e19] [cursor=pointer]: 开发者后台
+      - generic [ref=e21] [cursor=pointer]:
+        - generic [ref=e22]: AI Skill
+        - generic [ref=e23]: 🦞
+    - button "万里牛ERP " [ref=e26] [cursor=pointer]:
+      - generic [ref=e27]: 万里牛ERP
+      - generic [ref=e28]: 
+  - generic [ref=e31]:
+    - generic [ref=e33]:
+      - textbox "输入过滤关键词" [ref=e36]
+      - generic [ref=e37]:
+        - generic [ref=e38]:
+          - generic [ref=e39] [cursor=pointer]:
+            - generic [ref=e40]:
+              - generic [ref=e41]: 基础信息API
+              - generic [ref=e42]: (10)
+            - generic [ref=e43]: 
+          - generic [ref=e45]:
+            - generic [ref=e46] [cursor=pointer]:
+              - generic [ref=e47]:
+                - generic [ref=e48]: 查询快递公司
+                - text: 
+              - generic [ref=e50]: /base/distr/com/page/get
+            - generic [ref=e51] [cursor=pointer]:
+              - generic [ref=e52]:
+                - generic [ref=e53]: 新增快递
+                - text: 
+              - generic [ref=e55]: /base/distr/com/add
+            - generic [ref=e56] [cursor=pointer]:
+              - generic [ref=e57]:
+                - generic [ref=e58]: 查询店铺
+                - text: 
+              - generic [ref=e60]: /base/shop/page/get
+            - generic [ref=e61] [cursor=pointer]:
+              - generic [ref=e62]:
+                - generic [ref=e63]: 查询仓库信息
+                - text: 
+              - generic [ref=e65]: /base/storage/query
+            - generic [ref=e66] [cursor=pointer]:
+              - generic [ref=e67]:
+                - generic [ref=e68]: 添加供应商
+                - text: 
+              - generic [ref=e70]: /base/supplier/add
+            - generic [ref=e71] [cursor=pointer]:
+              - generic [ref=e72]:
+                - generic [ref=e73]: 修改供应商
+                - text: 
+              - generic [ref=e75]: /base/supplier/modify
+            - generic [ref=e76] [cursor=pointer]:
+              - generic [ref=e77]:
+                - generic [ref=e78]: 查询供应商信息
+                - text: 
+              - generic [ref=e80]: /base/supplier/query
+            - generic [ref=e81] [cursor=pointer]:
+              - generic [ref=e82]:
+                - generic [ref=e83]: 新增仓库
+                - text: 
+              - generic [ref=e85]: /base/storage/add
+            - generic [ref=e86] [cursor=pointer]:
+              - generic [ref=e87]:
+                - generic [ref=e88]: 新增店铺[仅限其他平台类型]
+                - text: 
+              - generic [ref=e90]: /base/shop/offline/add
+            - generic [ref=e91] [cursor=pointer]:
+              - generic [ref=e92]:
+                - generic [ref=e93]: 新增客户信息[仅限线下平台客户]
+                - text: 
+              - generic [ref=e95]: /base/custom/offline/add
+        - generic [ref=e96]:
+          - generic [ref=e97] [cursor=pointer]:
+            - generic [ref=e98]:
+              - generic [ref=e99]: 订单API
+              - generic [ref=e100]: (18)
+            - generic [ref=e101]: 
+          - text:                  
+        - generic [ref=e102]:
+          - generic [ref=e103] [cursor=pointer]:
+            - generic [ref=e104]:
+              - generic [ref=e105]: 售后API
+              - generic [ref=e106]: (10)
+            - generic [ref=e107]: 
+          - text:          
+        - generic [ref=e108]:
+          - generic [ref=e109] [cursor=pointer]:
+            - generic [ref=e110]:
+              - generic [ref=e111]: 商品API
+              - generic [ref=e112]: (14)
+            - generic [ref=e113]: 
+          - generic [ref=e456]:
+            - generic [ref=e457] [cursor=pointer]:
+              - generic [ref=e458]:
+                - generic [ref=e459]: 新增商品
+                - text: 
+              - generic [ref=e461]: /goods/add/item
+            - generic [ref=e462] [cursor=pointer]:
+              - generic [ref=e463]:
+                - generic [ref=e464]: 修改商品
+                - text: 
+              - generic [ref=e466]: /goods/update/item
+            - generic [ref=e467] [cursor=pointer]:
+              - generic [ref=e468]:
+                - generic [ref=e469]: 新增组合商品
+                - text: 
+              - generic [ref=e471]: /goods/add/goodspackage
+            - generic [ref=e472] [cursor=pointer]:
+              - generic [ref=e473]:
+                - generic [ref=e474]: 更新组合商品
+                - text: 
+              - generic [ref=e476]: /goods/update/goodspackage
+            - generic [ref=e477] [cursor=pointer]:
+              - generic [ref=e478]:
+                - generic [ref=e479]: 绑定商品关联供应商（新增）
+                - text: 
+              - generic [ref=e481]: /goods/add/goodssupplier
+            - generic [ref=e482] [cursor=pointer]:
+              - generic [ref=e483]:
+                - generic [ref=e484]: 修改商品关联供应商信息
+                - text: 
+              - generic [ref=e486]: /goods/update/goodssupplier
+            - generic [ref=e487] [cursor=pointer]:
+              - generic [ref=e488]:
+                - generic [ref=e489]: 获取商品分类
+                - text: 
+              - generic [ref=e491]: /goods/catagorypage/query/v2
+            - generic [ref=e492] [cursor=pointer]:
+              - generic [ref=e493]:
+                - generic [ref=e494]: 商品对应关系查询
+                - text: 
+              - generic [ref=e496]: /goods/item/correspondence
+            - generic [ref=e497] [cursor=pointer]:
+              - generic [ref=e498]:
+                - generic [ref=e499]: 查询组合商品
+                - text: 
+              - generic [ref=e501]: /goods/query/goodspackages
+            - generic [ref=e502] [cursor=pointer]:
+              - generic [ref=e503]:
+                - generic [ref=e504]: 查询线上商品
+                - text: 
+              - generic [ref=e506]: /goods/query/olngoods
+            - generic [ref=e507] [cursor=pointer]:
+              - generic [ref=e508]:
+                - generic [ref=e509]: 查询商品
+                - text: 
+              - generic [ref=e511]: /goods/spec/open/query/goodswithspeclist
+            - generic [ref=e512] [cursor=pointer]:
+              - generic [ref=e513]:
+                - generic [ref=e514]: 添加品牌
+                - text: 
+              - generic [ref=e516]: /goods/brand/add
+            - generic [ref=e517] [cursor=pointer]:
+              - generic [ref=e518]:
+                - generic [ref=e519]: 获取商品品牌
+                - text: 
+              - generic [ref=e521]: /goods/brand/query
+            - generic [ref=e522] [cursor=pointer]:
+              - generic [ref=e523]:
+                - generic [ref=e524]: 查询生产商列表
+                - text: 
+              - generic [ref=e526]: /goods/manufacturer/query
+        - generic [ref=e114]:
+          - generic [ref=e115] [cursor=pointer]:
+            - generic [ref=e116]:
+              - generic [ref=e117]: 库存API
+              - generic [ref=e118]: (12)
+            - generic [ref=e119]: 
+          - text:            
+        - generic [ref=e120]:
+          - generic [ref=e121] [cursor=pointer]:
+            - generic [ref=e122]:
+              - generic [ref=e123]: 采购/加工API
+              - generic [ref=e124]: (24)
+            - generic [ref=e125]: 
+          - text:                        
+        - generic [ref=e126]:
+          - generic [ref=e127] [cursor=pointer]:
+            - generic [ref=e128]:
+              - generic [ref=e129]: 其他出入库API
+              - generic [ref=e130]: (10)
+            - generic [ref=e131]: 
+          - text:          
+        - generic [ref=e132]:
+          - generic [ref=e133] [cursor=pointer]:
+            - generic [ref=e134]:
+              - generic [ref=e135]: 调拨API
+              - generic [ref=e136]: (8)
+            - generic [ref=e137]: 
+          - text:        
+        - generic [ref=e138]:
+          - generic [ref=e139] [cursor=pointer]:
+            - generic [ref=e140]:
+              - generic [ref=e141]: 自有商城对接接口集
+              - generic [ref=e142]: (9)
+            - generic [ref=e143]: 
+          - text:         
+        - generic [ref=e144]:
+          - generic [ref=e145] [cursor=pointer]:
+            - generic [ref=e146]:
+              - generic [ref=e147]: 仓储硬件对接
+              - generic [ref=e148]: (2)
+            - generic [ref=e149]: 
+          - text:  
+        - generic [ref=e150]:
+          - generic [ref=e151] [cursor=pointer]:
+            - generic [ref=e152]:
+              - generic [ref=e153]: BI对账
+              - generic [ref=e154]: (3)
+            - generic [ref=e155]: 
+          - text:   
+        - generic [ref=e156]:
+          - generic [ref=e157] [cursor=pointer]:
+            - generic [ref=e158]:
+              - generic [ref=e159]: 电子发票API
+              - generic [ref=e160]: (5)
+            - generic [ref=e161]: 
+          - text:     
+        - generic [ref=e162]:
+          - generic [ref=e163] [cursor=pointer]:
+            - generic [ref=e164]:
+              - generic [ref=e165]: 分销API
+              - generic [ref=e166]: (3)
+            - generic [ref=e167]: 
+          - text:   
+    - generic [ref=e169]:
+      - generic [ref=e527]:
+        - text: 万里牛ERP
+        - generic [ref=e528]: /
+        - text: 商品API
+      - generic [ref=e530] [cursor=pointer]: 查询商品
+      - generic [ref=e531]:
+        - generic [ref=e532]: POST
+        - generic [ref=e533]: /erp/goods/spec/open/query/goodswithspeclist
+      - paragraph [ref=e534]:
+        - paragraph [ref=e536]: spec_code,item_code,modify_time,bar_code至少一个不能为空
+      - heading "请求参数Request FormData" [level=1] [ref=e537]
+      - heading "系统参数 隐藏系统参数 " [level=3] [ref=e538]:
+        - text: 系统参数
+        - button "隐藏系统参数 " [ref=e539] [cursor=pointer]:
+          - generic [ref=e540]:
+            - text: 隐藏系统参数
+            - generic [ref=e541]: 
+      - paragraph [ref=e542]:
+        - list [ref=e543]:
+          - listitem [ref=e544]:
+            - generic [ref=e545]:
+              - generic [ref=e547]:
+                - generic [ref=e548]: _app 必需
+                - generic [ref=e549]: string
+              - generic [ref=e550]:
+                - paragraph [ref=e552]: AppKey
+                - paragraph [ref=e554]: 此Key由系统创建，可以在开发者后台中查看您的AppKey。
+                - generic [ref=e555]:
+                  - generic [ref=e556]: 示例值：
+                  - generic [ref=e557]: "42247273495"
+          - listitem [ref=e558]:
+            - generic [ref=e559]:
+              - generic [ref=e561]:
+                - generic [ref=e562]: _sign 必需
+                - generic [ref=e563]: string
+              - generic [ref=e564]:
+                - paragraph [ref=e566]: 请求签名
+                - paragraph [ref=e568]:
+                  - text: 此参数的值需要利用AppKey、Secret、Timstamp和所有业务参数按照特定的方式计算获得。计算签名的规则详见
+                  - link "签名算法规范" [ref=e569] [cursor=pointer]:
+                    - /url: https://developer.hupun.com/guide/api-spec
+                - generic [ref=e570]:
+                  - generic [ref=e571]: 示例值：
+                  - generic [ref=e572]: 09d373889f15a8db3912d0f8997f13ee
+          - listitem [ref=e573]:
+            - generic [ref=e574]:
+              - generic [ref=e576]:
+                - generic [ref=e577]: _t 必需
+                - generic [ref=e578]: number
+              - generic [ref=e579]:
+                - paragraph [ref=e581]: 当前时间的时间戳（Timstamp）
+                - paragraph [ref=e583]: 考虑到您的系统时间和服务器的时间可能不同步，因此服务器端允许该时间戳存在5分钟以内的偏差。
+                - generic [ref=e584]:
+                  - generic [ref=e585]: 示例值：
+                  - generic [ref=e586]: "1782141081769"
+          - listitem [ref=e587]:
+            - generic [ref=e588]:
+              - generic [ref=e590]:
+                - generic [ref=e591]: _s
+                - generic [ref=e592]: string
+              - generic [ref=e593]:
+                - paragraph [ref=e595]: 授权码
+                - paragraph [ref=e597]: 如无特殊需要请传空字符串
+      - heading "业务参数" [level=3] [ref=e598]
+      - paragraph [ref=e599]:
+        - list [ref=e600]:
+          - listitem [ref=e601]:
+            - generic [ref=e602]:
+              - generic [ref=e604]:
+                - generic [ref=e605]: limit 必需
+                - generic [ref=e606]: integer
+              - generic [ref=e607]:
+                - paragraph [ref=e609]: 每页大小
+                - generic [ref=e610]:
+                  - generic [ref=e611]: 示例值：
+                  - generic [ref=e612]: "10"
+          - listitem [ref=e613]:
+            - generic [ref=e614]:
+              - generic [ref=e616]:
+                - generic [ref=e617]: page 必需
+                - generic [ref=e618]: integer
+              - generic [ref=e619]:
+                - paragraph [ref=e621]: 当前页码
+                - generic [ref=e622]:
+                  - generic [ref=e623]: 示例值：
+                  - generic [ref=e624]: "1"
+          - listitem [ref=e625]:
+            - generic [ref=e626]:
+              - generic [ref=e628]:
+                - generic [ref=e629]: all_status
+                - generic [ref=e630]: boolean
+              - generic [ref=e631]:
+                - paragraph [ref=e633]: 是否查询所有状态（启用、停用）的商品 默认false
+                - generic [ref=e635]: 可选值：
+          - listitem [ref=e636]:
+            - generic [ref=e637]:
+              - generic [ref=e639]:
+                - generic [ref=e640]: bar_code
+                - generic [ref=e641]: string
+              - paragraph [ref=e644]: 条码
+          - listitem [ref=e645]:
+            - generic [ref=e646]:
+              - generic [ref=e648]:
+                - generic [ref=e649]: end_time
+                - generic [ref=e650]: string
+                - generic [ref=e651]: <date-time>
+              - generic [ref=e652]:
+                - paragraph [ref=e654]: 修改结束时间
+                - generic [ref=e655]:
+                  - generic [ref=e656]: 示例值：
+                  - generic [ref=e657]: 2023-12-10 13:45:17
+          - listitem [ref=e658]:
+            - generic [ref=e659]:
+              - generic [ref=e661] [cursor=pointer]: 
+              - generic [ref=e662]:
+                - generic [ref=e663] [cursor=pointer]: goods_query_extend
+                - generic [ref=e664]: object
+                - generic [ref=e665]: <GoodsQueryExtend>
+          - listitem [ref=e667]:
+            - generic [ref=e668]:
+              - generic [ref=e670]:
+                - generic [ref=e671]: item_code
+                - generic [ref=e672]: string
+              - paragraph [ref=e675]: 商品编码
+          - listitem [ref=e676]:
+            - generic [ref=e677]:
+              - generic [ref=e679]:
+                - generic [ref=e680]: modify_time
+                - generic [ref=e681]: string
+                - generic [ref=e682]: <date-time>
+              - generic [ref=e683]:
+                - paragraph [ref=e685]: 修改时间
+                - generic [ref=e686]:
+                  - generic [ref=e687]: 示例值：
+                  - generic [ref=e688]: 2023-12-10 13:45:17
+          - listitem [ref=e689]:
+            - generic [ref=e690]:
+              - generic [ref=e692]:
+                - generic [ref=e693]: need_properties
+                - generic [ref=e694]: boolean
+              - generic [ref=e695]:
+                - paragraph [ref=e697]: 是否需要查询商品自定义属性(默认不传为false)
+                - generic [ref=e699]: 可选值：
+          - listitem [ref=e700]:
+            - generic [ref=e701]:
+              - generic [ref=e703]:
+                - generic [ref=e704]: spec_code
+                - generic [ref=e705]: string
+              - paragraph [ref=e708]: 规格编码
+      - paragraph [ref=e709]:
+        - button "查看请求参数的示例 " [ref=e710] [cursor=pointer]:
+          - generic [ref=e711]:
+            - text: 查看请求参数的示例
+            - generic [ref=e712]: 
+      - heading "成功的响应结果Response" [level=1] [ref=e713]
+      - heading "Http状态码： 200" [level=3] [ref=e714]:
+        - text: Http状态码：
+        - generic [ref=e715]: "200"
+      - paragraph [ref=e716]:
+        - list [ref=e717]:
+          - listitem [ref=e718]:
+            - generic [ref=e719]:
+              - generic [ref=e721] [cursor=pointer]: 
+              - generic [ref=e722]:
+                - generic [ref=e723] [cursor=pointer]: Response Body
+                - generic [ref=e724]: object
+            - list [ref=e727]:
+              - listitem [ref=e728]:
+                - generic [ref=e729]:
+                  - generic [ref=e731]:
+                    - generic [ref=e732]: code
+                    - generic [ref=e733]: integer
+                  - generic [ref=e734]:
+                    - paragraph [ref=e736]: 响应代码
+                    - paragraph [ref=e738]: 返回 0 表示执行成功
+              - listitem [ref=e739]:
+                - generic [ref=e740]:
+                  - generic [ref=e742] [cursor=pointer]: 
+                  - generic [ref=e743]:
+                    - generic [ref=e744] [cursor=pointer]: data
+                    - generic [ref=e745]: array
+                    - generic [ref=e746]: "[object]"
+                  - paragraph [ref=e749]: 响应结果数据
+                - list [ref=e751]:
+                  - listitem [ref=e752]:
+                    - generic [ref=e753]:
+                      - generic [ref=e755]:
+                        - generic [ref=e756]: abbreviation
+                        - generic [ref=e757]: string
+                      - paragraph [ref=e760]: 简称
+                  - listitem [ref=e761]:
+                    - generic [ref=e762]:
+                      - generic [ref=e764]:
+                        - generic [ref=e765]: adult
+                        - generic [ref=e766]: boolean
+                      - generic [ref=e767]:
+                        - paragraph [ref=e769]: 是否成人用品
+                        - generic [ref=e771]: 可选值：
+                  - listitem [ref=e772]:
+                    - generic [ref=e773]:
+                      - generic [ref=e775]:
+                        - generic [ref=e776]: article_number
+                        - generic [ref=e777]: string
+                      - paragraph [ref=e780]: 货号
+                  - listitem [ref=e781]:
+                    - generic [ref=e782]:
+                      - generic [ref=e784]:
+                        - generic [ref=e785]: battery_type
+                        - generic [ref=e786]: string
+                      - paragraph [ref=e789]: 电池类型
+                  - listitem [ref=e790]:
+                    - generic [ref=e791]:
+                      - generic [ref=e793]:
+                        - generic [ref=e794]: brand_name
+                        - generic [ref=e795]: string
+                      - paragraph [ref=e798]: 品牌
+                  - listitem [ref=e799]:
+                    - generic [ref=e800]:
+                      - generic [ref=e802]:
+                        - generic [ref=e803]: catagory_id
+                        - generic [ref=e804]: string
+                      - paragraph [ref=e807]: 分类ID
+                  - listitem [ref=e808]:
+                    - generic [ref=e809]:
+                      - generic [ref=e811]:
+                        - generic [ref=e812]: catagory_name
+                        - generic [ref=e813]: string
+                      - paragraph [ref=e816]: 分类
+                  - listitem [ref=e817]:
+                    - generic [ref=e818]:
+                      - generic [ref=e820]:
+                        - generic [ref=e821]: contains_liquid
+                        - generic [ref=e822]: boolean
+                      - generic [ref=e823]:
+                        - paragraph [ref=e825]: 是否包含液体
+                        - generic [ref=e827]: 可选值：
+                  - listitem [ref=e828]:
+                    - generic [ref=e829]:
+                      - generic [ref=e831]:
+                        - generic [ref=e832]: create_time
+                        - generic [ref=e833]: string
+                        - generic [ref=e834]: <date-time>
+                      - generic [ref=e835]:
+                        - paragraph [ref=e837]: 创建时间
+                        - generic [ref=e838]:
+                          - generic [ref=e839]: 示例值：
+                          - generic [ref=e840]: 2023-12-10 13:45:17
+                  - listitem [ref=e841]:
+                    - generic [ref=e842]:
+                      - generic [ref=e844]:
+                        - generic [ref=e845]: default_suply_code
+                        - generic [ref=e846]: string
+                      - paragraph [ref=e849]: 默认供应商编码
+                  - listitem [ref=e850]:
+                    - generic [ref=e851]:
+                      - generic [ref=e853]:
+                        - generic [ref=e854]: default_suply_name
+                        - generic [ref=e855]: string
+                      - paragraph [ref=e858]: 默认供应商名称
+                  - listitem [ref=e859]:
+                    - generic [ref=e860]:
+                      - generic [ref=e862]:
+                        - generic [ref=e863]: electronic_cigarette
+                        - generic [ref=e864]: boolean
+                      - generic [ref=e865]:
+                        - paragraph [ref=e867]: 是否包含电子烟
+                        - generic [ref=e869]: 可选值：
+                  - listitem [ref=e870]:
+                    - generic [ref=e871]:
+                      - generic [ref=e873]:
+                        - generic [ref=e874]: electronic_cigarette_type
+                        - generic [ref=e875]: string
+                      - paragraph [ref=e878]: 电子烟类型
+                  - listitem [ref=e879]:
+                    - generic [ref=e880]:
+                      - generic [ref=e882] [cursor=pointer]: 
+                      - generic [ref=e883]:
+                        - generic [ref=e884] [cursor=pointer]: erp_suppliers
+                        - generic [ref=e885]: array
+                        - generic [ref=e886]: "[供应商]"
+                      - paragraph [ref=e889]: 供应商列表
+                  - listitem [ref=e890]:
+                    - generic [ref=e891]:
+                      - generic [ref=e893]:
+                        - generic [ref=e894]: expiration
+                        - generic [ref=e895]: integer
+                      - paragraph [ref=e898]: 保质期
+                  - listitem [ref=e899]:
+                    - generic [ref=e900]:
+                      - generic [ref=e902]:
+                        - generic [ref=e903]: general
+                        - generic [ref=e904]: boolean
+                      - generic [ref=e905]:
+                        - paragraph [ref=e907]: 是否普货
+                        - generic [ref=e909]: 可选值：
+                  - listitem [ref=e910]:
+                    - generic [ref=e911]:
+                      - generic [ref=e913]:
+                        - generic [ref=e914]: goods_chinese_name
+                        - generic [ref=e915]: string
+                      - paragraph [ref=e918]: 报关中文名
+                  - listitem [ref=e919]:
+                    - generic [ref=e920]:
+                      - generic [ref=e922]:
+                        - generic [ref=e923]: goods_code
+                        - generic [ref=e924]: string
+                      - paragraph [ref=e927]: 商品编码
+                  - listitem [ref=e928]:
+                    - generic [ref=e929]:
+                      - generic [ref=e931]:
+                        - generic [ref=e932]: goods_custom_code
+                        - generic [ref=e933]: string
+                      - paragraph [ref=e936]: 报关编码
+                  - listitem [ref=e937]:
+                    - generic [ref=e938]:
+                      - generic [ref=e940]:
+                        - generic [ref=e941]: goods_custom_price
+                        - generic [ref=e942]: number
+                      - paragraph [ref=e945]: 报关价格（美元）
+                  - listitem [ref=e946]:
+                    - generic [ref=e947]:
+                      - generic [ref=e949]:
+                        - generic [ref=e950]: goods_custom_weight
+                        - generic [ref=e951]: number
+                      - paragraph [ref=e954]: 报关重量（g）
+                  - listitem [ref=e955]:
+                    - generic [ref=e956]:
+                      - generic [ref=e958]:
+                        - generic [ref=e959]: goods_english_name
+                        - generic [ref=e960]: string
+                      - paragraph [ref=e963]: 报关英文名
+                  - listitem [ref=e964]:
+                    - generic [ref=e965]:
+                      - generic [ref=e967]:
+                        - generic [ref=e968]: goods_mark
+                        - generic [ref=e969]: string
+                      - paragraph [ref=e972]: 商品标记 多个时使用,隔开
+                  - listitem [ref=e973]:
+                    - generic [ref=e974]:
+                      - generic [ref=e976]:
+                        - generic [ref=e977]: goods_name
+                        - generic [ref=e978]: string
+                      - paragraph [ref=e981]: 商品名称
+                  - listitem [ref=e982]:
+                    - generic [ref=e983]:
+                      - generic [ref=e985]:
+                        - generic [ref=e986]: input_tax_ratio
+                        - generic [ref=e987]: string
+                      - paragraph [ref=e990]: 销项税，百分比
+                  - listitem [ref=e991]:
+                    - generic [ref=e992]:
+                      - generic [ref=e994]:
+                        - generic [ref=e995]: is_battery
+                        - generic [ref=e996]: boolean
+                      - generic [ref=e997]:
+                        - paragraph [ref=e999]: 是否为纯电池
+                        - generic [ref=e1001]: 可选值：
+                  - listitem [ref=e1002]:
+                    - generic [ref=e1003]:
+                      - generic [ref=e1005]:
+                        - generic [ref=e1006]: is_contains_battery
+                        - generic [ref=e1007]: boolean
+                      - generic [ref=e1008]:
+                        - paragraph [ref=e1010]: 是否包含电池
+                        - generic [ref=e1012]: 可选值：
+                  - listitem [ref=e1013]:
+                    - generic [ref=e1014]:
+                      - generic [ref=e1016]:
+                        - generic [ref=e1017]: is_contains_nonliquid_cosmetics
+                        - generic [ref=e1018]: boolean
+                      - generic [ref=e1019]:
+                        - paragraph [ref=e1021]: 是否含非液体化妆品
+                        - generic [ref=e1023]: 可选值：
+                  - listitem [ref=e1024]:
+                    - generic [ref=e1025]:
+                      - generic [ref=e1027]:
+                        - generic [ref=e1028]: is_fragile
+                        - generic [ref=e1029]: boolean
+                      - generic [ref=e1030]:
+                        - paragraph [ref=e1032]: 是否易碎
+                        - generic [ref=e1034]: 可选值：
+                  - listitem [ref=e1035]:
+                    - generic [ref=e1036]:
+                      - generic [ref=e1038]:
+                        - generic [ref=e1039]: is_open_sn
+                        - generic [ref=e1040]: boolean
+                      - generic [ref=e1041]:
+                        - paragraph [ref=e1043]: 是否开启序列号管理
+                        - generic [ref=e1045]: 可选值：
+                  - listitem [ref=e1046]:
+                    - generic [ref=e1047]:
+                      - generic [ref=e1049]:
+                        - generic [ref=e1050]: length_unit_name
+                        - generic [ref=e1051]: string
+                      - paragraph [ref=e1054]: 长度单位
+                  - listitem [ref=e1055]:
+                    - generic [ref=e1056]:
+                      - generic [ref=e1058]:
+                        - generic [ref=e1059]: liquid_type
+                        - generic [ref=e1060]: string
+                      - paragraph [ref=e1063]: 液体类型
+                  - listitem [ref=e1064]:
+                    - generic [ref=e1065]:
+                      - generic [ref=e1067]:
+                        - generic [ref=e1068]: manufacturer_name
+                        - generic [ref=e1069]: string
+                      - paragraph [ref=e1072]: 生产商
+                  - listitem [ref=e1073]:
+                    - generic [ref=e1074]:
+                      - generic [ref=e1076]:
+                        - generic [ref=e1077]: modify_time
+                        - generic [ref=e1078]: string
+                        - generic [ref=e1079]: <date-time>
+                      - generic [ref=e1080]:
+                        - paragraph [ref=e1082]: 修改时间,13位时间戳
+                        - generic [ref=e1083]:
+                          - generic [ref=e1084]: 示例值：
+                          - generic [ref=e1085]: 2023-12-10 13:45:17
+                  - listitem [ref=e1086]:
+                    - generic [ref=e1087]:
+                      - generic [ref=e1089]:
+                        - generic [ref=e1090]: open_batch
+                        - generic [ref=e1091]: boolean
+                      - generic [ref=e1092]:
+                        - paragraph [ref=e1094]: 是否开启批次
+                        - generic [ref=e1096]: 可选值：
+                  - listitem [ref=e1097]:
+                    - generic [ref=e1098]:
+                      - generic [ref=e1100]:
+                        - generic [ref=e1101]: open_batch_date
+                        - generic [ref=e1102]: boolean
+                      - generic [ref=e1103]:
+                        - paragraph [ref=e1105]: 是否开启批次效期管理
+                        - generic [ref=e1107]: 可选值：
+                  - listitem [ref=e1108]:
+                    - generic [ref=e1109]:
+                      - generic [ref=e1111]:
+                        - generic [ref=e1112]: open_sn
+                        - generic [ref=e1113]: boolean
+                      - generic [ref=e1114]:
+                        - paragraph [ref=e1116]: 是否启用序列号
+                        - generic [ref=e1118]: 可选值：
+                  - listitem [ref=e1119]:
+                    - generic [ref=e1120]:
+                      - generic [ref=e1122]:
+                        - generic [ref=e1123]: pic
+                        - generic [ref=e1124]: string
+                      - paragraph [ref=e1127]: 商品图片
+                  - listitem [ref=e1128]:
+                    - generic [ref=e1129]:
+                      - generic [ref=e1131]:
+                        - generic [ref=e1132]: pic2
+                        - generic [ref=e1133]: string
+                      - paragraph [ref=e1136]: 商品图片2
+                  - listitem [ref=e1137]:
+                    - generic [ref=e1138]:
+                      - generic [ref=e1140]:
+                        - generic [ref=e1141]: pic3
+                        - generic [ref=e1142]: string
+                      - paragraph [ref=e1145]: 商品图片3
+                  - listitem [ref=e1146]:
+                    - generic [ref=e1147]:
+                      - generic [ref=e1149]:
+                        - generic [ref=e1150]: pic4
+                        - generic [ref=e1151]: string
+                      - paragraph [ref=e1154]: 商品图片4
+                  - listitem [ref=e1155]:
+                    - generic [ref=e1156]:
+                      - generic [ref=e1158]:
+                        - generic [ref=e1159]: properties
+                        - generic [ref=e1160]: object
+                      - generic [ref=e1161]:
+                        - paragraph [ref=e1163]: map
+                        - paragraph [ref=e1165]: 自定义商品属性，key(属性名)-value(属性值)
+                  - listitem [ref=e1166]:
+                    - generic [ref=e1167]:
+                      - generic [ref=e1169]:
+                        - generic [ref=e1170]: purchase_num
+                        - generic [ref=e1171]: number
+                      - paragraph [ref=e1174]: 采购数量
+                  - listitem [ref=e1175]:
+                    - generic [ref=e1176]:
+                      - generic [ref=e1178]:
+                        - generic [ref=e1179]: purchase_type_name
+                        - generic [ref=e1180]: string
+                      - paragraph [ref=e1183]: 采购类型
+                  - listitem [ref=e1184]:
+                    - generic [ref=e1185]:
+                      - generic [ref=e1187]:
+                        - generic [ref=e1188]: remark
+                        - generic [ref=e1189]: string
+                      - paragraph [ref=e1192]: 备注
+                  - listitem [ref=e1193]:
+                    - generic [ref=e1194]:
+                      - generic [ref=e1196] [cursor=pointer]: 
+                      - generic [ref=e1197]:
+                        - generic [ref=e1198] [cursor=pointer]: specs
+                        - generic [ref=e1199]: array
+                        - generic [ref=e1200]: "[object]"
+                      - paragraph [ref=e1203]: 规格集
+                  - listitem [ref=e1204]:
+                    - generic [ref=e1205]:
+                      - generic [ref=e1207]:
+                        - generic [ref=e1208]: status
+                        - generic [ref=e1209]: integer
+                      - paragraph [ref=e1212]: 商品状态 0 停用 1启用
+                  - listitem [ref=e1213]:
+                    - generic [ref=e1214]:
+                      - generic [ref=e1216]:
+                        - generic [ref=e1217]: stive
+                        - generic [ref=e1218]: boolean
+                      - generic [ref=e1219]:
+                        - paragraph [ref=e1221]: 是否包含粉末
+                        - generic [ref=e1223]: 可选值：
+                  - listitem [ref=e1224]:
+                    - generic [ref=e1225]:
+                      - generic [ref=e1227]:
+                        - generic [ref=e1228]: stive_type
+                        - generic [ref=e1229]: string
+                      - paragraph [ref=e1232]: 粉末类型
+                  - listitem [ref=e1233]:
+                    - generic [ref=e1234]:
+                      - generic [ref=e1236]:
+                        - generic [ref=e1237]: sys_goods_uid
+                        - generic [ref=e1238]: string
+                      - paragraph [ref=e1241]: 系统商品uid
+                  - listitem [ref=e1242]:
+                    - generic [ref=e1243]:
+                      - generic [ref=e1245]:
+                        - generic [ref=e1246]: tag_price
+                        - generic [ref=e1247]: number
+                      - paragraph [ref=e1250]: 吊牌价
+                  - listitem [ref=e1251]:
+                    - generic [ref=e1252]:
+                      - generic [ref=e1254]:
+                        - generic [ref=e1255]: tax_ratio
+                        - generic [ref=e1256]: string
+                      - paragraph [ref=e1259]: 进项税，百分比
+                  - listitem [ref=e1260]:
+                    - generic [ref=e1261]:
+                      - generic [ref=e1263]:
+                        - generic [ref=e1264]: unit_name
+                        - generic [ref=e1265]: string
+                      - paragraph [ref=e1268]: 单位
+                  - listitem [ref=e1269]:
+                    - generic [ref=e1270]:
+                      - generic [ref=e1272]:
+                        - generic [ref=e1273]: volume_unit_name
+                        - generic [ref=e1274]: string
+                      - paragraph [ref=e1277]: 体积单位
+                  - listitem [ref=e1278]:
+                    - generic [ref=e1279]:
+                      - generic [ref=e1281]:
+                        - generic [ref=e1282]: weight_unit_name
+                        - generic [ref=e1283]: string
+                      - paragraph [ref=e1286]: 重量单位
+      - paragraph [ref=e1287]:
+        - button "查看返回结果的示例 " [ref=e1288] [cursor=pointer]:
+          - generic [ref=e1289]:
+            - text: 查看返回结果的示例
+            - generic [ref=e1290]: 
+      - heading "异常的响应结果Exceptions" [level=1] [ref=e1291]
+      - paragraph [ref=e1292]: 各种常见Http异常Status的含义如下
+      - list [ref=e1293]:
+        - listitem [ref=e1294]:
+          - generic [ref=e1295]: "405"
+          - generic [ref=e1297]: 输入输出异常
+        - listitem [ref=e1298]:
+          - generic [ref=e1299]: "406"
+          - generic [ref=e1301]: 参数不合法
+        - listitem [ref=e1302]:
+          - generic [ref=e1303]: "408"
+          - generic [ref=e1305]: 无效应用
+        - listitem [ref=e1306]:
+          - generic [ref=e1307]: "409"
+          - generic [ref=e1309]: 请求不合法
+        - listitem [ref=e1310]:
+          - generic [ref=e1311]: "503"
+          - generic [ref=e1313]: 未关联系统
+        - listitem [ref=e1314]:
+          - generic [ref=e1315]: "600"
+          - generic [ref=e1317]: 运行时异常
+        - listitem [ref=e1318]:
+          - generic [ref=e1319]: "806"
+          - generic [ref=e1321]: 接口注册中心错误
+        - listitem [ref=e1322]:
+          - generic [ref=e1323]: "801"
+          - generic [ref=e1325]: 接口受限
+        - listitem [ref=e1326]:
+          - generic [ref=e1327]: "807"
+          - generic [ref=e1329]: 不支持的接口
+        - listitem [ref=e1330]:
+          - generic [ref=e1331]: "901"
+          - generic [ref=e1333]: 请求执行超时
+        - listitem [ref=e1334]:
+          - generic [ref=e1335]: "902"
+          - generic [ref=e1337]: 网络通信错误
+        - listitem [ref=e1338]:
+          - generic [ref=e1339]: "1005"
+          - generic [ref=e1341]: 参数缺失
+        - listitem [ref=e1342]:
+          - generic [ref=e1343]: "1006"
+          - generic [ref=e1345]: 参数值格式错误
+        - listitem [ref=e1346]:
+          - generic [ref=e1347]: 1400+
+          - generic [ref=e1348]:
+            - generic [ref=e1349]: 业务系统异常基数
+            - generic [ref=e1350]: 当业务系统抛出Http异常时，开放平台网关会在该内部Http Status的基础上加1400并作为外部Http的Status。例如当业务系统的Http请求抛出580时，开放平台向外界返回1980。
+      - heading "示例代码Example Codes" [level=1] [ref=e1351]
+      - paragraph [ref=e1352]:
+        - generic [ref=e1353]:
+          - tablist [ref=e1357]:
+            - tab "Java" [selected] [ref=e1358]
+            - tab "Node.js" [ref=e1359]
+            - tab "Python" [ref=e1360]
+            - tab "C#" [ref=e1361]
+            - tab "Go" [ref=e1362]
+            - tab "PHP" [ref=e1363]
+          - tabpanel "Java" [ref=e1365]:
+            - code [ref=e1367]: "import okhttp3.*; public class ApiExample { public static void main(String[] args) { OkHttpClient client = new OkHttpClient(); try { // 构建URL String endPoint = \"https://open-api.hupun.com/api\"; String path = \"/erp/goods/spec/open/query/goodswithspeclist\"; // 假设data是一个包含所有参数的字典 Map<String, String> data = new HashMap<>(); // 向data中添加业务参数并完成签名，将得到系统参数一并添加到data中 // 创建FormData FormBody.Builder formBuilder = new FormBody.Builder(); for (Map.Entry<String, String> entry : data.entrySet()) { formBuilder.add(entry.getKey(), entry.getValue()); } RequestBody formBody = formBuilder.build(); // 构建POST请求 String url = endPoint + path; Request request = new Request.Builder() .url(url) .post(formBody) .build(); // 发送请求 Response response = client.newCall(request).execute(); System.out.println(response.body().string()); } catch (Exception e) { e.printStackTrace(); } } }"
+      - heading "在线测试Play Ground" [level=1] [ref=e1368]
+      - paragraph
+      - generic [ref=e1369]: 此功能仅在登录之后可用
+      - paragraph
+    - text: 
+    - generic [ref=e392]:
+      - button "有什么问题，问问AI小牛吧" [ref=e393] [cursor=pointer]: 有什么问题，问问AI小牛吧~
+      - button "打开 AI 助手" [ref=e394] [cursor=pointer]:
+        - img "AI 助手" [ref=e395]

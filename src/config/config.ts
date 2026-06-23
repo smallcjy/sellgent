@@ -23,8 +23,27 @@ export interface Config {
   ctrlCExitWindowMs: number;
   /** 管控契约层配置（v0.0.6，实现计划 §4.7）。硬门无禁用开关（NF-7.2）。 */
   gate: GateConfig;
-  /** 只读 trace 旁路配置（v0.1.0，实现计划 §4.6）。本版唯一新增配置段。 */
+  /** 只读 trace 旁路配置（v0.1.0，实现计划 §4.6）。 */
   trace: TraceConfig;
+  /** 平台适配层 / ERP 接入配置（v0.1.1，实现计划 §4.6）。凭证缺失回退 Mock。 */
+  erp: ErpConfig;
+}
+
+/**
+ * 平台适配层 / ERP 接入配置（v0.1.1，NF-2.6 / 不变量 5）。
+ *
+ * 区别于 LLM 凭证（required 必填、缺失退出）——ERP 是可 Mock 的执行层，凭证缺失不退出、
+ * 由装配层回退 Mock，保证 CI / 无凭证环境全链路可跑。
+ * 注意：本段只含连接 / 退避配置——绝不含任何「关闭确认门 / 跳过 gate」开关（NF-7.4）。
+ */
+export interface ErpConfig {
+  /** 是否启用真实 ERP（HupunAdapter）；false 或凭证缺失 → 装配层注入 Mock。 */
+  enabled: boolean;
+  appKey: string; // 缺失则 enabled 视为 false（装配层判定）
+  secret: string; // 缺失则 enabled 视为 false；绝不日志化（不变量 4）
+  baseURL: string;
+  timeoutMs: number;
+  retry: RetryConfig; // 复用既有 RetryConfig 形状（独立于 LLM retry 数值）
 }
 
 /**
@@ -132,6 +151,21 @@ export function loadConfig(): Config {
     // 绝不在此（或别处）新增任何「禁用硬门 / 关闭确认 / 跳过分级」字段（NF-7.4 / 不变量 5）。
     trace: {
       enabled: boolEnv('TRACE_ENABLED', false),
+    },
+    // v0.1.1 平台适配层：ERP 接入配置。
+    // 注意：不用 required()——ERP 凭证缺失不退出（区别于 LLM），装配层据 enabled+凭证齐全决定二选一。
+    // 绝不在此新增任何「禁用硬门 / 关闭确认 / 跳过分级」字段（NF-7.4 / 不变量 5）。
+    erp: {
+      enabled: boolEnv('ERP_ENABLED', false), // 默认关（CI / 无凭证默认 Mock）
+      appKey: process.env.ERP_APP_KEY ?? '',
+      secret: process.env.ERP_SECRET ?? '',
+      baseURL: process.env.ERP_BASE_URL ?? 'https://open-api.hupun.com/api',
+      timeoutMs: numberEnv('ERP_TIMEOUT_MS', 10000),
+      retry: {
+        maxRetries: numberEnv('ERP_RETRY_MAX_RETRIES', 2), // 读路径退避保守（不放大限流）
+        baseDelayMs: numberEnv('ERP_RETRY_BASE_DELAY_MS', 500),
+        maxDelayMs: numberEnv('ERP_RETRY_MAX_DELAY_MS', 8000),
+      },
     },
   };
 }

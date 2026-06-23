@@ -90,3 +90,80 @@ test('硬门打不穿：Config 无任何「禁用硬门 / 关闭确认 / 跳过�
     );
   });
 });
+
+// ── v0.1.1 ERP 配置段（实现计划 §4.6 / 验收 8 / NF-7.4）──
+
+test('erp.enabled 默认关（ERP_ENABLED 缺省 → false）', () => {
+  withEnv({ ...BASE, ERP_ENABLED: undefined }, () => {
+    assert.equal(loadConfig().erp.enabled, false);
+  });
+});
+
+test('erp：凭证缺失不退出，各字段取默认值（区别于 LLM required）', () => {
+  withEnv(
+    {
+      ...BASE,
+      ERP_ENABLED: undefined,
+      ERP_APP_KEY: undefined,
+      ERP_SECRET: undefined,
+      ERP_BASE_URL: undefined,
+      ERP_TIMEOUT_MS: undefined,
+    },
+    () => {
+      // 不抛——无凭证环境 loadConfig() 正常返回（不变量 5 / 验收 8）。
+      const erp = loadConfig().erp;
+      assert.equal(erp.enabled, false);
+      assert.equal(erp.appKey, '');
+      assert.equal(erp.secret, '');
+      assert.equal(erp.baseURL, 'https://open-api.hupun.com/api');
+      assert.equal(erp.timeoutMs, 10000);
+      assert.deepEqual(erp.retry, {
+        maxRetries: 2,
+        baseDelayMs: 500,
+        maxDelayMs: 8000,
+      });
+    },
+  );
+});
+
+test('erp：凭证 / 开关可经环境变量注入', () => {
+  withEnv(
+    {
+      ...BASE,
+      ERP_ENABLED: 'true',
+      ERP_APP_KEY: 'app123',
+      ERP_SECRET: 'secret-xyz',
+      ERP_BASE_URL: 'https://erp.example.com/api',
+      ERP_TIMEOUT_MS: '3000',
+    },
+    () => {
+      const erp = loadConfig().erp;
+      assert.equal(erp.enabled, true);
+      assert.equal(erp.appKey, 'app123');
+      assert.equal(erp.secret, 'secret-xyz');
+      assert.equal(erp.baseURL, 'https://erp.example.com/api');
+      assert.equal(erp.timeoutMs, 3000);
+    },
+  );
+});
+
+test('erp 段无任何禁用硬门字段（NF-7.4 / 不变量 5）', () => {
+  withEnv({ ...BASE, ERP_ENABLED: 'true', ERP_APP_KEY: 'a', ERP_SECRET: 's' }, () => {
+    const erp = loadConfig().erp;
+    // erp 段只含连接 / 退避配置——穷举键名，无任何门控削弱开关。
+    assert.deepEqual(
+      Object.keys(erp).sort(),
+      ['appKey', 'baseURL', 'enabled', 'retry', 'secret', 'timeoutMs'].sort(),
+    );
+    const serialized = JSON.stringify(erp).toLowerCase();
+    for (const forbidden of [
+      'disablegate',
+      'skipconfirm',
+      'bypassgate',
+      'allowwrite',
+      'forcewrite',
+    ]) {
+      assert.ok(!serialized.includes(forbidden), `erp must not contain: ${forbidden}`);
+    }
+  });
+});
