@@ -4,8 +4,8 @@ import type { OperationLogEntry } from '../logging/operationLog.js';
 /**
  * 商品操作接口 —— 唯一一条平台适配边界（NF-5.1）。
  *
- * Mock 是其唯一实现；换成 ERP / 速卖通时，改动只落在该接口的实现内，
- * 内核与工具定义不动。接口里不出现任何 Mock / ERP 特有字段（NF-5.2）。
+ * Mock 与 ShopifyAdapter 是其实现；换平台时，改动只落在该接口的实现内，
+ * 内核与工具定义不动。接口里不出现任何平台特有字段（NF-5.2）。
  */
 export interface ProductStore {
   /** 按 ID 查询商品；不存在返回 null（由上层转为失败安全反馈）。 */
@@ -30,7 +30,7 @@ export interface ProductStore {
    * 不可逆则记 refused + 跳过，绝不伪造逆向写写出错误状态（不变量 6）。
    *
    * 可选：未实现的实现（如 MockProductStore）视为恒可逆（向后兼容，不变量 7）。
-   * 本版 HupunAdapter 的改价 / 改库存默认可逆；真实不可逆操作（已发货等）留冒烟期按语义核实。
+   * ShopifyAdapter 的改价 / 改库存默认可逆；真实不可逆操作（已发货等）留冒烟期按语义核实。
    */
   isReversible?(entry: OperationLogEntry): boolean;
 }

@@ -85,5 +85,5 @@ export async function fetchShopifyToken(opts: FetchTokenOptions): Promise<Shopif
 
 /** scope 字符串是否含某权限（空格分隔精确匹配，避免 read_products 误配 read_product_xxx）。 */
 export function hasScope(scope: string, name: string): boolean {
-  return scope.split(/\s+/).includes(name);
+  return scope.split(/[\s,]+/).includes(name);
 }

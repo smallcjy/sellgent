@@ -1,8 +1,7 @@
 /**
- * 薄 GraphQL-over-HTTP 客户端（v0.2.1，NF-7.2 / NF-3.1）—— 不复用 postForm。
+ * 薄 GraphQL-over-HTTP 客户端（v0.2.1，NF-7.2 / NF-3.1）。
  *
- * Shopify Admin API 是 JSON GraphQL + token 头，与万里牛 form-urlencoded + MD5 签名形态不同，
- * 强行复用 postForm（form 编码、无鉴权头）是负资产（路线 §3.5）。职责单一：JSON POST、组鉴权头、
+ * Shopify Admin API 是 JSON GraphQL + token 头。职责单一：JSON POST、组鉴权头、
  * 超时——不含错误分类（那是 errors.ts）、不含业务解析（那是适配器）。用 Node 18+ 内置 fetch +
  * AbortSignal.timeout + 裸 JSON，不引 Shopify SDK / graphql-request / Apollo（边界文档 §3.3）。
  */

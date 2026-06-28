@@ -44,7 +44,7 @@ export class ShopifyAdapter implements ProductStore {
     return `https://${this.opts.shop}/admin/api/${this.opts.apiVersion}/graphql.json`;
   }
 
-  /** 读：契约签名与 Mock / hupun 完全一致（不变量 7）。查不到返回 null（安全态，NF-2.4）。经 withRetry（读幂等安全）。 */
+  /** 读：契约签名与 Mock 完全一致（不变量 7）。查不到返回 null（安全态，NF-2.4）。经 withRetry（读幂等安全）。 */
   async get(id: string): Promise<Product | null> {
     const product = await this.queryProduct(id);
     if (!product) return null;

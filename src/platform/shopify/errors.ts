@@ -1,16 +1,16 @@
 /**
- * Shopify GraphQL 双层错误 → 五分类 + 写三态（v0.2.1，§4.4）—— 不复用 classifyHupunError。
+ * Shopify GraphQL 双层错误 → 五分类 + 写三态（v0.2.1，§4.4）。
  *
  * Shopify 错误双层：顶层 errors[]（鉴权 / 语法 / THROTTLED 限流，HTTP 可能仍 200）+
- * mutation userErrors[]（业务拒绝）。结构对齐 v0.0.2 ClassifiedError / v0.1.2 WriteOutcome 范式
- * （硬编码、不配置化，避免误配「危险码当可重试」；复用 safeMessage 脱敏），语义按 GraphQL 重写。
- * 与万里牛单层 HTTP status + 业务 code 形态不同，强行复用是负资产（路线 §3.5 / 需求 §6 定档）。
+ * mutation userErrors[]（业务拒绝）。分类硬编码、不配置化（避免误配「危险码当可重试」），
+ * 复用 safeMessage 脱敏。错误分类按平台协议形态各自实现：每个平台的错误结构差异够大，
+ * 跨平台强行共用一套分类器是负资产（路线 §3.5 / 需求 §6 定档）。
  */
 
 import { safeMessage } from '../../llm/errors.js'; // 复用 v0.0.2 脱敏（只取 .message，不序列化 body）
 import type { WriteOutcome } from '../writeOutcome.js'; // 中性位置（§4.1）
 
-/** Shopify 错误五分类（语义独立，对齐 ErpErrorKind 范式）。 */
+/** Shopify 错误五分类（按 GraphQL 协议形态独立定义）。 */
 export type ShopifyErrorKind =
   | 'retryable' // 网络 / 5xx / 连接断 —— 读走退避
   | 'rate_limited' // THROTTLED（cost 限流）—— 读退避；写归 failed（§2.4 定档）
@@ -29,7 +29,7 @@ interface TopLevelError {
   extensions?: { code?: string };
 }
 
-/** 把分类错误抛成 withRetry 能判可重试的错误（沿用 hupun throwClassified 范式，不改冻结的 withRetry）。 */
+/** 把分类错误抛成 withRetry 能判可重试的错误（不改冻结的 withRetry）。 */
 class ShopifyError extends Error {
   status?: number;
   constructor(public readonly classified: ShopifyClassifiedError) {

@@ -296,7 +296,7 @@ export class Agent {
 
     // ── 3a) 只读并行：executeRead 是 total 函数（内部 try/catch，永不 throw），
     //        故 Promise.all 不会因单项失败整体 reject——失败隔离（NF-2.2）。
-    //        本版不设并发上限（Mock 无压力、只读无副作用）；接真实 ERP 时按需加 limit。
+    //        本版不设并发上限（Mock 无压力、只读无副作用）；接真实平台时按需加 limit。
     await Promise.all(
       reads.map(async (r) => {
         results.set(r.id, await this.executeRead(r.tool, r.args));

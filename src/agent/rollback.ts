@@ -392,7 +392,7 @@ export class RollbackService {
   }
 
   /**
-   * 可逆性判定（v0.1.2，§4.5）：委托 store（适配器最懂 ERP 语义，真相源）。
+   * 可逆性判定（v0.1.2，§4.5）：委托 store（适配器最懂平台语义，真相源）。
    * store 未实现 isReversible?（如 MockProductStore）→ 恒可逆（向后兼容，不变量 7）。
    */
   private isReversible(entry: OperationLogEntry): boolean {

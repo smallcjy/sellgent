@@ -16,7 +16,9 @@
 import 'dotenv/config';
 import { fetchShopifyToken, hasScope } from './token.js';
 
-const REQUIRED_SCOPES = ['read_products', 'write_products', 'read_inventory', 'write_inventory'];
+// write_products implies read_products; write_inventory implies read_inventory — Shopify only lists the
+// explicitly-granted scope in the token response, not the implied read counterpart.
+const REQUIRED_SCOPES = ['write_products', 'write_inventory'];
 
 async function main(): Promise<void> {
   const shop = process.env.SHOPIFY_SHOP?.trim();

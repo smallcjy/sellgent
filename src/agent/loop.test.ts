@@ -15,7 +15,7 @@ import { BlockUntilAbortedClient } from '../llm/stubClients.js';
 import { makeDefaultPolicy } from './policy.js';
 import { RejectStreak } from './rejectStreak.js';
 import type { RiskThresholds } from './gate.js';
-import { UnknownWriteError } from '../platform/hupun/errors.js';
+import { UnknownWriteError } from '../platform/writeOutcome.js';
 
 /**
  * 宽松阈值：把高危 / 硬门阈值拉到 >1，使既有 v0.0.3/v0.0.5 用例里的写都不触发上调 / 硬门，

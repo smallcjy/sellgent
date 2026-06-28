@@ -25,26 +25,24 @@ export interface Config {
   gate: GateConfig;
   /** 只读 trace 旁路配置（v0.1.0，实现计划 §4.6）。 */
   trace: TraceConfig;
-  /** 平台适配层 / ERP 接入配置（v0.1.1，实现计划 §4.6）。凭证缺失回退 Mock。 */
-  erp: ErpConfig;
-  /** 平台三选一（v0.2.1，§4.6）：PLATFORM 环境变量选 mock / hupun / shopify，默认 mock。 */
+  /** 平台二选一（PLATFORM 环境变量选 mock / shopify，默认 mock）。 */
   platform: PlatformChoice;
   /** Shopify 接入配置（v0.2.1，§4.6）。凭证缺失回退 Mock。 */
   shopify: ShopifyConfig;
 }
 
 /**
- * 平台三选一（v0.2.1，§10-3 定档）。单一枚举语义无歧义——区别于 v0.1.2 单一 erp.enabled 布尔，
- * 三平台用双布尔会出现「两个 enabled 同时 true」的二义性。非法 / 缺失值安全回退 'mock'（NF-2.6）。
+ * 平台选择（§10-3 定档）。单一枚举语义无歧义。非法 / 缺失值安全回退 'mock'（NF-2.6）。
  */
-export type PlatformChoice = 'mock' | 'hupun' | 'shopify';
+export type PlatformChoice = 'mock' | 'shopify';
 
 /**
  * Shopify 接入配置（v0.2.1，NF-2.6 / NF-7.4）。
  *
- * 沿用 ErpConfig 体例：凭证缺失不退出（区别于 LLM required），由装配层据「platform + 凭证齐全」
- * 决定，缺失安全回退 Mock。本段只含连接 / 退避参数——绝不含任何「关闭确认门 / 跳过 gate /
- * 写免确认」开关（NF-7.4，硬门是内核红线，Config 物理上引用不到）。
+ * 凭证缺失不退出（区别于 LLM required），由装配层据「platform + 凭证齐全」
+ * 决定，缺失安全回退 Mock，保证 CI / 无凭证环境全链路可跑。本段只含连接 / 退避参数——
+ * 绝不含任何「关闭确认门 / 跳过 gate / 写免确认」开关（NF-7.4，硬门是内核红线，
+ * Config 物理上引用不到）。
  */
 export interface ShopifyConfig {
   shop: string; // <shop>.myshopify.com（缺失 → 装配回退 Mock）
@@ -54,28 +52,6 @@ export interface ShopifyConfig {
   /** 写超时（可独立于读；写不重试，超时即 unknown，宜短）。 */
   writeTimeoutMs: number;
   retry: RetryConfig; // 只用于读路径退避
-}
-
-/**
- * 平台适配层 / ERP 接入配置（v0.1.1，NF-2.6 / 不变量 5）。
- *
- * 区别于 LLM 凭证（required 必填、缺失退出）——ERP 是可 Mock 的执行层，凭证缺失不退出、
- * 由装配层回退 Mock，保证 CI / 无凭证环境全链路可跑。
- * 注意：本段只含连接 / 退避配置——绝不含任何「关闭确认门 / 跳过 gate」开关（NF-7.4）。
- */
-export interface ErpConfig {
-  /** 是否启用真实 ERP（HupunAdapter）；false 或凭证缺失 → 装配层注入 Mock。 */
-  enabled: boolean;
-  appKey: string; // 缺失则 enabled 视为 false（装配层判定）
-  secret: string; // 缺失则 enabled 视为 false；绝不日志化（不变量 4）
-  baseURL: string;
-  timeoutMs: number;
-  /**
-   * 写超时（v0.1.2，毫秒）。可独立于读 timeoutMs——写不进自动重试，超时即标 unknown，
-   * 宁可早暴露不确定性让用户核对，故写超时可短于读（实现计划 §4.6 / NF-7.4）。
-   */
-  writeTimeoutMs: number;
-  retry: RetryConfig; // 复用既有 RetryConfig 形状（独立于 LLM retry 数值）
 }
 
 /**
@@ -148,9 +124,9 @@ function boolEnv(name: string, fallback: boolean): boolean {
   return v === 'true' || v === '1' || v === 'yes';
 }
 
-/** 平台选择解析（v0.2.1）：仅 'hupun' / 'shopify' 有效，其余（含缺失 / 非法）安全回退 'mock'（NF-2.6）。 */
+/** 平台选择解析：仅 'shopify' 有效，其余（含缺失 / 非法）安全回退 'mock'（NF-2.6）。 */
 function parsePlatform(raw: string | undefined): PlatformChoice {
-  return raw === 'hupun' || raw === 'shopify' ? raw : 'mock';
+  return raw === 'shopify' ? raw : 'mock';
 }
 
 export function loadConfig(): Config {
@@ -189,26 +165,9 @@ export function loadConfig(): Config {
     trace: {
       enabled: boolEnv('TRACE_ENABLED', false),
     },
-    // v0.1.1 平台适配层：ERP 接入配置。
-    // 注意：不用 required()——ERP 凭证缺失不退出（区别于 LLM），装配层据 enabled+凭证齐全决定二选一。
-    // 绝不在此新增任何「禁用硬门 / 关闭确认 / 跳过分级」字段（NF-7.4 / 不变量 5）。
-    erp: {
-      enabled: boolEnv('ERP_ENABLED', false), // 默认关（CI / 无凭证默认 Mock）
-      appKey: process.env.ERP_APP_KEY ?? '',
-      secret: process.env.ERP_SECRET ?? '',
-      baseURL: process.env.ERP_BASE_URL ?? 'https://open-api.hupun.com/api',
-      timeoutMs: numberEnv('ERP_TIMEOUT_MS', 10000),
-      // 写超时默认短于读（写不重试，超时即 unknown，早暴露更安全，§4.6）。
-      writeTimeoutMs: numberEnv('ERP_WRITE_TIMEOUT_MS', 8000),
-      retry: {
-        maxRetries: numberEnv('ERP_RETRY_MAX_RETRIES', 2), // 读路径退避保守（不放大限流）
-        baseDelayMs: numberEnv('ERP_RETRY_BASE_DELAY_MS', 500),
-        maxDelayMs: numberEnv('ERP_RETRY_MAX_DELAY_MS', 8000),
-      },
-    },
-    // v0.2.1 平台三选一：PLATFORM 选 mock / hupun / shopify（非法 / 缺失安全回退 mock，NF-2.6）。
+    // 平台二选一：PLATFORM 选 mock / shopify（非法 / 缺失安全回退 mock，NF-2.6）。
     platform: parsePlatform(process.env.PLATFORM),
-    // v0.2.1 Shopify 接入：沿用 ErpConfig 体例，凭证缺失不 required()（装配层判齐全回退 Mock）。
+    // v0.2.1 Shopify 接入：凭证缺失不 required()（装配层判齐全回退 Mock）。
     // 绝不在此（或别处）新增任何「禁用硬门 / 关闭确认 / 跳过分级」字段（NF-7.4 / 不变量结构守护）。
     shopify: {
       shop: process.env.SHOPIFY_SHOP ?? '',

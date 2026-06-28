@@ -440,7 +440,7 @@ test('回滚分级 硬门：逆向写命中硬门(库存清零)，宽松策略�
 
 // ── v0.1.2 回滚：可逆性安全拒绝 + 逆向写真实后端三态（验收 8 / 9 / 11）──
 
-import { UnknownWriteError } from '../platform/hupun/errors.js';
+import { UnknownWriteError } from '../platform/writeOutcome.js';
 
 /**
  * 装配回滚服务，store 用可注入可逆性 / 写行为的 MockProductStore 子类。

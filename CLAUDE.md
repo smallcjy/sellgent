@@ -6,8 +6,6 @@
 
 **产品最终目标**：构建一个具备运营能力、能管理**多平台多店铺**的电商运营智能体；**自身拥有 ISV 资质，直接调用各平台官方开放接口**。
 
-**过渡执行路径（非最终形态）**：早期为规避 ISV 资质门槛，曾计划速卖通（AliExpress）借道第三方 ERP（万里牛 / 杭州海鼎 hupun）对接。这是申请到 ISV 资质前的过渡方案——`HupunAdapter` 代码保留为「生产暂停态」，作为平台适配契约冻结的第二实现证据，不代表最终对接形态。
-
 **当前开发 / 测试载体**：Shopify development store（2026-06-25 起）。开发阶段先用 Shopify dev 官方开放接口（GraphQL Admin API）**验证智能体的运营能力**：dev store 免费、可重置、与生产隔离，是能反复安全跑真实读写的沙箱。**Shopify dev 是验证载体，不是最终生产目标**——最终目标是 ISV 资质下的多平台多店铺直连。
 
 
@@ -32,13 +30,13 @@
 
 5. **单平台打透再扩展（护城河是中间那层「自研契约 + 注册表」）**。
    - **为什么**：openclaw 的源码揭示真正的护城河结构不是"内核 vs 外围"两层，而是"自研循环 → **自研契约/注册表** → 插件实现 → 复用 SDK"四层——控制权全留在进程内，vendor SDK 只在最外缘被包住（`openclaw_build_vs_reuse_study.md` §3）。本产品最终要管多平台多店铺、且自身持 ISV 资质直连官方接口，若不先把适配边界压到"零平台渗漏"就扩展，每接一家都会污染内核。
-   - **怎么落地**：先定唯一一条平台适配契约 `ProductStore`（`src/domain/productStore.ts`），用两个**形态截然不同**的真实实现压过——hupun（form 表单 / MD5 签名）+ Shopify（GraphQL / token），确认契约不漏平台细节后冻结。换平台只换 `createKernel` 注入的 `store` 实例 + 配置开关，内核 / 工具 / 管控 / 回滚 / trace 零改动。两个异构实现并存正是契约够"干"的证据（hupun 虽生产暂停，代码保留作第二实现见证）。
+   - **怎么落地**：先定唯一一条平台适配契约 `ProductStore`（`src/domain/productStore.ts`），冻结前先用**形态截然不同**的两种平台协议交叉验证它不漏平台细节——Shopify（GraphQL / token）与一类 ERP 式 form 表单 / MD5 签名接口分属两种异构形态，契约能同时罩住两者才算够"干"。冻结后，换平台只换 `createKernel` 注入的 `store` 实例 + 配置开关，内核 / 工具 / 管控 / 回滚 / trace 零改动。当前代码内实现 = Shopify（真实 GraphQL/token）+ Mock（内存）；后续接新平台只新增一个 `ProductStore` 实现。
 
 > 自研 vs 复用的横切原则：**循环 + 契约 / 注册表 + 管控自研，模型接入与平台适配实现复用，不引重编排框架。** 这条直接对应三个参照项目的共性——循环、工具协议、权限/安全自研，LLM/MCP SDK、shell、检索复用。详见 `doc/specs/notes/build_vs_reuse_boundary.md`。
 
 ## 架构
 
-**概念分层**：用户层（CLI）→ Agent 内核层（循环 / 确认 / 管控 / 回滚 / trace）→ 电商领域抽象层（未建）→ 平台适配层（`ProductStore` 契约）→ 执行层（目标形态 = ISV 资质下各平台官方开放接口直连；当前 = Shopify dev GraphQL + hupun ERP 过渡路径，Playwright Web 自动化兜底，均未在写通路）。
+**概念分层**：用户层（CLI）→ Agent 内核层（循环 / 确认 / 管控 / 回滚 / trace）→ 电商领域抽象层（未建）→ 平台适配层（`ProductStore` 契约）→ 执行层（目标形态 = ISV 资质下各平台官方开放接口直连；当前 = Shopify dev GraphQL，未在写通路前均经确认门）。
 
 **护城河是中间那层「自研契约 + 注册表」**：循环不直接认 provider / 平台，全经注入边界（`createKernel`）。换平台只换注入的 `store` 实例 + 配置开关，内核 / 工具 / 管控 / 回滚 / trace 零改动。
 
@@ -49,8 +47,8 @@
 - `confirm/` —— 人工确认原语；`llm/` —— OpenAI 兼容 client + 韧性重试 + 流式
 - `tools/` —— 工具注册表（`kind: read|write` + `baseRisk` 是契约一等成员）+ 三个第一方工具
 - `domain/productStore.ts` —— **唯一一条平台适配边界**（契约）；`domain/product.ts`
-- `platform/shopify/`（当前主战场）、`platform/hupun/`（生产暂停态）、`mock/`（无凭证 / CI / 安全回退）
-- `logging/`（操作审计 `OperationLog`）、`session/`（会话持久化）、`trace/`（内核运行轨迹）、`config/`（统一配置）、`cli/`、`index.ts`（入口：读 config → 三选一造 store → `createKernel`）
+- `platform/shopify/`（当前主战场）、`mock/`（无凭证 / CI / 安全回退）
+- `logging/`（操作审计 `OperationLog`）、`session/`（会话持久化）、`trace/`（内核运行轨迹）、`config/`（统一配置）、`cli/`、`index.ts`（入口：读 config → 二选一造 store → `createKernel`）
 
 ## 开发流程
 

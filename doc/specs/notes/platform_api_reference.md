@@ -12,7 +12,6 @@
 | 平台 | API 版本 | 文档入口 URL | 协议 / 形态 | 鉴权 | 适配器目录 | 状态 |
 |---|---|---|---|---|---|---|
 | **Shopify**（dev / Admin API） | **2026 版**（`2026-04`，latest 稳定版） | https://shopify.dev/docs/apps | GraphQL Admin API（JSON POST） | `X-Shopify-Access-Token` 头（单 token） | `src/platform/shopify/` | v0.2.1 接入中 |
-| **万里牛**（杭州海鼎 hupun，速卖通借道 ERP） | 开放平台当前版（无显式版本号，按接口 path 区分） | https://open.hupun.com/api-doc/ | HTTPS + form-urlencoded POST | 系统参数 `_app`/`_t`/`_s` + MD5 `_sign` 签名 | `src/platform/hupun/`（生产暂停态） | v0.1.1/v0.1.2 已落地 |
 | **Mock**（内存执行层） | — | — | 进程内 | — | `src/mock/` | v0.0.1 起 |
 
 ---
@@ -36,19 +35,7 @@
 
 > ⚠️ mutation 确切字段 / 价格单位 / 币种 / 库存 location 语义 / api 稳定版 / `@idempotent` 是否必填，须用真实 dev store 凭证冒烟核实后固化（v0.2.1 §10-4）。
 
-## 2. 万里牛（杭州海鼎 hupun）
-
-- **API 版本**：开放平台当前版（无显式全局版本号，按接口 path 区分；本项目按文档现行接口对接）。
-- **文档入口**：https://open.hupun.com/api-doc/
-- **相关文档**：接口调用规范 https://open.hupun.com/guide/api-spec
-- **协议 / 形态**：全部接口走 HTTPS + `POST`，Content-Type `application/x-www-form-urlencoded`（FormData 只支持 String 值；集合 / 对象型参数须序列化为 JSON 字符串再作单个 Form 字段传）。
-- **接入网关 base URL**：`https://open-api.hupun.com/api`，接口 path 形如 `/erp/base/distr/com/page/get`（文档侧 path 标 `/base/distr/com/page/get`，实际请求带 `/erp` 前缀，以官方示例 `endPoint + path` 为准）。
-- **鉴权**：每请求除业务参数外携带四个系统参数 `_app`（AppKey）/ `_t`（时间戳**秒数**，服务端允许 ±5 分钟偏差）/ `_s`（授权码，无特殊需要传空串）/ `_sign`（签名）。
-- **签名算法（`_sign`）**：除 `_sign` 外全部参数（系统 + 业务）名按 ASCII 升序 → 值 URL 编码 → 拼 `k=v&...` → 首尾各夹一次 Secret → `node:crypto` MD5 → 大写。实现见 `src/platform/hupun/sign.ts`。
-- **凭证**：AppKey / Secret 只经环境变量（`ERP_*`）注入；Secret 与签名中间串**绝不日志化 / 进错误对象 / 进请求 URL 可见处**（NF-3.1，最易泄露点）。
-- **来源**：万里牛开放平台官方文档（https://open.hupun.com/api-doc/ 、https://open.hupun.com/guide/api-spec），整理于 2026-06-22。详细字段 / 错误码事实基线见 `platform_adapter_roadmap_to_v0.2.0.md` §6。
-
-## 3. Mock（内存执行层）
+## 2. Mock（内存执行层）
 
 - 无外部 API；进程内 `src/mock/mockProductStore.ts` 实现 `ProductStore` 契约，用于无凭证开发 / 测试 / 安全回退（任何平台凭证缺失时装配回退 Mock）。
 

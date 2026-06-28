@@ -2,7 +2,6 @@ import { loadConfig, contextBudget } from './config/config.js';
 import { OpenAiClient } from './llm/client.js';
 import { buildRegistry } from './tools/index.js';
 import { MockProductStore } from './mock/mockProductStore.js';
-import { HupunAdapter } from './platform/hupun/adapter.js';
 import { ShopifyAdapter } from './platform/shopify/adapter.js';
 import type { ProductStore } from './domain/productStore.js';
 import { OperationLog } from './logging/operationLog.js';
@@ -25,9 +24,9 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
-  // 执行层：按 config.platform 三选一造 store（v0.2.1 唯一注入边界改动，不变量 1 / 2 / 验收 6 / 7）。
+  // 执行层：按 config.platform 二选一造 store（唯一注入边界，不变量 1 / 2 / 验收 6 / 7）。
   // 选中真实平台但凭证缺失 → 安全回退 Mock（不变量 5 / NF-2.6），绝不带空凭证打真实 API。
-  // createKernel(...) 及之后完全不变——三选一只换注入的 store 实例 + 启动 label（验收 6）。
+  // createKernel(...) 及之后完全不变——只换注入的 store 实例 + 启动 label（验收 6）。
   const makeMock = async (): Promise<ProductStore> => {
     const mock = new MockProductStore();
     await mock.load(); // Mock 启动需加载种子数据；真实平台无此步。
@@ -51,23 +50,6 @@ async function main(): Promise<void> {
       } else {
         store = await makeMock();
         storeLabel = 'mock(shopify creds missing)'; // 凭证缺失安全回退（NF-2.6 / 验收 7）
-      }
-      break;
-    }
-    case 'hupun': {
-      if (config.erp.enabled && config.erp.appKey !== '' && config.erp.secret !== '') {
-        store = new HupunAdapter({
-          appKey: config.erp.appKey,
-          secret: config.erp.secret,
-          baseURL: config.erp.baseURL,
-          timeoutMs: config.erp.timeoutMs,
-          writeTimeoutMs: config.erp.writeTimeoutMs,
-          retry: config.erp.retry,
-        });
-        storeLabel = 'real(hupun)';
-      } else {
-        store = await makeMock();
-        storeLabel = 'mock(hupun creds missing)';
       }
       break;
     }
