@@ -30,7 +30,7 @@ import type { Policy } from './policy.js';
 import { gateDecision, escalate, type RiskThresholds } from './gate.js';
 import { updatePriceTool } from '../tools/updatePrice.js';
 import { updateStockTool } from '../tools/updateStock.js';
-import { UnknownWriteError } from '../platform/hupun/errors.js';
+import { UnknownWriteError } from '../platform/writeOutcome.js';
 import type { TraceSink } from '../trace/types.js';
 import { NoopTraceSink } from '../trace/types.js';
 import { TraceEmitter } from '../trace/emitter.js';

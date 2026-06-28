@@ -27,6 +27,33 @@ export interface Config {
   trace: TraceConfig;
   /** 平台适配层 / ERP 接入配置（v0.1.1，实现计划 §4.6）。凭证缺失回退 Mock。 */
   erp: ErpConfig;
+  /** 平台三选一（v0.2.1，§4.6）：PLATFORM 环境变量选 mock / hupun / shopify，默认 mock。 */
+  platform: PlatformChoice;
+  /** Shopify 接入配置（v0.2.1，§4.6）。凭证缺失回退 Mock。 */
+  shopify: ShopifyConfig;
+}
+
+/**
+ * 平台三选一（v0.2.1，§10-3 定档）。单一枚举语义无歧义——区别于 v0.1.2 单一 erp.enabled 布尔，
+ * 三平台用双布尔会出现「两个 enabled 同时 true」的二义性。非法 / 缺失值安全回退 'mock'（NF-2.6）。
+ */
+export type PlatformChoice = 'mock' | 'hupun' | 'shopify';
+
+/**
+ * Shopify 接入配置（v0.2.1，NF-2.6 / NF-7.4）。
+ *
+ * 沿用 ErpConfig 体例：凭证缺失不退出（区别于 LLM required），由装配层据「platform + 凭证齐全」
+ * 决定，缺失安全回退 Mock。本段只含连接 / 退避参数——绝不含任何「关闭确认门 / 跳过 gate /
+ * 写免确认」开关（NF-7.4，硬门是内核红线，Config 物理上引用不到）。
+ */
+export interface ShopifyConfig {
+  shop: string; // <shop>.myshopify.com（缺失 → 装配回退 Mock）
+  accessToken: string; // 缺失 → 回退 Mock；绝不日志化（不变量 4 / NF-3.1）
+  apiVersion: string; // 默认 '2026-04'（§10-4 冒烟确认稳定版）
+  timeoutMs: number;
+  /** 写超时（可独立于读；写不重试，超时即 unknown，宜短）。 */
+  writeTimeoutMs: number;
+  retry: RetryConfig; // 只用于读路径退避
 }
 
 /**
@@ -121,6 +148,11 @@ function boolEnv(name: string, fallback: boolean): boolean {
   return v === 'true' || v === '1' || v === 'yes';
 }
 
+/** 平台选择解析（v0.2.1）：仅 'hupun' / 'shopify' 有效，其余（含缺失 / 非法）安全回退 'mock'（NF-2.6）。 */
+function parsePlatform(raw: string | undefined): PlatformChoice {
+  return raw === 'hupun' || raw === 'shopify' ? raw : 'mock';
+}
+
 export function loadConfig(): Config {
   return {
     llm: {
@@ -172,6 +204,23 @@ export function loadConfig(): Config {
         maxRetries: numberEnv('ERP_RETRY_MAX_RETRIES', 2), // 读路径退避保守（不放大限流）
         baseDelayMs: numberEnv('ERP_RETRY_BASE_DELAY_MS', 500),
         maxDelayMs: numberEnv('ERP_RETRY_MAX_DELAY_MS', 8000),
+      },
+    },
+    // v0.2.1 平台三选一：PLATFORM 选 mock / hupun / shopify（非法 / 缺失安全回退 mock，NF-2.6）。
+    platform: parsePlatform(process.env.PLATFORM),
+    // v0.2.1 Shopify 接入：沿用 ErpConfig 体例，凭证缺失不 required()（装配层判齐全回退 Mock）。
+    // 绝不在此（或别处）新增任何「禁用硬门 / 关闭确认 / 跳过分级」字段（NF-7.4 / 不变量结构守护）。
+    shopify: {
+      shop: process.env.SHOPIFY_SHOP ?? '',
+      accessToken: process.env.SHOPIFY_ACCESS_TOKEN ?? '', // 缺失回退 Mock；绝不日志化（不变量 4）
+      apiVersion: process.env.SHOPIFY_API_VERSION ?? '2026-04',
+      timeoutMs: numberEnv('SHOPIFY_TIMEOUT_MS', 10000),
+      // 写超时默认短于读（写不重试，超时即 unknown，早暴露更安全，§4.6）。
+      writeTimeoutMs: numberEnv('SHOPIFY_WRITE_TIMEOUT_MS', 8000),
+      retry: {
+        maxRetries: numberEnv('SHOPIFY_RETRY_MAX_RETRIES', 2),
+        baseDelayMs: numberEnv('SHOPIFY_RETRY_BASE_DELAY_MS', 500),
+        maxDelayMs: numberEnv('SHOPIFY_RETRY_MAX_DELAY_MS', 8000),
       },
     },
   };

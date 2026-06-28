@@ -177,3 +177,97 @@ test('erp.writeTimeoutMs：可经 ERP_WRITE_TIMEOUT_MS 注入；非法值回退�
     assert.equal(loadConfig().erp.writeTimeoutMs, 8000); // 非法回退默认
   });
 });
+
+// ── v0.2.1 平台三选一 + Shopify 配置段（实现计划 §4.6 / 验收 7 / NF-7.4）──
+
+test('platform 默认 mock（PLATFORM 缺省 → mock）', () => {
+  withEnv({ ...BASE, PLATFORM: undefined }, () => {
+    assert.equal(loadConfig().platform, 'mock');
+  });
+});
+
+test('platform 可经 PLATFORM 选 hupun / shopify', () => {
+  withEnv({ ...BASE, PLATFORM: 'hupun' }, () => {
+    assert.equal(loadConfig().platform, 'hupun');
+  });
+  withEnv({ ...BASE, PLATFORM: 'shopify' }, () => {
+    assert.equal(loadConfig().platform, 'shopify');
+  });
+});
+
+test('platform 非法值安全回退 mock（NF-2.6）', () => {
+  withEnv({ ...BASE, PLATFORM: 'aliexpress' }, () => {
+    assert.equal(loadConfig().platform, 'mock');
+  });
+  withEnv({ ...BASE, PLATFORM: '' }, () => {
+    assert.equal(loadConfig().platform, 'mock');
+  });
+});
+
+test('shopify：凭证缺失不退出，各字段取默认值（区别于 LLM required）', () => {
+  withEnv(
+    {
+      ...BASE,
+      SHOPIFY_SHOP: undefined,
+      SHOPIFY_ACCESS_TOKEN: undefined,
+      SHOPIFY_API_VERSION: undefined,
+      SHOPIFY_TIMEOUT_MS: undefined,
+      SHOPIFY_WRITE_TIMEOUT_MS: undefined,
+    },
+    () => {
+      const s = loadConfig().shopify;
+      assert.equal(s.shop, '');
+      assert.equal(s.accessToken, '');
+      assert.equal(s.apiVersion, '2026-04'); // 2026 版默认（§10-4）
+      assert.equal(s.timeoutMs, 10000);
+      assert.equal(s.writeTimeoutMs, 8000);
+      assert.deepEqual(s.retry, { maxRetries: 2, baseDelayMs: 500, maxDelayMs: 8000 });
+    },
+  );
+});
+
+test('shopify：凭证 / 版本可经环境变量注入', () => {
+  withEnv(
+    {
+      ...BASE,
+      SHOPIFY_SHOP: 'demo.myshopify.com',
+      SHOPIFY_ACCESS_TOKEN: 'shpat_xyz',
+      SHOPIFY_API_VERSION: '2026-07',
+      SHOPIFY_TIMEOUT_MS: '5000',
+      SHOPIFY_WRITE_TIMEOUT_MS: '3000',
+    },
+    () => {
+      const s = loadConfig().shopify;
+      assert.equal(s.shop, 'demo.myshopify.com');
+      assert.equal(s.accessToken, 'shpat_xyz');
+      assert.equal(s.apiVersion, '2026-07');
+      assert.equal(s.timeoutMs, 5000);
+      assert.equal(s.writeTimeoutMs, 3000);
+    },
+  );
+});
+
+test('shopify 段无任何禁用硬门字段（NF-7.4 / 不变量结构守护）', () => {
+  withEnv(
+    { ...BASE, SHOPIFY_SHOP: 'demo.myshopify.com', SHOPIFY_ACCESS_TOKEN: 'shpat_xyz' },
+    () => {
+      const s = loadConfig().shopify;
+      // shopify 段只含连接 / 退避配置——穷举键名，无任何门控削弱开关。
+      assert.deepEqual(
+        Object.keys(s).sort(),
+        ['accessToken', 'apiVersion', 'retry', 'shop', 'timeoutMs', 'writeTimeoutMs'].sort(),
+      );
+      const serialized = JSON.stringify(s).toLowerCase();
+      for (const forbidden of [
+        'disablegate',
+        'skipconfirm',
+        'bypassgate',
+        'allowwrite',
+        'forcewrite',
+        'autoapprove',
+      ]) {
+        assert.ok(!serialized.includes(forbidden), `shopify must not contain: ${forbidden}`);
+      }
+    },
+  );
+});

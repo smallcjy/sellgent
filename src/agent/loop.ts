@@ -26,7 +26,7 @@ import type { TraceSink } from '../trace/types.js';
 import { NoopTraceSink } from '../trace/types.js';
 import { TraceEmitter } from '../trace/emitter.js';
 import { digestInstruction } from '../trace/redact.js';
-import { UnknownWriteError } from '../platform/hupun/errors.js';
+import { UnknownWriteError } from '../platform/writeOutcome.js';
 
 /** UI 回调：让关键步骤对用户可见（NF-4.1）。CLI 注入真实输出，测试注入收集器。 */
 export interface AgentUI {

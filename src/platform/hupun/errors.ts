@@ -1,4 +1,5 @@
 import { safeMessage } from '../../llm/errors.js'; // 复用 v0.0.2 脱敏：只取 .message，不序列化 body
+import { UnknownWriteError, type WriteOutcome } from '../writeOutcome.js'; // 中性位置（v0.2.1 §4.1）；本文件内部使用 + 下方 re-export
 
 /**
  * ERP 错误分类（spec §6 定档 (b) / 验收 4）—— 对齐 v0.0.2 ClassifiedError 范式，语义独立。
@@ -85,30 +86,10 @@ export function classifyThrown(err: unknown): ErpClassifiedError {
 
 // ── v0.1.2 写路径：三态分类 + 未知态专用异常（实现计划 §4.2）────────────────
 
-/**
- * 写未知态专用异常（超时 / 网络断）。
- *
- * performWrite / applyRollback 据 `instanceof UnknownWriteError` 把结果记为 unknown
- * （不变量 3）——超时 / 网络断意味着「写已发出但响应未达」，可能已生效，绝不能当成功
- * （before/after 会错）、也绝不能当失败（用户会重下指令造成重复改）。
- */
-export class UnknownWriteError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'UnknownWriteError';
-  }
-}
-
-/**
- * 写落地三态（spec §2.6 定档）。failed / unknown 带脱敏 reason。
- * - executed：真实生效。
- * - failed：明确未生效（业务拒绝 / 鉴权 / 参数 / 限流）——写不盲目重试。
- * - unknown：无法确认是否生效（200 但响应畸形等）——保守暴露不确定性。
- */
-export type WriteOutcome =
-  | { status: 'executed' }
-  | { status: 'failed'; reason: string }
-  | { status: 'unknown'; reason: string };
+// 三态类型 / 未知态异常 v0.2.1 上移到平台中性位置（shopify 不依赖 hupun，实现计划 §4.1）。
+// 此处 re-export 保既有 import（hupun 内部 + loop/rollback 旧路径）行为零变（不变量 7）。
+export { UnknownWriteError };
+export type { WriteOutcome };
 
 /**
  * 真实写响应 → 三态（NF-1.4 / §2.6）。

@@ -3,6 +3,7 @@ import { OpenAiClient } from './llm/client.js';
 import { buildRegistry } from './tools/index.js';
 import { MockProductStore } from './mock/mockProductStore.js';
 import { HupunAdapter } from './platform/hupun/adapter.js';
+import { ShopifyAdapter } from './platform/shopify/adapter.js';
 import type { ProductStore } from './domain/productStore.js';
 import { OperationLog } from './logging/operationLog.js';
 import { JsonlSessionStore } from './session/jsonlSessionStore.js';
@@ -24,27 +25,59 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
-  // 执行层：按 config.erp.enabled + 凭证齐全二选一造 store（v0.1.1 唯一注入边界改动，不变量 1 / 验收 1）。
-  // 即使误开 ERP_ENABLED=true 但漏填凭证，也安全回退 Mock（不变量 5 / 验收 8），不带空凭证打真实 API。
-  const useReal =
-    config.erp.enabled && config.erp.appKey !== '' && config.erp.secret !== '';
-  let store: ProductStore;
-  if (useReal) {
-    store = new HupunAdapter({
-      appKey: config.erp.appKey,
-      secret: config.erp.secret,
-      baseURL: config.erp.baseURL,
-      timeoutMs: config.erp.timeoutMs,
-      writeTimeoutMs: config.erp.writeTimeoutMs,
-      retry: config.erp.retry,
-    });
-  } else {
+  // 执行层：按 config.platform 三选一造 store（v0.2.1 唯一注入边界改动，不变量 1 / 2 / 验收 6 / 7）。
+  // 选中真实平台但凭证缺失 → 安全回退 Mock（不变量 5 / NF-2.6），绝不带空凭证打真实 API。
+  // createKernel(...) 及之后完全不变——三选一只换注入的 store 实例 + 启动 label（验收 6）。
+  const makeMock = async (): Promise<ProductStore> => {
     const mock = new MockProductStore();
-    await mock.load(); // Mock 启动需加载种子数据；真实 ERP 无此步。
-    store = mock;
+    await mock.load(); // Mock 启动需加载种子数据；真实平台无此步。
+    return mock;
+  };
+
+  let store: ProductStore;
+  let storeLabel: string;
+  switch (config.platform) {
+    case 'shopify': {
+      if (config.shopify.shop !== '' && config.shopify.accessToken !== '') {
+        store = new ShopifyAdapter({
+          shop: config.shopify.shop,
+          accessToken: config.shopify.accessToken,
+          apiVersion: config.shopify.apiVersion,
+          timeoutMs: config.shopify.timeoutMs,
+          writeTimeoutMs: config.shopify.writeTimeoutMs,
+          retry: config.shopify.retry,
+        });
+        storeLabel = 'real(shopify)';
+      } else {
+        store = await makeMock();
+        storeLabel = 'mock(shopify creds missing)'; // 凭证缺失安全回退（NF-2.6 / 验收 7）
+      }
+      break;
+    }
+    case 'hupun': {
+      if (config.erp.enabled && config.erp.appKey !== '' && config.erp.secret !== '') {
+        store = new HupunAdapter({
+          appKey: config.erp.appKey,
+          secret: config.erp.secret,
+          baseURL: config.erp.baseURL,
+          timeoutMs: config.erp.timeoutMs,
+          writeTimeoutMs: config.erp.writeTimeoutMs,
+          retry: config.erp.retry,
+        });
+        storeLabel = 'real(hupun)';
+      } else {
+        store = await makeMock();
+        storeLabel = 'mock(hupun creds missing)';
+      }
+      break;
+    }
+    default: {
+      store = await makeMock();
+      storeLabel = 'mock';
+    }
   }
-  // 启动日志：便于运维确认走哪条路——绝不打印凭证（不变量 4）。
-  console.error(`ERP store: ${useReal ? 'real(hupun)' : 'mock'}`);
+  // 启动日志：便于运维确认走哪条路——绝不打印凭证 / token（不变量 4）。
+  console.error(`Platform store: ${storeLabel}`);
 
   const cli = new Cli(config.ctrlCExitWindowMs);
   const sessionStore = new JsonlSessionStore(config.session.sessionFile);
