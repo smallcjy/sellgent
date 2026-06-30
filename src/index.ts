@@ -1,8 +1,12 @@
-import { loadConfig, contextBudget } from './config/config.js';
+import { loadConfig, checkConfig, contextBudget } from './config/config.js';
 import { OpenAiClient } from './llm/client.js';
 import { buildRegistry } from './tools/index.js';
 import { MockProductStore } from './mock/mockProductStore.js';
 import { ShopifyAdapter } from './platform/shopify/adapter.js';
+import type { ProgressInfo } from './platform/shopify/adapter.js';
+import { ReconcilingOperationLog } from './platform/shopify/reconcileWiring.js';
+import { fetchShopifyToken } from './platform/shopify/token.js';
+import { setEnv } from './env/writter.js';
 import type { ProductStore } from './domain/productStore.js';
 import { OperationLog } from './logging/operationLog.js';
 import { JsonlSessionStore } from './session/jsonlSessionStore.js';
@@ -19,10 +23,15 @@ async function main(): Promise<void> {
   let config;
   try {
     config = loadConfig();
+    checkConfig();
   } catch (err) {
     console.error(err instanceof Error ? err.message : String(err));
     process.exit(1);
   }
+
+  // CLI + UI 通道先建：store 构造（Shopify 分页进度回调）与内核共用同一 UI（验收 6）。
+  const cli = new Cli(config.ctrlCExitWindowMs);
+  const ui = cli.buildUI();
 
   // 执行层：按 config.platform 二选一造 store（唯一注入边界，不变量 1 / 2 / 验收 6 / 7）。
   // 选中真实平台但凭证缺失 → 安全回退 Mock（不变量 5 / NF-2.6），绝不带空凭证打真实 API。
@@ -35,35 +44,63 @@ async function main(): Promise<void> {
 
   let store: ProductStore;
   let storeLabel: string;
+  let log: OperationLog;
   switch (config.platform) {
     case 'shopify': {
       if (config.shopify.shop !== '' && config.shopify.accessToken !== '') {
-        store = new ShopifyAdapter({
+        // v0.3.0：用 ReconcilingOperationLog 接 unknown 态对账（拦截 unknown append → 排入适配器待对账队列）。
+        const reconcilingLog = new ReconcilingOperationLog(config.logFile);
+        log = reconcilingLog;
+        const adapter = new ShopifyAdapter({
           shop: config.shopify.shop,
           accessToken: config.shopify.accessToken,
           apiVersion: config.shopify.apiVersion,
           timeoutMs: config.shopify.timeoutMs,
           writeTimeoutMs: config.shopify.writeTimeoutMs,
           retry: config.shopify.retry,
+          // v0.2.2 只读批量限流 / 分页（只施只读，写防护不受影响，不变量 1）。
+          rateLimit: config.shopify.rateLimit,
+          pagination: config.shopify.pagination,
+          // 脱敏进度：只透出页码 / 退避 / 续期 / 对账态——绝不带 cursor / cost / token（NF-4.1 / 不变量 5）。
+          onProgress: (info) => ui.onNotice(progressText(info)),
+          // v0.3.0 token 续期：运行期鉴权失败 → 复用 client_credentials 重取 token（只施读路径，§4.2）。
+          renewToken: async () => {
+            const result = await fetchShopifyToken({
+              shop: config.shopify.shop,
+              clientId: config.shopify.client_id,
+              clientSecret: config.shopify.client_secret,
+              timeoutMs: config.shopify.timeoutMs,
+            });
+            await setEnv('SHOPIFY_ACCESS_TOKEN', result.accessToken);
+            await setEnv(
+              'SHOPIFY_ACCESS_TOKEN_TIMEOUT_TIMESTAMP_MS',
+              (Date.now() + result.expiresIn * 1000).toString(),
+            );
+            return result.accessToken; // 新 token 只进适配器内存 + env，绝不日志化（不变量 4）
+          },
+          // v0.3.0 对账留痕：对账收敛后 append-only 追加 reconciliation 条目（绝不发写，不变量 1）。
+          appendReconcile: (info) => reconcilingLog.appendReconcile(info),
         });
+        reconcilingLog.attachAdapter(adapter); // 接线：unknown append → 排入该适配器待对账队列
+        store = adapter;
         storeLabel = 'real(shopify)';
       } else {
         store = await makeMock();
+        log = new OperationLog(config.logFile);
         storeLabel = 'mock(shopify creds missing)'; // 凭证缺失安全回退（NF-2.6 / 验收 7）
       }
       break;
     }
     default: {
       store = await makeMock();
+      log = new OperationLog(config.logFile);
       storeLabel = 'mock';
     }
   }
   // 启动日志：便于运维确认走哪条路——绝不打印凭证 / token（不变量 4）。
   console.error(`Platform store: ${storeLabel}`);
 
-  const cli = new Cli(config.ctrlCExitWindowMs);
   const sessionStore = new JsonlSessionStore(config.session.sessionFile);
-  const log = new OperationLog(config.logFile);
 
   // 'undo session' 的本进程起点：启动时审计中已有的 executed 写条数（spec §6 范围定档）。
   const sessionStartIndex = (await log.executedWrites()).length;
@@ -95,7 +132,7 @@ async function main(): Promise<void> {
       store,
       log,
       ask: cli.ask,
-      ui: cli.buildUI(),
+      ui,
       sessionStore,
       maxRounds: config.maxRounds,
       budget: contextBudget(config.session),
@@ -110,6 +147,26 @@ async function main(): Promise<void> {
   );
 
   await cli.start(kernel); // CLI 只接 Kernel（不再持有 Agent / RollbackService / store）
+}
+
+/**
+ * 脱敏适配器进度信息 → 英文文案（v0.3.0，NF-4.1）。
+ * 只透出页码 / 退避 / 续期 / 对账态——绝不带 cursor / cost / token / 原始错误码。
+ */
+function progressText(info: ProgressInfo): string {
+  switch (info.kind) {
+    case 'throttled':
+      return 'Shopify rate limited, backing off…';
+    case 'page_retry':
+      return `Network hiccup, retrying page ${info.page}…`;
+    case 'token_renew':
+      return 'Renewing Shopify access token…';
+    case 'reconcile':
+      return `Reconciled previous write: ${info.outcome ?? 'unknown'}`;
+    case 'page':
+    default:
+      return `Fetching products (page ${info.page})…`;
+  }
 }
 
 main().catch((err) => {

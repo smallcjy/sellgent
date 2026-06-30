@@ -217,6 +217,7 @@ test('确认后写超时 → 记 unknown、after 标 unconfirmed、不重试、L
     setStock: (id, s) => base.setStock(id, s),
     adjustStock: (id, d) => base.adjustStock(id, d),
     reset: () => base.reset(),
+    list: (o) => base.list(o),
   };
   const { agent, readLog, ui, cleanup } = await setup({
     script: [{ toolCalls: [call('c1', 'update_price', { productId: 'SKU12345', newPrice: 49 })] }],

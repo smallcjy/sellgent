@@ -5,6 +5,7 @@ import { buildRegistry } from './index.js';
 import { updatePriceTool } from './updatePrice.js';
 import { updateStockTool } from './updateStock.js';
 import { queryProductTool } from './queryProduct.js';
+import { listProductsTool } from './listProducts.js';
 
 async function freshStore(): Promise<MockProductStore> {
   const store = new MockProductStore();
@@ -12,12 +13,14 @@ async function freshStore(): Promise<MockProductStore> {
   return store;
 }
 
-test('注册表含三工具且 kind 正确', () => {
+test('注册表含五工具且 kind 正确', () => {
   const reg = buildRegistry();
-  assert.equal(reg.list().length, 3);
+  assert.equal(reg.list().length, 5);
   assert.equal(reg.get('query_product')!.kind, 'read');
   assert.equal(reg.get('update_price')!.kind, 'write');
   assert.equal(reg.get('update_stock')!.kind, 'write');
+  assert.equal(reg.get('list_products')!.kind, 'read'); // v0.2.2：批量读，与写防护物理隔离
+  assert.equal(reg.get('find_products')!.kind, 'read'); // v0.3.1：领域筛选，零写能力
 });
 
 test('toOpenAITools 不暴露实现细节', () => {
@@ -25,8 +28,27 @@ test('toOpenAITools 不暴露实现细节', () => {
   const tools = reg.toOpenAITools();
   const json = JSON.stringify(tools);
   assert.ok(!/mock/i.test(json), '工具 schema 不应含 Mock/ERP 字样');
-  assert.equal(tools.length, 3);
+  assert.ok(!/cursor|throttle|"cost"/i.test(json), '工具 schema 不应含分页 / 限流脏细节（不变量 2）');
+  assert.equal(tools.length, 5);
   assert.equal(tools[0].type, 'function');
+});
+
+test('list_products handler：无 productIds → 列全量', async () => {
+  const store = await freshStore();
+  const all = (await listProductsTool.handler({}, store)) as Array<{ id: string }>;
+  assert.equal(all.length, 3);
+});
+
+test('list_products handler：传 productIds → 批量读指定', async () => {
+  const store = await freshStore();
+  const some = (await listProductsTool.handler({ productIds: ['SKU12345'] }, store)) as Array<{ id: string }>;
+  assert.deepEqual(some.map((p) => p.id), ['SKU12345']);
+});
+
+test('list_products schema：productIds 可选、须为字符串数组', () => {
+  assert.equal(listProductsTool.argsSchema.safeParse({}).success, true);
+  assert.equal(listProductsTool.argsSchema.safeParse({ productIds: ['a', 'b'] }).success, true);
+  assert.equal(listProductsTool.argsSchema.safeParse({ productIds: [1, 2] }).success, false);
 });
 
 test('query_product handler 返回商品', async () => {

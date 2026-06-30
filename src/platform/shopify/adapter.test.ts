@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { ShopifyAdapter, type ShopifyAdapterOptions } from './adapter.js';
 import type { FetchFn } from './graphqlClient.js';
 import { UnknownWriteError } from '../writeOutcome.js';
+import type { Clock } from './costThrottle.js';
+import { PartialFetchError } from './errors.js';
 
 /**
  * ShopifyAdapter 集成测（v0.2.1，验收 1 / 2 / 5 / 8 / 16）：注入 stub fetch，无真实网络。
@@ -80,7 +82,14 @@ test('get：成功路径映射为 Product', async () => {
   const { fetchFn } = recordingFetch([{ status: 200, body: productResponse({ price: '99.5', stock: 12 }) }]);
   const adapter = new ShopifyAdapter(makeOpts(fetchFn));
   const p = await adapter.get('1');
-  assert.deepEqual(p, { id: '1', title: 'T-Shirt', price: 99.5, stock: 12 });
+  // v0.0.1 向后兼容字段不变；v0.3.1 加厚后多带 variants（默认 variant@location 投影出 price/stock）。
+  assert.equal(p?.id, '1');
+  assert.equal(p?.title, 'T-Shirt');
+  assert.equal(p?.price, 99.5);
+  assert.equal(p?.stock, 12);
+  assert.equal(p?.variants?.length, 1);
+  assert.equal(p?.variants?.[0].price, 99.5);
+  assert.equal(p?.variants?.[0].locations[0].available, 12);
 });
 
 test('get：空 product 返回 null（安全态）', async () => {
@@ -215,4 +224,506 @@ test('token 入头不入 body（NF-3.1）', async () => {
   const adapter = new ShopifyAdapter(makeOpts(fetchFn));
   await adapter.get('1');
   assert.ok(!calls[0].body.includes(TOKEN)); // token 绝不进 GraphQL body
+});
+
+// ── v0.2.2：list 游标分页 + cost 限流 + 动态并发 + 写防护复验 ──────────────
+
+/** fake clock：不真 sleep（cost 退避 / 节流单测用）。 */
+const fakeClock: Clock = { now: () => 0, sleep: async () => {} };
+
+/** 一个列表页响应 body（products.nodes + pageInfo + 可选 extensions.cost）。 */
+function listPage(opts: {
+  ids?: string[];
+  hasNextPage?: boolean;
+  endCursor?: string | null;
+  cost?: { max: number; cur: number; rate: number };
+}): string {
+  const nodes = (opts.ids ?? ['1']).map((id) => ({
+    id: `gid://shopify/Product/${id}`,
+    title: `P${id}`,
+    variants: {
+      nodes: [
+        {
+          id: `gid://shopify/ProductVariant/v${id}`,
+          price: '10.00',
+          inventoryItem: {
+            id: `gid://shopify/InventoryItem/i${id}`,
+            inventoryLevels: {
+              nodes: [
+                {
+                  location: { id: 'gid://shopify/Location/31' },
+                  quantities: [{ name: 'available', quantity: 7 }],
+                },
+              ],
+            },
+          },
+        },
+      ],
+    },
+  }));
+  const body: any = {
+    data: {
+      products: {
+        nodes,
+        pageInfo: { hasNextPage: opts.hasNextPage ?? false, endCursor: opts.endCursor ?? null },
+      },
+    },
+  };
+  if (opts.cost) {
+    body.extensions = {
+      cost: {
+        requestedQueryCost: 50,
+        actualQueryCost: 50,
+        throttleStatus: {
+          maximumAvailable: opts.cost.max,
+          currentlyAvailable: opts.cost.cur,
+          restoreRate: opts.cost.rate,
+        },
+      },
+    };
+  }
+  return JSON.stringify(body);
+}
+
+const THROTTLED_BODY = JSON.stringify({
+  errors: [{ message: 'Throttled', extensions: { code: 'THROTTLED' } }],
+});
+
+function listOpts(fetchFn: FetchFn, over: Partial<ShopifyAdapterOptions> = {}): ShopifyAdapterOptions {
+  return makeOpts(fetchFn, {
+    rateLimit: { estimatedListPageCost: 50, maxReadConcurrency: 3, maxBackoffMs: 1000 },
+    pagination: { defaultPageSize: 50 },
+    clock: fakeClock,
+    ...over,
+  });
+}
+
+test('list 无 ids：游标分页逐页拉至 hasNextPage=false，不丢页 / 不重复', async () => {
+  const { fetchFn, calls } = recordingFetch([
+    { status: 200, body: listPage({ ids: ['1', '2'], hasNextPage: true, endCursor: 'c1' }) },
+    { status: 200, body: listPage({ ids: ['3', '4'], hasNextPage: true, endCursor: 'c2' }) },
+    { status: 200, body: listPage({ ids: ['5'], hasNextPage: false, endCursor: null }) },
+  ]);
+  const adapter = new ShopifyAdapter(listOpts(fetchFn));
+  const all = await adapter.list();
+  assert.deepEqual(all.map((p) => p.id), ['1', '2', '3', '4', '5']);
+  assert.equal(calls.length, 3);
+  assert.ok(calls[1].body.includes('"after":"c1"'));
+  assert.ok(calls[2].body.includes('"after":"c2"'));
+});
+
+test('list 无 ids：首页即末页（hasNextPage=false）→ 只发一次', async () => {
+  const { fetchFn, calls } = recordingFetch([
+    { status: 200, body: listPage({ ids: ['1'], hasNextPage: false }) },
+  ]);
+  const adapter = new ShopifyAdapter(listOpts(fetchFn));
+  const all = await adapter.list();
+  assert.equal(all.length, 1);
+  assert.equal(calls.length, 1);
+});
+
+test('list 无 ids：命中 THROTTLED → 退避后重试本页续拉，最终拉全（不硬失败）', async () => {
+  const { fetchFn, calls } = recordingFetch([
+    {
+      status: 200,
+      body: listPage({ ids: ['1'], hasNextPage: true, endCursor: 'c1', cost: { max: 1000, cur: 900, rate: 50 } }),
+    },
+    { status: 200, body: THROTTLED_BODY },
+    {
+      status: 200,
+      body: listPage({ ids: ['2'], hasNextPage: false, cost: { max: 1000, cur: 950, rate: 50 } }),
+    },
+  ]);
+  const adapter = new ShopifyAdapter(listOpts(fetchFn));
+  const all = await adapter.list();
+  assert.deepEqual(all.map((p) => p.id), ['1', '2']);
+  assert.equal(calls.length, 3);
+});
+
+test('list 无 ids：某页持续 THROTTLED 耗尽重试 → 抛 PartialFetchError（不静默半量）', async () => {
+  const responses: Array<{ status: number; body: string }> = [
+    { status: 200, body: listPage({ ids: ['1'], hasNextPage: true, endCursor: 'c1' }) },
+  ];
+  for (let i = 0; i < 10; i++) responses.push({ status: 200, body: THROTTLED_BODY });
+  const { fetchFn } = recordingFetch(responses);
+  const adapter = new ShopifyAdapter(listOpts(fetchFn));
+  await assert.rejects(
+    () => adapter.list(),
+    (e: Error) => e instanceof PartialFetchError && /retrieved 1 item/.test(e.message),
+  );
+});
+
+test('list 无 ids：某页持续网络失败 → 抛 PartialFetchError', async () => {
+  let page = 0;
+  const fetchFn = (async () => {
+    page++;
+    if (page === 1)
+      return {
+        status: 200,
+        text: async () => listPage({ ids: ['1'], hasNextPage: true, endCursor: 'c1' }),
+      } as Response;
+    throw new TypeError('network down');
+  }) as unknown as FetchFn;
+  const adapter = new ShopifyAdapter(listOpts(fetchFn));
+  await assert.rejects(() => adapter.list(), (e: Error) => e instanceof PartialFetchError);
+});
+
+test('list 无 ids：cost 字段缺失 → 安全降级（不抛、正常拉全）', async () => {
+  const { fetchFn } = recordingFetch([
+    { status: 200, body: listPage({ ids: ['1'], hasNextPage: true, endCursor: 'c1' }) },
+    { status: 200, body: listPage({ ids: ['2'], hasNextPage: false }) },
+  ]);
+  const adapter = new ShopifyAdapter(listOpts(fetchFn));
+  const all = await adapter.list();
+  assert.deepEqual(all.map((p) => p.id), ['1', '2']);
+});
+
+test('list 无 ids：顶层 auth 错 → 抛 PartialFetchError（立即失败不死循环）', async () => {
+  const auth = JSON.stringify({ errors: [{ message: 'access denied', extensions: { code: 'ACCESS_DENIED' } }] });
+  const { fetchFn } = recordingFetch([{ status: 200, body: auth }]);
+  const adapter = new ShopifyAdapter(listOpts(fetchFn));
+  await assert.rejects(() => adapter.list(), (e: Error) => e instanceof PartialFetchError);
+});
+
+test('list 有 ids：走动态并发批量读，结果按 id 对齐', async () => {
+  const fetchFn = (async (_url: string, init: RequestInit) => {
+    const body = String(init.body ?? '');
+    const m = body.match(/Product\/(\w+)/);
+    const id = m ? m[1] : '0';
+    return {
+      status: 200,
+      text: async () => productResponse({ price: '10.00', stock: 7, title: `P${id}` }),
+    } as Response;
+  }) as unknown as FetchFn;
+  const adapter = new ShopifyAdapter(listOpts(fetchFn));
+  const some = await adapter.list({ ids: ['1', '2', '3'] });
+  assert.equal(some.length, 3);
+});
+
+test('list 进度回调：透出页码 / 退避，绝不带 cursor / token（NF-5.1）', async () => {
+  const notices: Array<{ kind: string; page?: number }> = [];
+  const { fetchFn } = recordingFetch([
+    { status: 200, body: listPage({ ids: ['1'], hasNextPage: true, endCursor: 'secret-cursor' }) },
+    { status: 200, body: THROTTLED_BODY },
+    { status: 200, body: listPage({ ids: ['2'], hasNextPage: false }) },
+  ]);
+  const adapter = new ShopifyAdapter(listOpts(fetchFn, { onProgress: (i) => notices.push(i) }));
+  await adapter.list();
+  assert.ok(notices.some((n) => n.kind === 'page'));
+  assert.ok(notices.some((n) => n.kind === 'throttled'));
+  assert.ok(notices.every((n) => !JSON.stringify(n).includes('secret-cursor')));
+  assert.ok(notices.every((n) => !JSON.stringify(n).includes(TOKEN)));
+});
+
+test('list：token 不进 list query body（NF-5.1）', async () => {
+  const { fetchFn, calls } = recordingFetch([
+    { status: 200, body: listPage({ ids: ['1'], hasNextPage: false }) },
+  ]);
+  const adapter = new ShopifyAdapter(listOpts(fetchFn));
+  await adapter.list();
+  assert.ok(!calls[0].body.includes(TOKEN));
+});
+
+test('写防护复验：写命中 THROTTLED → failed 且不经节流器（计数=1，不变量 1）', async () => {
+  const { fetchFn, calls } = recordingFetch([
+    { status: 200, body: productResponse() }, // requireRef
+    { status: 200, body: THROTTLED_BODY }, // mutation 命中 THROTTLED
+  ]);
+  const adapter = new ShopifyAdapter(listOpts(fetchFn)); // 即便开了限流配置
+  await assert.rejects(
+    () => adapter.setPrice('1', 9.99),
+    (e: Error) => !(e instanceof UnknownWriteError), // failed（普通 Error），非 unknown
+  );
+  assert.equal(calls.length, 2); // requireRef + mutation 各一次，mutation 绝不退避重试
+});
+
+// ── v0.3.0：token 续期重读 + unknown 对账消化（§4.2 / §4.4）──────────────
+
+const ACCESS_DENIED_BODY = JSON.stringify({
+  errors: [{ message: 'access denied', extensions: { code: 'ACCESS_DENIED' } }],
+});
+
+test('token 续期：读鉴权失败 → 续期 → 用新 token 重试读成功（NF-3.1）', async () => {
+  const { fetchFn, calls } = recordingFetch([
+    { status: 200, body: ACCESS_DENIED_BODY }, // 第 1 次读：旧 token 鉴权失败
+    { status: 200, body: productResponse({ price: '12.00', stock: 3 }) }, // 续期后重试成功
+  ]);
+  let renewCalls = 0;
+  const adapter = new ShopifyAdapter(
+    makeOpts(fetchFn, {
+      renewToken: async () => {
+        renewCalls++;
+        return 'shpat_new_token';
+      },
+    }),
+  );
+  const p = await adapter.get('1');
+  assert.equal(p?.id, '1');
+  assert.equal(p?.price, 12);
+  assert.equal(p?.stock, 3);
+  assert.equal(renewCalls, 1); // 续期一次
+  assert.equal(calls.length, 2); // 鉴权失败 1 次 + 续期后重试 1 次
+});
+
+test('token 续期：续期本身失败 → 透传鉴权错（归 failed），不死循环', async () => {
+  const { fetchFn, calls } = recordingFetch([{ status: 200, body: ACCESS_DENIED_BODY }]);
+  const adapter = new ShopifyAdapter(
+    makeOpts(fetchFn, {
+      retry: { maxRetries: 0, baseDelayMs: 1, maxDelayMs: 5 }, // 不退避重试，干净观察续期
+      renewToken: async () => {
+        throw new Error('renew failed');
+      },
+    }),
+  );
+  await assert.rejects(() => adapter.get('1'), (e: Error) => /auth failed/i.test(e.message));
+  assert.equal(calls.length, 1); // 续期失败立即归 failed，不再重试本次读
+});
+
+test('token 续期：无 renewToken 注入 → 鉴权失败直接归 failed（向后兼容草拟行为）', async () => {
+  const { fetchFn } = recordingFetch([{ status: 200, body: ACCESS_DENIED_BODY }]);
+  const adapter = new ShopifyAdapter(
+    makeOpts(fetchFn, { retry: { maxRetries: 0, baseDelayMs: 1, maxDelayMs: 5 } }),
+  );
+  await assert.rejects(() => adapter.get('1'), (e: Error) => /auth failed/i.test(e.message));
+});
+
+test('token 续期：写路径鉴权失败【不】续期重发（不变量 1 / NF-1.1）', async () => {
+  let renewCalls = 0;
+  const { fetchFn, calls } = recordingFetch([
+    { status: 200, body: productResponse() }, // requireRef
+    { status: 200, body: ACCESS_DENIED_BODY }, // mutation 鉴权失败 → failed
+  ]);
+  const adapter = new ShopifyAdapter(
+    makeOpts(fetchFn, { renewToken: async () => { renewCalls++; return 'new'; } }),
+  );
+  await assert.rejects(
+    () => adapter.setPrice('1', 9.99),
+    (e: Error) => !(e instanceof UnknownWriteError) && /auth failed/i.test(e.message),
+  );
+  // 写路径鉴权失败归 failed，绝不续期重发（mutate 不走续期路径）。
+  assert.equal(renewCalls, 0);
+  assert.equal(calls.length, 2); // requireRef + mutation，绝无续期后第三次写
+});
+
+test('unknown 对账消化：写 unknown 排队 → 下次 get 返回 after 值 → executed + append（NF-1.2）', async () => {
+  const { fetchFn } = recordingFetch([
+    { status: 200, body: productResponse({ price: '19.99', stock: 5 }) }, // 下次 get 返回 after 值
+  ]);
+  const appended: Array<{ reconciledOf: string; status: string }> = [];
+  let writeCalls = 0;
+  const adapter = new ShopifyAdapter(
+    makeOpts(fetchFn, {
+      appendReconcile: async (info) => { appended.push(info); },
+    }),
+  );
+  // 写命中 unknown 后，装配层把它排进待对账队列（模拟 ReconcilingOperationLog 的接线）。
+  adapter.enqueueReconcile({
+    id: '1',
+    before: { price: 100, stock: 5 },
+    attemptedAfter: { price: 19.99, stock: 5 },
+    unknownAt: 'ts-unknown-1',
+  });
+  const reconcileSetSpy = spyWrites(adapter, () => writeCalls++);
+
+  const p = await adapter.get('1');
+  assert.equal(p!.price, 19.99);
+  assert.equal(appended.length, 1);
+  assert.deepEqual(appended[0], { reconciledOf: 'ts-unknown-1', status: 'executed' });
+  assert.equal(writeCalls, 0); // ★对账只读，绝不发写（验收 V-19）
+  reconcileSetSpy();
+});
+
+test('unknown 对账消化：下次 get 返回 before 值 → failed + 无新写（验收 V-15 / V-19）', async () => {
+  const { fetchFn } = recordingFetch([
+    { status: 200, body: productResponse({ price: '100.00', stock: 5 }) }, // 返回 before 值
+  ]);
+  const appended: Array<{ reconciledOf: string; status: string }> = [];
+  const adapter = new ShopifyAdapter(makeOpts(fetchFn, { appendReconcile: async (i) => { appended.push(i); } }));
+  adapter.enqueueReconcile({
+    id: '1',
+    before: { price: 100, stock: 5 },
+    attemptedAfter: { price: 19.99, stock: 5 },
+    unknownAt: 'ts-unknown-2',
+  });
+  await adapter.get('1');
+  assert.deepEqual(appended[0], { reconciledOf: 'ts-unknown-2', status: 'failed' });
+});
+
+test('unknown 对账消化：下次 get 返回第三方值 → 保持 unknown（验收 V-16）', async () => {
+  const { fetchFn } = recordingFetch([
+    { status: 200, body: productResponse({ price: '55.00', stock: 5 }) }, // 第三方改动值
+  ]);
+  const appended: Array<{ reconciledOf: string; status: string }> = [];
+  const adapter = new ShopifyAdapter(makeOpts(fetchFn, { appendReconcile: async (i) => { appended.push(i); } }));
+  adapter.enqueueReconcile({
+    id: '1',
+    before: { price: 100, stock: 5 },
+    attemptedAfter: { price: 19.99, stock: 5 },
+    unknownAt: 'ts-unknown-3',
+  });
+  await adapter.get('1');
+  assert.deepEqual(appended[0], { reconciledOf: 'ts-unknown-3', status: 'unknown' });
+});
+
+test('unknown 对账消化：消化一次即出队（再读不重复对账）', async () => {
+  const { fetchFn } = recordingFetch([
+    { status: 200, body: productResponse({ price: '19.99', stock: 5 }) },
+  ]);
+  const appended: Array<{ reconciledOf: string; status: string }> = [];
+  const adapter = new ShopifyAdapter(makeOpts(fetchFn, { appendReconcile: async (i) => { appended.push(i); } }));
+  adapter.enqueueReconcile({
+    id: '1',
+    before: { price: 100, stock: 5 },
+    attemptedAfter: { price: 19.99, stock: 5 },
+    unknownAt: 'ts-unknown-4',
+  });
+  await adapter.get('1');
+  await adapter.get('1'); // 第二次读不再对账
+  assert.equal(appended.length, 1);
+});
+
+/**
+ * 探针：包裹 setPrice/setStock/adjustStock，断言对账路径绝不触发它们（验收 V-19 / NF-1.2）。
+ * 返回还原函数。
+ */
+function spyWrites(adapter: ShopifyAdapter, onWrite: () => void): () => void {
+  const a = adapter as any;
+  const orig = { setPrice: a.setPrice, setStock: a.setStock, adjustStock: a.adjustStock };
+  a.setPrice = (...args: unknown[]) => { onWrite(); return orig.setPrice.apply(adapter, args); };
+  a.setStock = (...args: unknown[]) => { onWrite(); return orig.setStock.apply(adapter, args); };
+  a.adjustStock = (...args: unknown[]) => { onWrite(); return orig.adjustStock.apply(adapter, args); };
+  return () => { a.setPrice = orig.setPrice; a.setStock = orig.setStock; a.adjustStock = orig.adjustStock; };
+}
+
+test('分页网络重试：第 N 页前 2 次网络断、第 3 次成功 → 拉全（透明恢复，验收 V-17）', async () => {
+  let call = 0;
+  const fetchFn = (async () => {
+    call++;
+    if (call === 1)
+      return { status: 200, text: async () => listPage({ ids: ['1'], hasNextPage: true, endCursor: 'c1' }) } as Response;
+    // 第二页：前 2 次网络断，第 3 次成功。
+    if (call === 2 || call === 3) throw new TypeError('ECONNRESET');
+    return { status: 200, text: async () => listPage({ ids: ['2'], hasNextPage: false }) } as Response;
+  }) as unknown as FetchFn;
+  const adapter = new ShopifyAdapter(listOpts(fetchFn, { maxPageNetworkRetries: 3 }));
+  const all = await adapter.list();
+  assert.deepEqual(all.map((p) => p.id), ['1', '2']); // 透明恢复，拉全
+});
+
+test('分页网络重试：超出上限仍抛 PartialFetchError（行为等价 v0.2.2）', async () => {
+  let call = 0;
+  const fetchFn = (async () => {
+    call++;
+    if (call === 1)
+      return { status: 200, text: async () => listPage({ ids: ['1'], hasNextPage: true, endCursor: 'c1' }) } as Response;
+    throw new TypeError('ECONNRESET'); // 第二页持续网络断
+  }) as unknown as FetchFn;
+  const adapter = new ShopifyAdapter(listOpts(fetchFn, { maxPageNetworkRetries: 2 }));
+  await assert.rejects(() => adapter.list(), (e: Error) => e instanceof PartialFetchError);
+});
+
+/**
+ * v0.3.1 加厚：多 variant / 多 location get + 限定 id 改价 / 改库存 + 找不到目标明确失败（V-08~V-10）。
+ * 写路径三态 / mutate / 回读字节冻结，本组只验「写目标定位粒度」。
+ */
+
+function multiVariantResponse(): string {
+  return JSON.stringify({
+    data: {
+      product: {
+        id: 'gid://shopify/Product/1',
+        title: 'Multi Tee',
+        variants: {
+          nodes: [
+            {
+              id: 'gid://shopify/ProductVariant/11',
+              sku: 'SKU-A',
+              price: '10.00',
+              inventoryItem: {
+                id: 'gid://shopify/InventoryItem/21',
+                inventoryLevels: {
+                  nodes: [
+                    { location: { id: 'gid://shopify/Location/31', name: 'Main' }, quantities: [{ name: 'available', quantity: 5 }] },
+                    { location: { id: 'gid://shopify/Location/32', name: 'WH' }, quantities: [{ name: 'available', quantity: 3 }] },
+                  ],
+                },
+              },
+            },
+            {
+              id: 'gid://shopify/ProductVariant/12',
+              sku: 'SKU-B',
+              price: '20.00',
+              inventoryItem: {
+                id: 'gid://shopify/InventoryItem/22',
+                inventoryLevels: {
+                  nodes: [{ location: { id: 'gid://shopify/Location/31' }, quantities: [{ name: 'available', quantity: 8 }] }],
+                },
+              },
+            },
+          ],
+        },
+      },
+    },
+  });
+}
+
+test('加厚 get：解析多 variant / 多 location；裸 id → 默认 variant@location 投影', async () => {
+  const { fetchFn } = recordingFetch([{ status: 200, body: multiVariantResponse() }]);
+  const adapter = new ShopifyAdapter(makeOpts(fetchFn));
+  const p = (await adapter.get('1'))!;
+  assert.equal(p.price, 10); // V11 价
+  assert.equal(p.stock, 5); // V11@31
+  assert.equal(p.variants?.length, 2);
+  assert.equal(p.variants?.[0].locations.length, 2);
+  assert.equal(p.variants?.[1].sku, 'SKU-B');
+});
+
+test('加厚 get：限定 variant@location → price/stock 取目标粒度值（不变量 2 / NF-1.3）', async () => {
+  const { fetchFn } = recordingFetch([{ status: 200, body: multiVariantResponse() }]);
+  const adapter = new ShopifyAdapter(makeOpts(fetchFn));
+  const p = (await adapter.get('1::variant=SKU-B@location=31'))!;
+  assert.equal(p.price, 20); // V12 价
+  assert.equal(p.stock, 8); // V12@31
+});
+
+test('限定 id 改价：选目标 variant（by sku）发 mutation（V-09）', async () => {
+  const { fetchFn, calls } = recordingFetch([
+    { status: 200, body: multiVariantResponse() }, // requireNode
+    { status: 200, body: PRICE_OK }, // mutation
+    { status: 200, body: multiVariantResponse() }, // requireGet 回读
+  ]);
+  const adapter = new ShopifyAdapter(makeOpts(fetchFn));
+  await adapter.setPrice('1::variant=SKU-B', 19.99);
+  // mutation 选中 V12（SKU-B 对应 GID 末段 12）。
+  assert.ok(calls[1].body.includes('gid://shopify/ProductVariant/12'));
+  assert.ok(calls[1].body.includes('"price":"19.99"'));
+});
+
+test('限定 id 改库存：选目标 variant + location 发 mutation（V-10）', async () => {
+  const stockOk = JSON.stringify({
+    data: { inventorySetQuantities: { inventoryAdjustmentGroup: { id: 'g1' }, userErrors: [] } },
+  });
+  const { fetchFn, calls } = recordingFetch([
+    { status: 200, body: multiVariantResponse() }, // requireNode
+    { status: 200, body: stockOk }, // mutation
+    { status: 200, body: multiVariantResponse() }, // requireGet
+  ]);
+  const adapter = new ShopifyAdapter(makeOpts(fetchFn));
+  await adapter.setStock('1::variant=SKU-A@location=32', 99);
+  // 绑 V11 的 inventoryItem 21 + location 32。
+  assert.ok(calls[1].body.includes('gid://shopify/InventoryItem/21'));
+  assert.ok(calls[1].body.includes('gid://shopify/Location/32'));
+  assert.ok(calls[1].body.includes('"quantity":99'));
+});
+
+test('限定 id 找不到 variant → 明确失败，绝不退默认（不变量 2）', async () => {
+  const { fetchFn } = recordingFetch([{ status: 200, body: multiVariantResponse() }]);
+  const adapter = new ShopifyAdapter(makeOpts(fetchFn));
+  await assert.rejects(() => adapter.setPrice('1::variant=NOPE', 1), /No variant found/);
+});
+
+test('限定 id 找不到 location → 明确失败（NF-2.4）', async () => {
+  const { fetchFn } = recordingFetch([{ status: 200, body: multiVariantResponse() }]);
+  const adapter = new ShopifyAdapter(makeOpts(fetchFn));
+  await assert.rejects(() => adapter.setStock('1::variant=SKU-A@location=L999', 1), /No location found/);
 });

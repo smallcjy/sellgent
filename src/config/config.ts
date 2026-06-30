@@ -1,5 +1,7 @@
 import 'dotenv/config';
 import type { RetryConfig } from '../llm/retry.js';
+import { fetchShopifyToken } from '../platform/shopify/token.js';
+import { setEnv } from '../env/writter.js';
 
 /**
  * 全局配置：凭证与运行参数全部经环境变量注入（NF-3.1）。
@@ -46,12 +48,27 @@ export type PlatformChoice = 'mock' | 'shopify';
  */
 export interface ShopifyConfig {
   shop: string; // <shop>.myshopify.com（缺失 → 装配回退 Mock）
+  client_id: string;
+  client_secret: string;
   accessToken: string; // 缺失 → 回退 Mock；绝不日志化（不变量 4 / NF-3.1）
+  accessTokenTimeoutTimestampMs: number; // accessToken 过期时间戳（毫秒）
   apiVersion: string; // 默认 '2026-04'（§10-4 冒烟确认稳定版）
   timeoutMs: number;
   /** 写超时（可独立于读；写不重试，超时即 unknown，宜短）。 */
   writeTimeoutMs: number;
   retry: RetryConfig; // 只用于读路径退避
+  /**
+   * 只读批量 cost 限流参数（v0.2.2，§4.7 / NF-7.4）。只含 cost 预估 / 并发上限 / 退避上限——
+   * 绝不含「关闭确认 / 跳过 gate / 写免确认」开关（硬门是内核红线，Config 物理引用不到）。
+   * cost 退避 / 动态并发只施只读路径（不变量 1）。
+   */
+  rateLimit: { estimatedListPageCost: number; maxReadConcurrency: number; maxBackoffMs: number };
+  /**
+   * 游标分页参数（v0.2.2，§4.7）。defaultPageSize 为 list query 的 first 初值。
+   * v0.3.1 加：variantsFirst / levelsFirst 为 variant / location 拉取页大小初值（§1.1 可调，
+   * 缺省偏小保守；超大集分页拉全留运行时冒烟）。
+   */
+  pagination: { defaultPageSize: number; variantsFirst: number; levelsFirst: number };
 }
 
 /**
@@ -171,7 +188,10 @@ export function loadConfig(): Config {
     // 绝不在此（或别处）新增任何「禁用硬门 / 关闭确认 / 跳过分级」字段（NF-7.4 / 不变量结构守护）。
     shopify: {
       shop: process.env.SHOPIFY_SHOP ?? '',
+      client_id: process.env.SHOPIFY_CLIENT_ID ?? '',
+      client_secret: process.env.SHOPIFY_CLIENT_SECRET ?? '',
       accessToken: process.env.SHOPIFY_ACCESS_TOKEN ?? '', // 缺失回退 Mock；绝不日志化（不变量 4）
+      accessTokenTimeoutTimestampMs: numberEnv('SHOPIFY_ACCESS_TOKEN_TIMEOUT_TIMESTAMP_MS', 0),
       apiVersion: process.env.SHOPIFY_API_VERSION ?? '2026-04',
       timeoutMs: numberEnv('SHOPIFY_TIMEOUT_MS', 10000),
       // 写超时默认短于读（写不重试，超时即 unknown，早暴露更安全，§4.6）。
@@ -181,8 +201,52 @@ export function loadConfig(): Config {
         baseDelayMs: numberEnv('SHOPIFY_RETRY_BASE_DELAY_MS', 500),
         maxDelayMs: numberEnv('SHOPIFY_RETRY_MAX_DELAY_MS', 8000),
       },
+      // v0.2.2 只读批量限流 / 分页（§6 定档缺省值，缺失安全回退）。初值偏保守：
+      // 并发 3 避免撞限流、单页 cost 估高、退避上限 30s 防死等、page size 50。
+      // 绝不在此（或别处）新增任何「禁用硬门 / 关闭确认 / 写免确认」字段（NF-7.4）。
+      rateLimit: {
+        estimatedListPageCost: numberEnv('SHOPIFY_RATE_LIMIT_ESTIMATED_LIST_PAGE_COST', 50),
+        maxReadConcurrency: numberEnv('SHOPIFY_RATE_LIMIT_MAX_READ_CONCURRENCY', 3),
+        maxBackoffMs: numberEnv('SHOPIFY_RATE_LIMIT_MAX_BACKOFF_MS', 30_000),
+      },
+      pagination: {
+        defaultPageSize: numberEnv('SHOPIFY_PAGE_SIZE', 50),
+        // v0.3.1：variant / location 拉取页大小初值（缺省偏小，可调；超大集分页拉全留冒烟，§1.1）。
+        variantsFirst: numberEnv('SHOPIFY_VARIANTS_PAGE_SIZE', 50),
+        levelsFirst: numberEnv('SHOPIFY_LOCATIONS_PAGE_SIZE', 20),
+      },
     },
   };
+}
+
+export function checkConfig() {
+  const cfg = loadConfig();
+
+  checkShopifyConfig(cfg.shopify).catch((err) => {
+    console.error('Shopify config check failed:', err instanceof Error ? err.message : String(err));
+    process.exit(1);
+  });
+}
+
+//**                     CHECK FUNTION SET                                                    **/
+export async function checkShopifyConfig(cfg: ShopifyConfig): Promise<void> {
+  if ( cfg.accessToken=="" || cfg.accessTokenTimeoutTimestampMs <= Date.now()) {
+    const tokenResult = await fetchShopifyToken({
+      shop: cfg.shop,
+      clientId: cfg.client_id,
+      clientSecret: cfg.client_secret,
+      timeoutMs: cfg.timeoutMs,
+    });
+
+    cfg.accessToken = tokenResult.accessToken;
+    cfg.accessTokenTimeoutTimestampMs = Date.now() + tokenResult.expiresIn * 1000;
+
+    await setEnv('SHOPIFY_ACCESS_TOKEN', cfg.accessToken);
+    await setEnv(
+      'SHOPIFY_ACCESS_TOKEN_TIMEOUT_TIMESTAMP_MS',
+      cfg.accessTokenTimeoutTimestampMs.toString(),
+    );
+  }
 }
 
 /** 上下文 token 预算 = max(0, 窗口 − 输出安全余量)（实现计划 §4.6）。 */

@@ -162,10 +162,22 @@ test('shopify 段无任何禁用硬门字段（NF-7.4 / 不变量结构守护）
     { ...BASE, SHOPIFY_SHOP: 'demo.myshopify.com', SHOPIFY_ACCESS_TOKEN: 'shpat_xyz' },
     () => {
       const s = loadConfig().shopify;
-      // shopify 段只含连接 / 退避配置——穷举键名，无任何门控削弱开关。
+      // shopify 段只含连接 / 退避 / 限流 / 分页配置——穷举键名，无任何门控削弱开关。
       assert.deepEqual(
         Object.keys(s).sort(),
-        ['accessToken', 'apiVersion', 'retry', 'shop', 'timeoutMs', 'writeTimeoutMs'].sort(),
+        [
+          'accessToken',
+          'accessTokenTimeoutTimestampMs',
+          'apiVersion',
+          'client_id',
+          'client_secret',
+          'pagination',
+          'rateLimit',
+          'retry',
+          'shop',
+          'timeoutMs',
+          'writeTimeoutMs',
+        ].sort(),
       );
       const serialized = JSON.stringify(s).toLowerCase();
       for (const forbidden of [
@@ -178,6 +190,46 @@ test('shopify 段无任何禁用硬门字段（NF-7.4 / 不变量结构守护）
       ]) {
         assert.ok(!serialized.includes(forbidden), `shopify must not contain: ${forbidden}`);
       }
+    },
+  );
+});
+
+test('shopify：rateLimit / pagination 默认值（v0.2.2，§4.7）', () => {
+  withEnv(
+    {
+      ...BASE,
+      SHOPIFY_RATE_LIMIT_ESTIMATED_LIST_PAGE_COST: undefined,
+      SHOPIFY_RATE_LIMIT_MAX_READ_CONCURRENCY: undefined,
+      SHOPIFY_RATE_LIMIT_MAX_BACKOFF_MS: undefined,
+      SHOPIFY_PAGE_SIZE: undefined,
+    },
+    () => {
+      const s = loadConfig().shopify;
+      assert.deepEqual(s.rateLimit, {
+        estimatedListPageCost: 50,
+        maxReadConcurrency: 3,
+        maxBackoffMs: 30_000,
+      });
+      assert.deepEqual(s.pagination, { defaultPageSize: 50, variantsFirst: 50, levelsFirst: 20 });
+    },
+  );
+});
+
+test('shopify：rateLimit / pagination 可经环境变量注入；非法值回退默认', () => {
+  withEnv(
+    {
+      ...BASE,
+      SHOPIFY_RATE_LIMIT_ESTIMATED_LIST_PAGE_COST: '80',
+      SHOPIFY_RATE_LIMIT_MAX_READ_CONCURRENCY: '5',
+      SHOPIFY_RATE_LIMIT_MAX_BACKOFF_MS: 'not-a-number', // 非法 → 回退默认
+      SHOPIFY_PAGE_SIZE: '100',
+    },
+    () => {
+      const s = loadConfig().shopify;
+      assert.equal(s.rateLimit.estimatedListPageCost, 80);
+      assert.equal(s.rateLimit.maxReadConcurrency, 5);
+      assert.equal(s.rateLimit.maxBackoffMs, 30_000); // 非法回退
+      assert.equal(s.pagination.defaultPageSize, 100);
     },
   );
 });

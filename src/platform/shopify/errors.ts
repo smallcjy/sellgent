@@ -52,21 +52,60 @@ export function throwRetryableNetwork(err: unknown): never {
 }
 
 /**
+ * 判定一个抛出的错误是否为鉴权失败（v0.3.0 token 续期触发判据，§4.2）。
+ * 只认 ShopifyError(kind:'auth')——续期重读只针对鉴权失败这一类（不对网络 / 限流 / 语法误触发）。
+ */
+export function isAuthError(err: unknown): boolean {
+  return err instanceof ShopifyError && err.classified.kind === 'auth';
+}
+
+/**
  * 从顶层 errors[] 识别分类（鉴权 / THROTTLED / 语法）。关键字 / extensions.code 硬编码匹配（不配置化）。
  * 绝不回显 token / 完整 message（只给固定脱敏文案，NF-3.1）。
+ *
+ * v0.3.0 长尾错误码完整归类（§4.3，枚举值已用 api-doc-browser 于 2026-06-29 核对官方
+ * 2026-04 GraphQL Admin 文档，见实现计划 §1.1）。硬编码不配置化避免误配「危险码当可重试」。
+ * 真实枚举：THROTTLED / ACCESS_DENIED / INTERNAL_SERVER_ERROR / MAX_COST_EXCEEDED / SHOP_INACTIVE；
+ * 文档无依据的 UNAUTHORIZED（实为 ACCESS_DENIED）/ UNPROCESSABLE / NOT_FOUND 不臆造枚举。
+ * 未知 extensions.code → 保守归 unknown，透出【脱敏后】原始 code 供 trace（只是枚举字符串，无凭证）。
  */
 export function classifyTopLevelErrors(errors: TopLevelError[]): ShopifyClassifiedError {
   const code = errors[0]?.extensions?.code ?? '';
   const msg = errors[0]?.message ?? '';
-  if (code === 'THROTTLED')
-    return { kind: 'rate_limited', message: 'Shopify rate limited (THROTTLED); retry later' };
-  // 鉴权：经 message / code 识别（token 无效 / scope 不足）——绝不回显 token（NF-3.1）。
-  if (code === 'ACCESS_DENIED' || /access denied|unauthorized|not authorized|scope/i.test(msg))
+  switch (code) {
+    case 'THROTTLED': // ≈429 限流（v0.2.1 既有）→ 读退避 / 写 failed（不变量 1）
+      return { kind: 'rate_limited', message: 'Shopify rate limited (THROTTLED); retry later' };
+    case 'ACCESS_DENIED': // ≈401 鉴权（v0.2.1 既有；§1.1：实为 ACCESS_DENIED 非 UNAUTHORIZED）→ auth
+    case 'SHOP_INACTIVE': // 店铺停用（§1.1 本版补）→ auth（账户级，归 failed + 提示）
+      return { kind: 'auth', message: 'Shopify auth failed; check access token / scopes or shop status' };
+    case 'INTERNAL_SERVER_ERROR': // 平台内部错误（§1.1 本版补）→ retryable（读有界重试后 unknown，写 failed）
+      return { kind: 'retryable', message: 'Shopify internal error; retry later' };
+    case 'MAX_COST_EXCEEDED': // 单查询 cost 超 1000 点（§1.1 本版补；≠THROTTLED）→ invalid_request（重试无意义）
+      return { kind: 'invalid_request', message: 'GraphQL query cost exceeded the limit; reduce query size' };
+    default:
+      break; // 落到下面的 message 正则 + 未知兜底
+  }
+  // 无明确 code：经 message 识别鉴权（token 无效 / scope 不足）——绝不回显 token（NF-3.1）。
+  if (/access denied|unauthorized|not authorized|scope/i.test(msg))
     return { kind: 'auth', message: 'Shopify auth failed; check access token / scopes' };
   // 查询语法 / 字段错：参数类，立即失败不重试。
   if (/syntax|doesn't exist|isn't|invalid|GraphQL|no field|argument/i.test(msg))
     return { kind: 'invalid_request', message: 'Invalid GraphQL request (syntax/field)' };
-  return { kind: 'unknown', message: `Shopify error: ${safeMessage(new Error(msg)) || 'unrecognized'}` };
+  // 未知 extensions.code：保守归 unknown，透出脱敏后的原始 code 供 trace（NF-3.2 / NF-4.1）。
+  return {
+    kind: 'unknown',
+    message: code
+      ? `Unrecognized Shopify error code: ${sanitizeCode(code)}`
+      : `Shopify error: ${safeMessage(new Error(msg)) || 'unrecognized'}`,
+  };
+}
+
+/**
+ * 脱敏未知 code（NF-4.1）：只保留字母 / 下划线（GraphQL extensions.code 的枚举形态），
+ * 截断超长，绝不回显可能夹带的凭证片段。非法 / 空 → 'UNKNOWN'。
+ */
+function sanitizeCode(code: string): string {
+  return String(code).replace(/[^A-Z_]/gi, '').slice(0, 64) || 'UNKNOWN';
 }
 
 /**
@@ -138,4 +177,79 @@ function firstMutationPayload(data: unknown): Record<string, any> | null {
  */
 function hasExpectedField(payload: Record<string, any>): boolean {
   return Object.keys(payload).some((k) => k !== 'userErrors' && payload[k] != null);
+}
+
+/**
+ * 分页中途彻底失败异常（v0.2.2，§4.5 / NF-3.4 / §6 定档）。
+ *
+ * 某页经有界重试 / 退避仍失败 → 抛此错（绝不静默把半量当全量，不变量 4）；
+ * 经内核 executeRead 既有 catch 转为对用户的「未能拉全」反馈，内核循环不崩（验收 7）。
+ * 只带「已拉到 N 个 / 第 M 页」脱敏信息——绝不带 cursor / 底层错误 / token（不变量 5 / NF-5.1）。
+ */
+export class PartialFetchError extends Error {
+  constructor(
+    public readonly fetched: number, // 已成功拉到的商品数
+    public readonly page: number, // 失败发生在第几页
+  ) {
+    super(
+      `Could not fetch all products: stopped at page ${page} having retrieved ${fetched} item(s). Please retry later.`,
+    );
+    this.name = 'PartialFetchError';
+  }
+}
+
+/** list 响应薄解析结果（total 函数，永不抛——区分 throttled / 成功页，供 paginateAll 决策）。 */
+export interface ListPageResult {
+  throttled: boolean; // 顶层 THROTTLED（命中限流 → 退避重试本页）
+  nodes: unknown[]; // products.nodes 原始节点（缺字段安全降级为空数组，由 adapter 映射）
+  hasNextPage: boolean; // pageInfo.hasNextPage（缺失默认 false → 停止）
+  endCursor: string | null; // pageInfo.endCursor（续拉游标）
+}
+
+/**
+ * 读列表路径：HTTP / 顶层 errors 分类 + 取 products.nodes / pageInfo（v0.2.2，§4.5）。
+ *
+ * 与 v0.2.1 classifyShopifyRead 同源（复用 classifyTopLevelErrors 判 THROTTLED / 鉴权 / 语法），
+ * 但针对列表结构、且为 total 函数：
+ *   - 5xx / 网络层失败由 adapter 的有界重试 catch（这里只处理已拿到响应的情形）；
+ *   - 顶层 THROTTLED → { throttled: true }（adapter 据此 backoffFor 退避重试本页，NF-3.2）；
+ *   - 顶层 auth / 语法等不可重试错误 → 抛分类错误（让 adapter 走 PartialFetchError，立即失败不死循环）；
+ *   - 成功页 → 取 nodes / pageInfo，缺字段安全降级（NF-2.4：nodes 缺 → []、hasNextPage 缺 → false）。
+ */
+export function classifyShopifyReadList(status: number, body: string): ListPageResult {
+  const empty: ListPageResult = { throttled: false, nodes: [], hasNextPage: false, endCursor: null };
+  if (status >= 500) {
+    // 5xx：可重试（与读单笔一致）。抛 retryable，由 adapter 有界重试 catch。
+    throw new ShopifyError({ kind: 'retryable', message: `Shopify server error (${status})` });
+  }
+  let json: any;
+  try {
+    json = JSON.parse(body);
+  } catch {
+    // 畸形 / 截断 / 非 JSON（如登录重定向 HTML 页）→ 抛（adapter 转 PartialFetchError）。
+    // 绝不再静默降级为空页：那会把「拉取失败」伪装成「空店」，误导用户（v0.3.x 修）。
+    throw new ShopifyError({ kind: 'retryable', message: 'Shopify returned a non-JSON response while listing products' });
+  }
+  if (Array.isArray(json.errors) && json.errors.length > 0) {
+    const cls = classifyTopLevelErrors(json.errors);
+    if (cls.kind === 'rate_limited') return { ...empty, throttled: true }; // THROTTLED → 退避重试本页
+    throw new ShopifyError(cls); // auth / invalid / unknown → 立即失败（不退避，adapter 转 PartialFetchError）
+  }
+  const conn = json.data?.products;
+  // data.products 为 null / 缺失（版本不符 / 结构异常 / 半截响应）→ 抛，绝不当空店。
+  // 只有 products.nodes 确为数组（含 []）才是「成功页」——空数组 = 真·空店（NF-2.4）。
+  if (!Array.isArray(conn?.nodes)) {
+    throw new ShopifyError({
+      kind: 'invalid_request',
+      message: 'Shopify list response missing products.nodes; cannot distinguish empty store from a failed fetch',
+    });
+  }
+  const nodes = conn.nodes; // 数组（可为空 = 真·空店）
+  const pageInfo = conn?.pageInfo;
+  return {
+    throttled: false,
+    nodes,
+    hasNextPage: pageInfo?.hasNextPage === true, // 缺失 / 非 true → false（停止，不无限拉）
+    endCursor: typeof pageInfo?.endCursor === 'string' ? pageInfo.endCursor : null,
+  };
 }

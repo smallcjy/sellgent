@@ -7,6 +7,8 @@
  * 冒烟期用真实 dev store 凭证核实后固化（§10-4 / NF-5.2）。
  */
 
+import type { Variant, LocationStock } from '../../domain/product.js';
+
 export type ShopifyGidType = 'Product' | 'ProductVariant' | 'InventoryItem' | 'Location';
 
 /** id ↔ GID 转换（Shopify 用 gid://shopify/<Type>/<id>）。已是 GID 则原样返回（幂等）。 */
@@ -20,24 +22,79 @@ export function fromGid(gid: string): string {
 }
 
 /**
- * 读商品 query（初值，§10-4 冒烟核实字段）。单页可达、不拉全量（不做游标分页，留 v0.2.2）。
- * 一并拉 variant id / price / inventoryItem id / 当前库存 / 默认单 location——写路径据此解析
- * variantId（改价）与 inventoryItemId+locationId（改库存），无需额外往返。
+ * 限定 id 解析（v0.3.1，§4.2）—— 多维度写目标定位对内核透明。
+ *
+ * 内核 / gate / 工具 schema 只见「一个 productId 字符串」；多维度定位（哪个 variant / 哪个
+ * location）经此限定 id 编码承载，解析是确定性纯函数（LLM 不碰，可穷举单测，不变量 4）。
+ */
+export interface QualifiedId {
+  productId: string; // 朴素 product id（裸 id 或限定 id 的 product 段）
+  variantId?: string; // 指定 variant（缺省 = 默认首个）
+  locationId?: string; // 指定 location（缺省 = 默认首个）
+}
+
+/**
+ * 解析限定 id（§3.1 编码约定）。形态：
+ *   "SKU123"                          → { productId:'SKU123' }（裸 id，默认 variant/location，向后兼容）
+ *   "SKU123::variant=V9"              → { productId, variantId:'V9' }
+ *   "SKU123::variant=V9@location=L3"  → { productId, variantId:'V9', locationId:'L3' }
+ * 分隔符 :: / = / @ 不与 Shopify GID（gid://）冲突；非法形态保守只取 product 段（fail-safe）。
+ */
+export function parseQualifiedId(raw: string): QualifiedId {
+  if (raw.startsWith('gid://')) return { productId: raw }; // 已是 GID，原样（幂等）
+  const [productPart, ...rest] = raw.split('::');
+  const q: QualifiedId = { productId: productPart };
+  if (rest.length === 0) return q; // 裸 id（向后兼容）
+  for (const seg of rest.join('::').split('@')) {
+    const m = /^(variant|location)=(.+)$/.exec(seg);
+    if (m?.[1] === 'variant') q.variantId = m[2];
+    else if (m?.[1] === 'location') q.locationId = m[2];
+  }
+  return q;
+}
+
+/**
+ * 据限定 id 从已查领域 variants 选出写 / 读目标（平台无关版）。
+ *
+ * 缺省取默认首个（v0.0.1 语义）；指定但找不到 → 对应字段返回 undefined，上层据此抛明确错
+ * （绝不静默退默认目标写错，不变量 2 / NF-2.4）。供 Mock 寻址 + 适配器 get 投影 Product.price/stock。
+ * variantId 既可匹配 variant.id 也可匹配 variant.sku（SKU 寻址友好）。
+ */
+export function resolveWriteRef(
+  variants: Variant[],
+  q: QualifiedId,
+): { variant?: Variant; location?: LocationStock } {
+  const variant = q.variantId
+    ? variants.find((v) => v.id === q.variantId || v.sku === q.variantId)
+    : variants[0]; // 默认首个（v0.0.1 语义）
+  if (!variant) return {};
+  const location = q.locationId
+    ? variant.locations.find((l) => l.locationId === q.locationId)
+    : variant.locations[0]; // 默认首个 location
+  return { variant, location };
+}
+
+/**
+ * 读商品 query（v0.3.1 加厚，§4.4）。一并拉多 variant（id / sku / price / inventoryItem id）+
+ * 各 variant 多 location 当前库存——写路径据此解析 variantId（改价）与 inventoryItemId+locationId
+ * （改库存），无需额外往返。variants/inventoryLevels 页大小由 Config 注入（$variantsFirst /
+ * $levelsFirst，初值见 config）；超大集分页拉全留运行时冒烟（§1.1）。
  */
 export const PRODUCT_QUERY = `
-  query($id: ID!) {
+  query($id: ID!, $variantsFirst: Int!, $levelsFirst: Int!) {
     product(id: $id) {
       id
       title
-      variants(first: 1) {
+      variants(first: $variantsFirst) {
         nodes {
           id
+          sku
           price
           inventoryItem {
             id
-            inventoryLevels(first: 1) {
+            inventoryLevels(first: $levelsFirst) {
               nodes {
-                location { id }
+                location { id name }
                 quantities(names: ["available"]) { name quantity }
               }
             }
@@ -66,6 +123,50 @@ export const STOCK_MUTATION = `
   }`;
 
 /**
+ * 列表 query（v0.2.2，§4.5 / §6 定档）—— products 连接 + 游标分页，字段对齐单商品 PRODUCT_QUERY。
+ *
+ * 协议形态动笔期已核（§1.1，2026-04 官方文档）：products 连接暴露 `nodes`（简写合法）、
+ * 标准游标参数 `first`/`after`、`pageInfo { hasNextPage endCursor }`。`first` 由 Config 注入
+ * （初值 50，page size 真实上限留冒烟核实，§10-2）。`extensions.cost` 响应自带、不在文档里显式写。
+ */
+export const LIST_QUERY = `
+  query($first: Int!, $after: String, $variantsFirst: Int!, $levelsFirst: Int!) {
+    products(first: $first, after: $after) {
+      nodes {
+        id
+        title
+        variants(first: $variantsFirst) {
+          nodes {
+            id
+            sku
+            price
+            inventoryItem {
+              id
+              inventoryLevels(first: $levelsFirst) {
+                nodes {
+                  location { id name }
+                  quantities(names: ["available"]) { name quantity }
+                }
+              }
+            }
+          }
+        }
+      }
+      pageInfo { hasNextPage endCursor }
+    }
+  }`;
+
+/** 列表分页 variables（确定性翻译，LLM 不碰；after 为上页 endCursor，首页 null）。 */
+export function listVars(
+  first: number,
+  after: string | null,
+  variantsFirst = 1,
+  levelsFirst = 1,
+): Record<string, unknown> {
+  return { first, after: after ?? null, variantsFirst, levelsFirst };
+}
+
+/**
  * 从 product query 结果节点解析写路径所需引用（确定性，可对拍）。
  * 缺字段安全降级为 undefined，绝不杜撰（NF-2.4）；上层据此决定能否写 / 降级 null。
  */
@@ -88,6 +189,89 @@ export function extractVariantRef(product: unknown): VariantRef {
     inventoryItemId: typeof node.inventoryItem?.id === 'string' ? node.inventoryItem.id : undefined,
     locationId: typeof level?.location?.id === 'string' ? level.location.id : undefined,
     available: toNumberOrUndef(availEntry?.quantity),
+  };
+}
+
+/**
+ * 加厚解析（v0.3.1，§4.4）：product query 节点 → 平台无关领域 Variant[]（多 variant / 多 location）。
+ *
+ * 关键边界（不变量 4 / NF-2.3）：返回的是**领域语义**——id / locationId 转朴素 id（fromGid，
+ * 不暴露 GID）、字段名 variant / sku / locations / available（无 inventoryItem / GID 平台符号）。
+ * 写路径所需平台 GID 不在此返回，另由 resolveRawWriteRef 从同一原始节点解析（留适配器内）。
+ * 缺字段安全降级（缺 variants → []，缺 price → 0，缺 sku → undefined；NF-2.4）。
+ */
+export function extractVariants(product: unknown): Variant[] {
+  const nodes = (product as any)?.variants?.nodes;
+  if (!Array.isArray(nodes)) return [];
+  const out: Variant[] = [];
+  for (const node of nodes) {
+    if (!node || typeof node.id !== 'string') continue; // 无 id 的 variant 跳过（不杜撰）
+    const levels = node.inventoryItem?.inventoryLevels?.nodes;
+    const locations: LocationStock[] = Array.isArray(levels)
+      ? levels
+          .map((lv: any): LocationStock | null => {
+            const locGid = lv?.location?.id;
+            if (typeof locGid !== 'string') return null;
+            const availEntry = lv?.quantities?.find?.((q: any) => q?.name === 'available');
+            return {
+              locationId: fromGid(locGid),
+              locationName: typeof lv?.location?.name === 'string' ? lv.location.name : undefined,
+              available: toNumberOrUndef(availEntry?.quantity) ?? 0,
+            };
+          })
+          .filter((l: LocationStock | null): l is LocationStock => l != null)
+      : [];
+    out.push({
+      id: fromGid(node.id),
+      sku: typeof node.sku === 'string' ? node.sku : undefined,
+      price: toNumberOrUndef(node.price) ?? 0,
+      locations,
+    });
+  }
+  return out;
+}
+
+/**
+ * 写路径平台引用（v0.3.1，§4.4）—— 含平台 GID，**绝不进领域 Variant**（不变量 4）。
+ * 缺字段为 undefined；上层据此抛明确错（绝不静默写错目标，NF-2.4）。
+ */
+export interface RawVariantRef {
+  variantId?: string; // GID，改价需要
+  inventoryItemId?: string; // GID，改库存需要
+  locationId?: string; // GID，改库存需要
+}
+
+/**
+ * 据限定 id 从原始 query 节点解析写目标平台 ref（GID 形态，供写路径）。
+ *
+ * variantId 缺省取首个 variant；指定则匹配 fromGid(node.id) 或 node.sku（SKU 寻址）。
+ * locationId 缺省取该 variant 首个 level；指定则匹配 fromGid(level.location.id)。
+ * 找不到对应目标 → 相应 GID 字段 undefined（上层抛明确错，不变量 2 / NF-2.4）。
+ */
+export function resolveRawWriteRef(product: unknown, q: QualifiedId): RawVariantRef {
+  const nodes = (product as any)?.variants?.nodes;
+  if (!Array.isArray(nodes)) return {};
+  const node = q.variantId
+    ? nodes.find(
+        (n: any) =>
+          typeof n?.id === 'string' && (fromGid(n.id) === q.variantId || n.sku === q.variantId),
+      )
+    : nodes[0];
+  if (!node || typeof node.id !== 'string') return {};
+  const levels = node.inventoryItem?.inventoryLevels?.nodes;
+  const level = Array.isArray(levels)
+    ? q.locationId
+      ? levels.find(
+          (lv: any) => typeof lv?.location?.id === 'string' && fromGid(lv.location.id) === q.locationId,
+        )
+      : levels[0]
+    : undefined;
+  return {
+    variantId: node.id,
+    inventoryItemId:
+      typeof node.inventoryItem?.id === 'string' ? node.inventoryItem.id : undefined,
+    // 指定了 location 但找不到 → undefined（上层抛错）；未指定但无任何 level → 也 undefined。
+    locationId: typeof level?.location?.id === 'string' ? level.location.id : undefined,
   };
 }
 

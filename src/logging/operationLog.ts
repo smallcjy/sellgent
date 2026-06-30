@@ -18,7 +18,8 @@ export type OperationStatus =
   | 'failed'
   | 'rolledback'
   | 'unknown'
-  | 'refused';
+  | 'refused'
+  | 'reconciled';
 
 /** 一条操作日志记录。绝不含凭证（NF-3.1）。 */
 export interface OperationLogEntry {
@@ -42,6 +43,18 @@ export interface OperationLogEntry {
    * 本次写的策略裁决结果（v0.0.6 可选，NF-4.2）。便于事后追溯按什么强度放行。
    */
   decision?: Decision;
+  /**
+   * 对账条目（v0.3.0，§4.4）：本条 status==='reconciled' 时，指向被对账的原 unknown 条目 timestamp。
+   * 据此 load 侧计算原条目的最终态（不 in-place 改原条目，守 append-only 审计不可篡改）。
+   */
+  reconciledOf?: string;
+  /** 对账发生时间（v0.3.0）。仅 status==='reconciled' 条目有。 */
+  reconciledAt?: string;
+  /**
+   * 对账收敛后的实际态（executed/failed/unknown）（v0.3.0）。仅 status==='reconciled' 条目有；
+   * load / executedWrites 据此覆盖原 unknown 条目的最终态。
+   */
+  reconciledStatus?: OperationStatus;
 }
 
 /**
@@ -80,9 +93,25 @@ export class OperationLog {
     return out;
   }
 
-  /** 全部 status:'executed' 的写记录，按时间顺序（回滚 session 用，NF-1.4）。 */
+  /**
+   * 全部最终态为 'executed' 的写记录，按时间顺序（回滚 session 用，NF-1.4）。
+   *
+   * v0.3.0：据对账条目（status==='reconciled' + reconciledOf）修正原 unknown 条目的最终态——
+   * 原 unknown 被对账为 executed 才计入；被对账为 failed 则排除。对账条目本身不算独立写。
+   * 守 append-only：不 in-place 改原条目，最终态在读侧据 reconciledOf 计算（§4.4 / 说明②）。
+   */
   async executedWrites(): Promise<OperationLogEntry[]> {
-    return (await this.load()).filter((e) => e.status === 'executed');
+    const all = await this.load();
+    const reconciledTo = new Map<string, OperationStatus>(); // 原条目 ts → 对账后态
+    for (const e of all) {
+      if (e.status === 'reconciled' && e.reconciledOf)
+        reconciledTo.set(e.reconciledOf, e.reconciledStatus ?? 'unknown');
+    }
+    return all.filter((e) => {
+      if (e.status === 'reconciled') return false; // 对账条目本身不算独立写
+      const finalStatus = reconciledTo.get(e.timestamp) ?? e.status; // 被对账则取对账后态
+      return finalStatus === 'executed';
+    });
   }
 
   /** 最近一条 status:'executed' 写（回滚 last 用）；无则 null（验收 10）。 */

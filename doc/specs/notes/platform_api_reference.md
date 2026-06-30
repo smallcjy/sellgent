@@ -1,7 +1,7 @@
 # 平台 API 信息知识库
 
 > 状态：活文档（接新平台 / 升级 API 版本时更新）
-> 最后更新：2026-06-25
+> 最后更新：2026-06-30
 > 用途：各平台对接的 API 版本 / 文档入口 / 端点 / 鉴权形态的**单一事实来源**。适配器实现（`src/platform/<platform>/`）、需求规格、实现计划直接引用此表，避免版本 / URL 散落各处。
 > 边界声明：这是**适配器实现层**的对接细节，**不进内核 / 工具契约**（呼应 `build_vs_reuse_boundary.md`：循环 + 契约 + 管控自研，平台对接是外围实现）。凭证（token / Secret）只经环境变量注入，**绝不写入本文档或任何日志 / trace / 错误**（NF-3.1）。
 
@@ -28,12 +28,20 @@
 - **鉴权**：`X-Shopify-Access-Token` 请求头携带单一 admin token；token 只经环境变量（`SHOPIFY_ACCESS_TOKEN`）注入、只在组请求头时引用，**绝不进 body / 返回值 / 日志 / trace / 错误**（NF-3.1）。
 - **错误模型**：双层 —— 顶层 `errors[]`（鉴权 / 语法 / `THROTTLED` 限流，HTTP 可能仍 200）+ mutation `userErrors[]`（业务拒绝）。两层分别分类（见 `src/platform/shopify/errors.ts`）。
 - **限流**：cost-based（GraphQL query cost 漏桶），`THROTTLED` 顶层错误。读可退避；写命中一律 failed 不重试（at-most-once）。读 cost 漏桶退避留 v0.2.2。
+  - **`extensions.cost` 响应体形状（2026-04 官方文档核实，2026-06-25）**：每次响应（非错误时）带回 `extensions.cost = { requestedQueryCost, actualQueryCost, throttleStatus }`；`throttleStatus = { maximumAvailable, currentlyAvailable, restoreRate }`，漏桶语义——`maximumAvailable`=桶容量、`currentlyAvailable`=当前余量、`restoreRate`=**每秒**回填点数。单次 query cost 上限 1000 点。来源：https://shopify.dev/docs/api/usage/rate-limits（示例 JSON：`maximumAvailable:1000, currentlyAvailable:954, restoreRate:50`）。
+- **读列表分页（2026-04 官方文档核实，2026-06-25）**：`products` 等连接同时暴露 `nodes: [T!]!` 与 `edges{node}`（`nodes` 简写合法）；标准游标参数 `first`/`after`/`last`/`before`；`pageInfo` 含 `hasNextPage: Boolean!` / `hasPreviousPage: Boolean!` / `startCursor: String` / `endCursor: String`。游标分页（非页码）：`hasNextPage` 为真则取 `endCursor` 续拉。来源：https://shopify.dev/docs/api/admin-graphql/latest/queries/products 、.../objects/PageInfo。
 - **改价 / 改库存 mutation**（初值，v0.2.1 冒烟期核实后固化）：
   - 改价：`productVariantsBulkUpdate`（price 为 Money decimal 字符串）。
   - 改库存：`inventorySetQuantities`（绝对设值，绑 `inventoryItem` + `location`；2026-04 起可能需 `@idempotent` 指令）。
 - **来源**：Shopify 官方文档（https://shopify.dev/docs/apps 、https://shopify.dev/docs/api/admin），整理于 2026-06-25。详细字段事实基线见 `shopify_dev_roadmap_to_v0.3.0.md` §4。
+- **商品域多维度字段（variant / SKU / location，2026-04 官方文档核实，2026-06-30，v0.3.1 §1.1）**：
+  - `ProductVariant`：`id: ID!`（GID `gid://shopify/ProductVariant/<n>`）、`sku: String`（nullable，case-sensitive）、`price: Money!`（decimal 字符串）、`inventoryItem: InventoryItem!`。`Product.variants` 是标准游标分页连接（`first`/`after`/`last`/`before`）。来源：https://shopify.dev/docs/api/admin-graphql/latest/objects/ProductVariant 。
+  - `InventoryItem.inventoryLevels: InventoryLevelConnection!`（"quantities for each location"）——多 location 经此连接，标准游标分页 + `includeInactive`（默认 false）。每 level 带 `location`（`gid://shopify/Location/<n>`）+ `quantities(names:[...])`。来源：https://shopify.dev/docs/api/admin-graphql/latest/queries/inventoryItem 。
+  - `quantities` 有效名：`available` / `committed` / `incoming` / `on_hand` / `reserved`（`available`=扣除 committed/reserved 后可售、`on_hand`=物理在手）。本项目读 / 写用 `available`。
+  - `inventorySetQuantities` 输入 `InventorySetQuantitiesInput { name, reason, referenceDocumentUri, quantities[], ignoreCompareQuantity }`，每项 `{ inventoryItemId, locationId, quantity, compareQuantity? }`（绝对设值；`compareQuantity` 为 CAS 可选，本项目不用）。来源：https://shopify.dev/docs/api/admin-graphql/latest/mutations/inventorySetQuantities 。
+  - ⚠️ 留冒烟（运行时 / 文档无强制结论）：`@idempotent` 指令在 2026-04 dev store custom app 同步单写下是否强制（文档称必填，v0.2.1~v0.3.0 无 `@idempotent` 冒烟通过）；单 product 真实 variant 数 / 单 item 真实 location 数与是否需分页拉全；`on_hand` 在特定 store 的精确语义。
 
-> ⚠️ mutation 确切字段 / 价格单位 / 币种 / 库存 location 语义 / api 稳定版 / `@idempotent` 是否必填，须用真实 dev store 凭证冒烟核实后固化（v0.2.1 §10-4）。
+> ⚠️ 以下须用真实 dev store 凭证冒烟核实后固化（v0.2.1 §10-4 / v0.2.2 §10-2）：mutation 确切字段 / 价格单位 / 币种 / 库存 location 语义 / api 稳定版 / `@idempotent` 是否必填；`THROTTLED` 顶层错误体的**精确 JSON**（官方文档未给示例，仅文档化了 `extensions.cost` 形状）；page size 真实上限与 cost 实际数值。**已动笔期核实、无需冒烟的协议形态事实**：连接 `nodes`/`edges`/`pageInfo` 字段、`extensions.cost`/`throttleStatus` 字段名与单位（见上，2026-06-25 经 `api-doc-browser` 对 2026-04 官方文档核对）。
 
 ## 2. Mock（内存执行层）
 

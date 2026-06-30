@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile, rm, mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { OperationLog } from './operationLog.js';
+import { OperationLog, type OperationStatus } from './operationLog.js';
 
 test('append 写出 JSONL，目录自动创建', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'oplog-'));
@@ -38,7 +38,7 @@ test('append 写出 JSONL，目录自动创建', async () => {
 // ── v0.0.5 读能力 + rolledback 状态 ──
 
 function entry(
-  status: 'executed' | 'cancelled' | 'failed' | 'rolledback' | 'unknown' | 'refused',
+  status: OperationStatus,
   productId: string,
   before: unknown,
   after: unknown,
@@ -173,3 +173,74 @@ test('executedWrites / lastExecutedWrite 不含 unknown / refused（不进可回
   assert.equal((last!.toolCall.args as { productId: string }).productId, 'A');
   await rm(dir, { recursive: true, force: true });
 });
+
+// ── v0.3.0 对账条目 reconciled（§4.4 / 验收 V-14 / V-15）──
+
+test('reconciled 条目 append + load 据 reconciledOf 计算原 unknown 最终态', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'oplog-'));
+  const log = new OperationLog(join(dir, 'ops.jsonl'));
+  const unknownTs = '2026-06-29T00:00:00.000Z';
+  // 原 unknown 写条目。
+  await log.append({
+    timestamp: unknownTs,
+    rawInstruction: 'set A price 19.99',
+    toolCall: { name: 'update_price', args: { productId: 'A' } },
+    before: { price: 100, stock: 5 },
+    after: { price: 19.99, stock: 5, unconfirmed: true },
+    status: 'unknown',
+  });
+  // 对账收敛为 executed → append reconciled 条目（不 in-place 改原条目）。
+  await log.append({
+    timestamp: '2026-06-29T00:01:00.000Z',
+    rawInstruction: '',
+    toolCall: { name: 'reconcile', args: { reconciledOf: unknownTs } },
+    before: null,
+    after: null,
+    status: 'reconciled',
+    reconciledOf: unknownTs,
+    reconciledAt: '2026-06-29T00:01:00.000Z',
+    reconciledStatus: 'executed',
+  });
+
+  const all = await log.load();
+  assert.equal(all.length, 2); // 原 unknown 条目仍在（append-only，不被覆盖）
+  assert.equal(all[0].status, 'unknown'); // 原条目字节不变
+
+  // executedWrites 据 reconciledOf 把原 unknown 计入 executed。
+  const ew = await log.executedWrites();
+  assert.equal(ew.length, 1);
+  assert.equal((ew[0].toolCall.args as { productId: string }).productId, 'A');
+  assert.equal(ew[0].timestamp, unknownTs); // 计入的是原条目，不是 reconciled 条目
+  await rm(dir, { recursive: true, force: true });
+});
+
+test('对账收敛为 failed → 原 unknown 不计入 executedWrites', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'oplog-'));
+  const log = new OperationLog(join(dir, 'ops.jsonl'));
+  const unknownTs = '2026-06-29T00:00:00.000Z';
+  await log.append({
+    timestamp: unknownTs,
+    rawInstruction: 'set A price 19.99',
+    toolCall: { name: 'update_price', args: { productId: 'A' } },
+    before: { price: 100, stock: 5 },
+    after: { price: 19.99, stock: 5, unconfirmed: true },
+    status: 'unknown',
+  });
+  await log.append({
+    timestamp: '2026-06-29T00:01:00.000Z',
+    rawInstruction: '',
+    toolCall: { name: 'reconcile', args: { reconciledOf: unknownTs } },
+    before: null,
+    after: null,
+    status: 'reconciled',
+    reconciledOf: unknownTs,
+    reconciledAt: '2026-06-29T00:01:00.000Z',
+    reconciledStatus: 'failed',
+  });
+
+  const ew = await log.executedWrites();
+  assert.equal(ew.length, 0); // 对账为 failed，原 unknown 不计入
+  assert.equal(await log.lastExecutedWrite(), null);
+  await rm(dir, { recursive: true, force: true });
+});
+

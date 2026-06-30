@@ -28,6 +28,10 @@ function makeAdapter(over: { writeTimeoutMs?: number } = {}): ShopifyAdapter {
     timeoutMs: Number(process.env.SHOPIFY_TIMEOUT_MS ?? 10000),
     writeTimeoutMs: over.writeTimeoutMs ?? Number(process.env.SHOPIFY_WRITE_TIMEOUT_MS ?? 8000),
     retry: { maxRetries: 2, baseDelayMs: 500, maxDelayMs: 8000 },
+    // v0.2.2 只读批量：小 page size 便于冒烟核实分页（真实上限 / cost 字段形状，§10-2）。
+    rateLimit: { estimatedListPageCost: 50, maxReadConcurrency: 3, maxBackoffMs: 30_000 },
+    pagination: { defaultPageSize: Number(process.env.SHOPIFY_PAGE_SIZE ?? 50) },
+    onProgress: (info) => console.error('[smoke-list] progress:', JSON.stringify(info)),
   });
 }
 
@@ -44,6 +48,30 @@ test(
       console.error('[smoke] product:', JSON.stringify(product));
     } else {
       console.error('[smoke] reachable; item not found (null) — 安全态');
+    }
+  },
+);
+
+test(
+  'smoke：真实批量 / 全量 list 端到端可达（只读，无副作用，验收 1）',
+  { skip: hasCreds ? false : 'no SHOPIFY_SHOP / SHOPIFY_ACCESS_TOKEN; skipping live list smoke' },
+  async () => {
+    const adapter = makeAdapter();
+    // 只读全量：游标分页拉至 hasNextPage=false（核实 products 连接 / pageInfo / extensions.cost 形状）。
+    const all = await adapter.list();
+    assert.ok(Array.isArray(all));
+    for (const p of all) {
+      assert.equal(typeof p.id, 'string');
+      assert.equal(typeof p.price, 'number');
+      assert.equal(typeof p.stock, 'number');
+    }
+    console.error(`[smoke-list] fetched ${all.length} product(s) via cursor pagination`);
+    // 批量读指定（取前两个真实 id 回读）——动态并发池端到端。
+    if (all.length > 0) {
+      const ids = all.slice(0, 2).map((p) => p.id);
+      const batch = await adapter.list({ ids });
+      assert.equal(batch.length, ids.length);
+      console.error('[smoke-list] batch read by ids OK:', JSON.stringify(ids));
     }
   },
 );

@@ -1,0 +1,142 @@
+{
+  "_comment": "回归基线 fixture 集（v0.3.0，§4.6 / 验收 V-20）。token 一律 REDACTED、GID 固定占位，可安全提交。每个 key 是一个原始 GraphQL HTTP 响应 body（供 stub fetch 按序回放）。录制脚本 record.ts 在 env gate 下从真实 dev store 刷新这些 body 并强制脱敏。",
+
+  "product_ok": {
+    "data": {
+      "product": {
+        "id": "gid://shopify/Product/PLACEHOLDER1",
+        "title": "Fixture Tee",
+        "variants": {
+          "nodes": [
+            {
+              "id": "gid://shopify/ProductVariant/PLACEHOLDER11",
+              "price": "20.00",
+              "inventoryItem": {
+                "id": "gid://shopify/InventoryItem/PLACEHOLDER21",
+                "inventoryLevels": {
+                  "nodes": [
+                    {
+                      "location": { "id": "gid://shopify/Location/PLACEHOLDER31" },
+                      "quantities": [{ "name": "available", "quantity": 5 }]
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+
+  "product_after_price_999": {
+    "data": {
+      "product": {
+        "id": "gid://shopify/Product/PLACEHOLDER1",
+        "title": "Fixture Tee",
+        "variants": {
+          "nodes": [
+            {
+              "id": "gid://shopify/ProductVariant/PLACEHOLDER11",
+              "price": "9.99",
+              "inventoryItem": {
+                "id": "gid://shopify/InventoryItem/PLACEHOLDER21",
+                "inventoryLevels": {
+                  "nodes": [
+                    {
+                      "location": { "id": "gid://shopify/Location/PLACEHOLDER31" },
+                      "quantities": [{ "name": "available", "quantity": 5 }]
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+
+  "product_null": { "data": { "product": null } },
+
+  "price_ok": {
+    "data": {
+      "productVariantsBulkUpdate": {
+        "productVariants": [{ "id": "gid://shopify/ProductVariant/PLACEHOLDER11", "price": "9.99" }],
+        "userErrors": []
+      }
+    }
+  },
+
+  "price_user_error": {
+    "data": {
+      "productVariantsBulkUpdate": {
+        "productVariants": [],
+        "userErrors": [{ "field": ["price"], "message": "Price must be positive" }]
+      }
+    }
+  },
+
+  "stock_ok": {
+    "data": {
+      "inventorySetQuantities": {
+        "inventoryAdjustmentGroup": { "id": "gid://shopify/InventoryAdjustmentGroup/PLACEHOLDERg1" },
+        "userErrors": []
+      }
+    }
+  },
+
+  "err_access_denied": {
+    "errors": [{ "message": "access denied", "extensions": { "code": "ACCESS_DENIED" } }]
+  },
+
+  "err_throttled": {
+    "errors": [{ "message": "Throttled", "extensions": { "code": "THROTTLED" } }]
+  },
+
+  "err_internal_server_error": {
+    "errors": [{ "message": "internal error", "extensions": { "code": "INTERNAL_SERVER_ERROR" } }]
+  },
+
+  "err_max_cost_exceeded": {
+    "errors": [{ "message": "Query cost too high", "extensions": { "code": "MAX_COST_EXCEEDED" } }]
+  },
+
+  "err_shop_inactive": {
+    "errors": [{ "message": "shop inactive", "extensions": { "code": "SHOP_INACTIVE" } }]
+  },
+
+  "err_unknown_code": {
+    "errors": [{ "message": "new platform error", "extensions": { "code": "SOME_NEW_CODE" } }]
+  },
+
+  "list_page1": {
+    "data": {
+      "products": {
+        "nodes": [
+          {
+            "id": "gid://shopify/Product/PLACEHOLDER1",
+            "title": "Fixture Tee",
+            "variants": { "nodes": [{ "id": "gid://shopify/ProductVariant/PLACEHOLDER11", "price": "20.00" }] }
+          }
+        ],
+        "pageInfo": { "hasNextPage": true, "endCursor": "REDACTED_CURSOR_1" }
+      }
+    }
+  },
+
+  "list_page2_last": {
+    "data": {
+      "products": {
+        "nodes": [
+          {
+            "id": "gid://shopify/Product/PLACEHOLDER2",
+            "title": "Fixture Mug",
+            "variants": { "nodes": [{ "id": "gid://shopify/ProductVariant/PLACEHOLDER12", "price": "8.00" }] }
+          }
+        ],
+        "pageInfo": { "hasNextPage": false, "endCursor": null }
+      }
+    }
+  }
+}
