@@ -1,0 +1,110 @@
+{
+  "_comment": "订单/履约回归基线 fixture 集（v0.3.2 CP12，§3 R-O01~R-O04）。token 一律不出现（订单 body 天然不含 token）、GID 用固定占位数字，可安全提交。每个 key 是一个原始 GraphQL HTTP 响应 body（供 stub fetch 按序回放），与商品线 regression.json 同一约定：手工构造、不联网、不经 record.ts（订单线暂不接录制脚本，因 fixture 结构简单且手工可控，未来若接可复用 record.ts 同一脱敏规则）。",
+
+  "order_unfulfilled": {
+    "data": {
+      "order": {
+        "id": "gid://shopify/Order/5001",
+        "name": "#2001",
+        "createdAt": "2026-06-28T09:00:00Z",
+        "displayFulfillmentStatus": "UNFULFILLED",
+        "cancelledAt": null,
+        "totalPriceSet": { "shopMoney": { "amount": "59.00", "currencyCode": "USD" } },
+        "lineItems": { "nodes": [{ "id": "gid://shopify/LineItem/9001", "title": "Fixture Tee", "quantity": 1, "sku": "SKU-FIX-1" }] },
+        "fulfillmentOrders": { "nodes": [{ "id": "gid://shopify/FulfillmentOrder/7001", "status": "OPEN" }] }
+      }
+    }
+  },
+
+  "order_fulfilled_after": {
+    "data": {
+      "order": {
+        "id": "gid://shopify/Order/5001",
+        "name": "#2001",
+        "createdAt": "2026-06-28T09:00:00Z",
+        "displayFulfillmentStatus": "FULFILLED",
+        "cancelledAt": null,
+        "totalPriceSet": { "shopMoney": { "amount": "59.00", "currencyCode": "USD" } },
+        "lineItems": { "nodes": [{ "id": "gid://shopify/LineItem/9001", "title": "Fixture Tee", "quantity": 1, "sku": "SKU-FIX-1" }] },
+        "fulfillmentOrders": { "nodes": [{ "id": "gid://shopify/FulfillmentOrder/7001", "status": "CLOSED" }] }
+      }
+    }
+  },
+
+  "order_already_fulfilled": {
+    "data": {
+      "order": {
+        "id": "gid://shopify/Order/5002",
+        "name": "#2002",
+        "createdAt": "2026-06-27T09:00:00Z",
+        "displayFulfillmentStatus": "FULFILLED",
+        "cancelledAt": null,
+        "totalPriceSet": { "shopMoney": { "amount": "20.00", "currencyCode": "USD" } },
+        "lineItems": { "nodes": [{ "id": "gid://shopify/LineItem/9002", "title": "Fixture Mug", "quantity": 1, "sku": "SKU-FIX-2" }] },
+        "fulfillmentOrders": { "nodes": [{ "id": "gid://shopify/FulfillmentOrder/7002", "status": "CLOSED" }] }
+      }
+    }
+  },
+
+  "fulfillment_created": {
+    "data": {
+      "fulfillmentCreate": {
+        "fulfillment": { "id": "gid://shopify/Fulfillment/8001", "status": "SUCCESS" },
+        "userErrors": []
+      }
+    }
+  },
+
+  "fulfillment_already": {
+    "data": {
+      "fulfillmentCreate": {
+        "fulfillment": null,
+        "userErrors": [{ "field": ["fulfillment_order_id"], "message": "Fulfillment order already fulfilled or cancelled" }]
+      }
+    }
+  },
+
+  "orders_page_unfulfilled": {
+    "data": {
+      "orders": {
+        "nodes": [
+          {
+            "id": "gid://shopify/Order/5001",
+            "name": "#2001",
+            "createdAt": "2026-06-28T09:00:00Z",
+            "displayFulfillmentStatus": "UNFULFILLED",
+            "cancelledAt": null,
+            "totalPriceSet": { "shopMoney": { "amount": "59.00", "currencyCode": "USD" } },
+            "lineItems": { "nodes": [{ "id": "gid://shopify/LineItem/9001", "title": "Fixture Tee", "quantity": 1, "sku": "SKU-FIX-1" }] },
+            "fulfillmentOrders": { "nodes": [{ "id": "gid://shopify/FulfillmentOrder/7001", "status": "OPEN" }] }
+          }
+        ],
+        "pageInfo": { "hasNextPage": false, "endCursor": null }
+      }
+    }
+  },
+
+  "orders_list_page1": {
+    "data": {
+      "orders": {
+        "nodes": [
+          {
+            "id": "gid://shopify/Order/5003",
+            "name": "#2003",
+            "createdAt": "2026-06-26T09:00:00Z",
+            "displayFulfillmentStatus": "UNFULFILLED",
+            "cancelledAt": null,
+            "totalPriceSet": { "shopMoney": { "amount": "10.00", "currencyCode": "USD" } },
+            "lineItems": { "nodes": [{ "id": "gid://shopify/LineItem/9003", "title": "Fixture Cap", "quantity": 1, "sku": "SKU-FIX-3" }] },
+            "fulfillmentOrders": { "nodes": [{ "id": "gid://shopify/FulfillmentOrder/7003", "status": "OPEN" }] }
+          }
+        ],
+        "pageInfo": { "hasNextPage": true, "endCursor": "REDACTED_ORDERS_CURSOR_1" }
+      }
+    }
+  },
+
+  "orders_list_page2_fail": {
+    "errors": [{ "message": "access denied", "extensions": { "code": "ACCESS_DENIED" } }]
+  }
+}

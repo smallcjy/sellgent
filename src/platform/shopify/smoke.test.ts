@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { ShopifyAdapter } from './adapter.js';
+import { ShopifyOrderAdapter } from './orderAdapter.js';
 import { UnknownWriteError } from '../writeOutcome.js';
 
 /**
@@ -73,6 +74,88 @@ test(
       assert.equal(batch.length, ids.length);
       console.error('[smoke-list] batch read by ids OK:', JSON.stringify(ids));
     }
+  },
+);
+
+/**
+ * 订单冒烟（v0.3.2 CP12，验收 V-16）—— 沿用商品线同一 env gate（SHOPIFY_SHOP / SHOPIFY_ACCESS_TOKEN）。
+ * 只读：listOrders / getOrder 端到端核实 orders 连接 / pageInfo / 状态过滤下推真实生效。
+ */
+function makeOrderAdapter(over: { writeTimeoutMs?: number } = {}): ShopifyOrderAdapter {
+  return new ShopifyOrderAdapter({
+    shop: shop!,
+    accessToken: accessToken!,
+    apiVersion: process.env.SHOPIFY_API_VERSION ?? '2026-04',
+    timeoutMs: Number(process.env.SHOPIFY_TIMEOUT_MS ?? 10000),
+    writeTimeoutMs: over.writeTimeoutMs ?? Number(process.env.SHOPIFY_WRITE_TIMEOUT_MS ?? 8000),
+    retry: { maxRetries: 2, baseDelayMs: 500, maxDelayMs: 8000 },
+    rateLimit: { estimatedListPageCost: 50, maxBackoffMs: 30_000 },
+    pagination: { defaultPageSize: Number(process.env.SHOPIFY_PAGE_SIZE ?? 50) },
+    onProgress: (info) => console.error('[smoke-orders] progress:', JSON.stringify(info)),
+  });
+}
+
+test(
+  'smoke：真实订单只读端到端可达（listOrders + 状态过滤下推，只读，无副作用，验收 1/2）',
+  { skip: hasCreds ? false : 'no SHOPIFY_SHOP / SHOPIFY_ACCESS_TOKEN; skipping live order-read smoke' },
+  async () => {
+    const orderAdapter = makeOrderAdapter();
+    // 只读全量（小上限即止，避免真实店订单量大时冒烟过慢）：核实 orders 连接 / pageInfo 形状。
+    const all = await orderAdapter.listOrders({ limit: 5 });
+    assert.ok(Array.isArray(all));
+    for (const o of all) {
+      assert.equal(typeof o.id, 'string');
+      assert.equal(typeof o.name, 'string');
+      assert.ok(['unfulfilled', 'partial', 'fulfilled', 'on_hold', 'cancelled'].includes(o.status));
+    }
+    console.error(`[smoke-orders] fetched ${all.length} order(s)`);
+    // 状态过滤下推真实核实：unfulfilled 过滤后返回的订单均非 fulfilled/cancelled（真实店语义核实）。
+    const unfulfilled = await orderAdapter.listOrders({ status: 'unfulfilled', limit: 5 });
+    for (const o of unfulfilled) {
+      assert.notEqual(o.status, 'fulfilled');
+      assert.notEqual(o.status, 'cancelled');
+    }
+    console.error(`[smoke-orders] unfulfilled filter returned ${unfulfilled.length} order(s)`);
+    // 按 id 回读（若有真实订单）——单订单 query 端到端。
+    if (all.length > 0) {
+      const one = await orderAdapter.getOrder(all[0].id);
+      assert.ok(one === null || one.id === all[0].id);
+      console.error('[smoke-orders] getOrder by id OK:', all[0].id);
+    }
+  },
+);
+
+/**
+ * 真实履约写冒烟（v0.3.2 CP12，验收 V-16）——**受额外显式 opt-in 保护**（不同于商品改价可即时 undo，
+ * 履约在平台侧不可逆：fulfillmentCancel 是新写而非撤销，会再开一张履约单，绝非幂等还原）。
+ *
+ * 默认（即便有凭证）也不自动对真实订单发履约——只做只读核实「存在可履约订单」，并在注释里
+ * 说明手动履约冒烟的触发方式。仅当 SHOPIFY_SMOKE_ORDER（真实未履约订单 id）+ SMOKE_ALLOW_FULFILLMENT=1
+ * 同时显式设置才真正调用 fulfillOrder（一次性真实发货，测试者须自行承担该副作用）。
+ *
+ * 用法（PowerShell，仅本地手动、明确知晓会真实发货时才设）：
+ *   $env:SHOPIFY_SHOP="..."; $env:SHOPIFY_ACCESS_TOKEN="..."; $env:SHOPIFY_SMOKE_ORDER="真实未履约订单 id";
+ *   $env:SMOKE_ALLOW_FULFILLMENT="1"; npm test
+ */
+const smokeOrderId = process.env.SHOPIFY_SMOKE_ORDER;
+const fulfillmentSmokeOn = hasCreds && !!smokeOrderId && process.env.SMOKE_ALLOW_FULFILLMENT === '1';
+
+test(
+  'smoke：真实履约（不可逆真实写，须显式 SMOKE_ALLOW_FULFILLMENT=1 才跑，验收 2）',
+  {
+    skip: fulfillmentSmokeOn
+      ? false
+      : 'set SHOPIFY_SHOP/SHOPIFY_ACCESS_TOKEN/SHOPIFY_SMOKE_ORDER + SMOKE_ALLOW_FULFILLMENT=1 to run real (irreversible) fulfillment smoke — intentionally NOT run by default to avoid shipping a real order on every smoke run',
+  },
+  async () => {
+    const orderAdapter = makeOrderAdapter();
+    const id = smokeOrderId!;
+    const before = await orderAdapter.getOrder(id);
+    assert.ok(before, 'fulfillment smoke requires an existing test order');
+    assert.notEqual(before!.status, 'fulfilled'); // 须是未履约测试订单，避免误重复履约
+    const after = await orderAdapter.fulfillOrder(id); // ★ 真实不可逆写：立刻实际发货
+    assert.equal(after.status, 'fulfilled');
+    console.error('[smoke-fulfillment] fulfilled order', id, '-> status', after.status);
   },
 );
 
