@@ -4,6 +4,7 @@ import { updatePriceTool } from './updatePrice.js';
 import { updateStockTool } from './updateStock.js';
 import { listProductsTool } from './listProducts.js';
 import { findProductsTool } from '../domain/intent/findProducts.js';
+import { findOrdersTool } from '../domain/intent/orderIntent.js';
 import { queryOrderTool } from './queryOrder.js';
 import { listOrdersTool } from './listOrders.js';
 import { fulfillOrderTool } from './fulfillOrder.js';
@@ -19,6 +20,7 @@ export function buildRegistry(): ToolRegistry {
   registry.register(queryOrderTool); // v0.3.2：单笔订单查询（kind:read）
   registry.register(listOrdersTool); // v0.3.2：列订单 + 状态 / 时间过滤（kind:read）
   registry.register(fulfillOrderTool); // v0.3.2：履约订单（kind:write，baseRisk:high，MOAT 守护）
+  registry.register(findOrdersTool); // v0.3.2：领域筛选订单 + 履约候选规划（kind:read，零写能力）
   return registry;
 }
 

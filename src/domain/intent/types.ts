@@ -48,6 +48,6 @@ export interface BulkAction {
 
 /** 拆解产出的一个工具调用意图（工具名 + 入参；落地由内核写通路负责）。 */
 export interface PlannedToolCall {
-  name: 'update_price' | 'update_stock';
+  name: 'update_price' | 'update_stock' | 'fulfill_order';
   args: Record<string, unknown>;
 }
