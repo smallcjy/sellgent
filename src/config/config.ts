@@ -31,6 +31,25 @@ export interface Config {
   platform: PlatformChoice;
   /** Shopify 接入配置（v0.2.1，§4.6）。凭证缺失回退 Mock。 */
   shopify: ShopifyConfig;
+  /** 订单线运行参数（v0.3.2，§4.6）。只含读侧分页 / 默认筛选窗——绝不含门控削弱开关（NF-7.4）。 */
+  order: OrderConfig;
+}
+
+/**
+ * 订单线配置（v0.3.2，NF-7.4）。
+ *
+ * 只含**只读**侧的初值：列订单游标分页页大小、默认筛选时间窗（天）——都是安全的运行参数。
+ * 绝不含任何「关闭确认门 / 跳过 gate / 履约免确认」开关：履约是内核红线（fulfill_order
+ * baseRisk 恒 high + 硬门后置改写），Config 物理上引用不到它（NF-7.4 / 不变量 2）。
+ */
+export interface OrderConfig {
+  /** 列订单 query 的分页页大小初值（下推适配器；缺省偏保守）。 */
+  defaultPageSize: number;
+  /**
+   * 订单筛选的默认时间窗（天）：未显式给 since 时的默认回看窗口初值。缺省 30。
+   * 只影响只读列举 / 筛选范围，绝不影响写通路 / 确认门。
+   */
+  defaultFilterWindowDays: number;
 }
 
 /**
@@ -215,6 +234,12 @@ export function loadConfig(): Config {
         variantsFirst: numberEnv('SHOPIFY_VARIANTS_PAGE_SIZE', 50),
         levelsFirst: numberEnv('SHOPIFY_LOCATIONS_PAGE_SIZE', 20),
       },
+    },
+    // v0.3.2 订单线运行参数：只读分页页大小 + 默认筛选时间窗。缺省偏保守，非法值回退默认（NF-2.x）。
+    // 绝不在此（或别处）新增任何「禁用硬门 / 关闭确认 / 履约免确认」字段（NF-7.4 / 不变量 2）。
+    order: {
+      defaultPageSize: numberEnv('ORDER_PAGE_SIZE', 50),
+      defaultFilterWindowDays: numberEnv('ORDER_DEFAULT_FILTER_WINDOW_DAYS', 30),
     },
   };
 }

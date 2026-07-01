@@ -5,10 +5,13 @@ import { MockProductStore } from './mock/mockProductStore.js';
 import { MockOrderStore } from './mock/mockOrderStore.js';
 import { ShopifyAdapter } from './platform/shopify/adapter.js';
 import type { ProgressInfo } from './platform/shopify/adapter.js';
+import { ShopifyOrderAdapter } from './platform/shopify/orderAdapter.js';
+import type { OrderProgressInfo } from './platform/shopify/orderAdapter.js';
 import { ReconcilingOperationLog } from './platform/shopify/reconcileWiring.js';
 import { fetchShopifyToken } from './platform/shopify/token.js';
 import { setEnv } from './env/writter.js';
 import type { ProductStore } from './domain/productStore.js';
+import type { OrderStore } from './domain/orderStore.js';
 import { OperationLog } from './logging/operationLog.js';
 import { JsonlSessionStore } from './session/jsonlSessionStore.js';
 import { makeDefaultPolicy, makeLenientPolicy } from './agent/policy.js';
@@ -44,6 +47,7 @@ async function main(): Promise<void> {
   };
 
   let store: ProductStore;
+  let orderStore: OrderStore;
   let storeLabel: string;
   let log: OperationLog;
   switch (config.platform) {
@@ -84,9 +88,28 @@ async function main(): Promise<void> {
         });
         reconcilingLog.attachAdapter(adapter); // 接线：unknown append → 排入该适配器待对账队列
         store = adapter;
+        // v0.3.2 订单线：凭证齐全用真实订单适配器（共用同一店铺凭证 / API 版本）。
+        // 读走真实 query（游标分页 + cost 限流），履约走真实 mutation（不变量 6，写不重试）。
+        orderStore = new ShopifyOrderAdapter({
+          shop: config.shopify.shop,
+          accessToken: config.shopify.accessToken,
+          apiVersion: config.shopify.apiVersion,
+          timeoutMs: config.shopify.timeoutMs,
+          writeTimeoutMs: config.shopify.writeTimeoutMs,
+          retry: config.shopify.retry,
+          // 只读列表限流 / 分页（订单适配器只用 estimatedListPageCost / maxBackoffMs + 页大小）。
+          rateLimit: {
+            estimatedListPageCost: config.shopify.rateLimit.estimatedListPageCost,
+            maxBackoffMs: config.shopify.rateLimit.maxBackoffMs,
+          },
+          pagination: { defaultPageSize: config.order.defaultPageSize },
+          // 脱敏进度：只透出页码 / 退避（绝不带 cursor / cost / token，NF-4.1 / 不变量 5）。
+          onProgress: (info) => ui.onNotice(orderProgressText(info)),
+        });
         storeLabel = 'real(shopify)';
       } else {
         store = await makeMock();
+        orderStore = new MockOrderStore(); // 凭证缺失同商品线安全回退（NF-2.6 / 验收 7）
         log = new OperationLog(config.logFile);
         storeLabel = 'mock(shopify creds missing)'; // 凭证缺失安全回退（NF-2.6 / 验收 7）
       }
@@ -94,6 +117,7 @@ async function main(): Promise<void> {
     }
     default: {
       store = await makeMock();
+      orderStore = new MockOrderStore();
       log = new OperationLog(config.logFile);
       storeLabel = 'mock';
     }
@@ -130,9 +154,9 @@ async function main(): Promise<void> {
     {
       llm: new OpenAiClient({ ...config.llm, retry: config.retry }),
       registry: buildRegistry(),
-      // v0.3.2 领域无关薄接缝：执行层依赖包。商品线为选中的 store（真实 / Mock）；
-      // 订单线当前用 MockOrderStore 占位（本版无订单写工具经此；完整装配 / 回退在 CP11）。
-      stores: { product: store, order: new MockOrderStore() },
+      // v0.3.2 领域无关薄接缝：执行层依赖包。商品线 / 订单线各为选中的实现（真实 / Mock），
+      // 由上面 switch 按 platform + 凭证齐全统一裁决（凭证缺失两条线一起回退 Mock，NF-2.6）。
+      stores: { product: store, order: orderStore },
       log,
       ask: cli.ask,
       ui,
@@ -169,6 +193,22 @@ function progressText(info: ProgressInfo): string {
     case 'page':
     default:
       return `Fetching products (page ${info.page})…`;
+  }
+}
+
+/**
+ * 脱敏订单适配器进度信息 → 英文文案（v0.3.2，NF-4.1）。
+ * 只透出页码 / 退避态——绝不带 cursor / cost / token / 原始错误码（不变量 5）。
+ */
+function orderProgressText(info: OrderProgressInfo): string {
+  switch (info.kind) {
+    case 'throttled':
+      return 'Shopify rate limited, backing off…';
+    case 'page_retry':
+      return `Network hiccup, retrying page ${info.page}…`;
+    case 'page':
+    default:
+      return `Fetching orders (page ${info.page})…`;
   }
 }
 

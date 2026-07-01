@@ -233,3 +233,46 @@ test('shopify：rateLimit / pagination 可经环境变量注入；非法值回�
     },
   );
 });
+
+// ── v0.3.2 订单线运行参数（实现计划 §4.6 / NF-7.4）──
+
+test('order：默认值（ORDER_* 缺省 → pageSize 50 / window 30 天）', () => {
+  withEnv(
+    { ...BASE, ORDER_PAGE_SIZE: undefined, ORDER_DEFAULT_FILTER_WINDOW_DAYS: undefined },
+    () => {
+      const o = loadConfig().order;
+      assert.equal(o.defaultPageSize, 50);
+      assert.equal(o.defaultFilterWindowDays, 30);
+    },
+  );
+});
+
+test('order：可经环境变量注入；非法值回退默认', () => {
+  withEnv(
+    { ...BASE, ORDER_PAGE_SIZE: '25', ORDER_DEFAULT_FILTER_WINDOW_DAYS: 'nope' },
+    () => {
+      const o = loadConfig().order;
+      assert.equal(o.defaultPageSize, 25);
+      assert.equal(o.defaultFilterWindowDays, 30); // 非法回退
+    },
+  );
+});
+
+test('order 段无任何禁用硬门 / 履约免确认字段（NF-7.4 / 不变量结构守护）', () => {
+  withEnv({ ...BASE }, () => {
+    const o = loadConfig().order;
+    // 订单段只含只读分页 / 筛选窗——穷举键名，无任何门控削弱 / 履约免确认开关。
+    assert.deepEqual(Object.keys(o).sort(), ['defaultFilterWindowDays', 'defaultPageSize'].sort());
+    const serialized = JSON.stringify(o).toLowerCase();
+    for (const forbidden of [
+      'disablegate',
+      'skipconfirm',
+      'bypassgate',
+      'autofulfill',
+      'fulfillwithoutconfirm',
+      'autoapprove',
+    ]) {
+      assert.ok(!serialized.includes(forbidden), `order must not contain: ${forbidden}`);
+    }
+  });
+});

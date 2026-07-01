@@ -41,10 +41,18 @@ export class Cli {
           console.log(`\nAssistant: ${t}`);
         }
       },
-      onToolCall: (name, args) =>
-        console.log(`\n[tool call] ${name} ${JSON.stringify(args)}`),
-      onToolResult: (name, summary) =>
-        console.log(`[result] ${name} → ${summary}`),
+      onToolCall: (name, args) => {
+        console.log(`\n[tool call] ${name} ${JSON.stringify(args)}`);
+        // 履约不可逆：在确认门弹出前，先给一个显眼的一次性警示（display-only，不改控制流）。
+        if (name === 'fulfill_order') {
+          console.log(this.fulfillmentWarning(args));
+        }
+      },
+      onToolResult: (name, summary) => {
+        // 订单类工具结果尝试英文友好呈现；无法解析则回退原样（display-only，NF-4.1）。
+        const pretty = this.renderToolResult(name, summary);
+        console.log(pretty ?? `[result] ${name} → ${summary}`);
+      },
       onRetry: ({ attempt, max, delayMs, reason }) =>
         console.log(
           `\n[retry] attempt ${attempt}/${max} (${reason}), retrying in ${(
@@ -53,6 +61,102 @@ export class Cli {
         ),
       onNotice: (t) => console.log(`\n[notice] ${t}`),
     };
+  }
+
+  /**
+   * 履约不可逆警示（v0.3.2，display-only，NF-4.1）。在确认门弹出前先给一个显眼的一次性提示，
+   * 让用户在读到 (y/N) 之前就明白「发货一旦确认无法撤销」。纯呈现——不改任何控制流 / 确认强度。
+   */
+  private fulfillmentWarning(args: unknown): string {
+    const orderId =
+      args && typeof args === 'object' && 'orderId' in args
+        ? String((args as { orderId: unknown }).orderId)
+        : '(unknown)';
+    const line = '!'.repeat(50);
+    return [
+      line,
+      `!!  IRREVERSIBLE ACTION: fulfilling / shipping order ${orderId}`,
+      '!!  Once shipped, this CANNOT be undone (no rollback).',
+      '!!  Confirm carefully at the prompt below.',
+      line,
+    ].join('\n');
+  }
+
+  /**
+   * 订单类工具结果的英文友好呈现（v0.3.2，display-only）。解析 JSON 结果，把订单
+   * 状态 / 金额 / 行项渲染成可读文本；非订单工具或无法解析时返回 null（调用方回退原样）。
+   * 纯呈现层——绝不改控制流 / 不触 store（NF-4.1）。
+   */
+  private renderToolResult(name: string, summary: string): string | null {
+    if (name !== 'query_order' && name !== 'list_orders' && name !== 'find_orders') {
+      return null;
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(summary);
+    } catch {
+      return null; // 非 JSON（如 "Failed: …"）→ 回退原样
+    }
+
+    if (name === 'query_order') {
+      if (parsed && typeof parsed === 'object' && (parsed as { found?: boolean }).found === false) {
+        const oid = (parsed as { orderId?: string }).orderId ?? '(unknown)';
+        return `[result] query_order → Order ${oid} not found.`;
+      }
+      return `[result] query_order →\n${this.formatOrder(parsed)}`;
+    }
+
+    // list_orders → Order[]；find_orders → { count, candidates: Order[] }
+    const orders =
+      name === 'find_orders'
+        ? ((parsed as { candidates?: unknown[] }).candidates ?? [])
+        : (parsed as unknown[]);
+    if (!Array.isArray(orders)) return null;
+    if (orders.length === 0) {
+      return `[result] ${name} → No matching orders.`;
+    }
+    const lines = orders.map((o) => `  • ${this.formatOrderLine(o)}`);
+    return `[result] ${name} → ${orders.length} order(s):\n${lines.join('\n')}`;
+  }
+
+  /** 单行订单摘要：订单号 · 状态 · 金额（display-only）。 */
+  private formatOrderLine(o: unknown): string {
+    if (!o || typeof o !== 'object') return String(o);
+    const r = o as {
+      name?: string;
+      id?: string;
+      status?: string;
+      total?: { amount?: string; currency?: string };
+    };
+    const label = r.name ?? r.id ?? '(order)';
+    const money = r.total ? `${r.total.amount ?? '?'} ${r.total.currency ?? ''}`.trim() : '';
+    return `${label}  [${r.status ?? 'unknown'}]${money ? `  ${money}` : ''}`;
+  }
+
+  /** 多行订单详情：摘要 + 行项 + 履约单元（display-only）。 */
+  private formatOrder(o: unknown): string {
+    if (!o || typeof o !== 'object') return String(o);
+    const r = o as {
+      lineItems?: Array<{ title?: string; quantity?: number; sku?: string }>;
+      fulfillmentUnits?: Array<{ id?: string; status?: string }>;
+    };
+    const out: string[] = [`  ${this.formatOrderLine(o)}`];
+    const items = r.lineItems ?? [];
+    if (items.length > 0) {
+      out.push('  Items:');
+      for (const it of items) {
+        const sku = it.sku ? ` (${it.sku})` : '';
+        out.push(`    - ${it.quantity ?? '?'} × ${it.title ?? '(item)'}${sku}`);
+      }
+    }
+    const units = r.fulfillmentUnits ?? [];
+    if (units.length > 0) {
+      out.push('  Fulfillment units:');
+      for (const u of units) {
+        out.push(`    - ${u.id ?? '(unit)'}: ${u.status ?? 'unknown'}`);
+      }
+    }
+    return out.join('\n');
   }
 
   /**
