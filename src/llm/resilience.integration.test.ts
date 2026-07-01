@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { Agent, type AgentUI } from '../agent/loop.js';
 import type { ToolCall } from '../agent/types.js';
 import { MockProductStore } from '../mock/mockProductStore.js';
+import { MockOrderStore } from '../mock/mockOrderStore.js';
 import { buildRegistry } from '../tools/index.js';
 import { OperationLog, type OperationLogEntry } from '../logging/operationLog.js';
 import {
@@ -74,7 +75,7 @@ async function setup(llm: LlmClient, ask: () => Promise<string> = async () => 'y
   const agent = new Agent({
     llm,
     registry: buildRegistry(),
-    store,
+    stores: { product: store, order: new MockOrderStore() },
     log,
     ask,
     ui,

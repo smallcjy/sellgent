@@ -9,6 +9,7 @@ import type { AgentUI } from '../agent/loop.js';
 import type { LlmClient, LlmResponse } from '../llm/client.js';
 import type { ToolCall } from '../agent/types.js';
 import { MockProductStore } from '../mock/mockProductStore.js';
+import { MockOrderStore } from '../mock/mockOrderStore.js';
 import { buildRegistry } from '../tools/index.js';
 import { OperationLog, type OperationLogEntry } from '../logging/operationLog.js';
 import type { SessionStore } from '../session/sessionStore.js';
@@ -107,7 +108,7 @@ async function makeDeps(opts: {
   const deps: KernelDeps = {
     llm: new StubLlm(opts.script),
     registry: buildRegistry(),
-    store,
+    stores: { product: store, order: new MockOrderStore() },
     log,
     ask: opts.ask ?? (async () => 'n'),
     ui: silentUI(),

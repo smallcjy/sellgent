@@ -9,6 +9,7 @@ import { Agent, type AgentUI } from '../agent/loop.js';
 import type { LlmClient, LlmResponse } from '../llm/client.js';
 import type { ToolCall } from '../agent/types.js';
 import { MockProductStore } from '../mock/mockProductStore.js';
+import { MockOrderStore } from '../mock/mockOrderStore.js';
 import { buildRegistry } from '../tools/index.js';
 import { OperationLog, type OperationLogEntry } from '../logging/operationLog.js';
 import type { SessionStore } from '../session/sessionStore.js';
@@ -110,7 +111,7 @@ async function makeDeps(opts: {
   const deps: KernelDeps = {
     llm: new StubLlm(opts.script),
     registry: buildRegistry(),
-    store,
+    stores: { product: store, order: new MockOrderStore() },
     log,
     ask: opts.ask ?? (async () => 'n'),
     ui: silentUI(),
@@ -165,7 +166,7 @@ test('门面不改语义（验收 3）：经 Kernel.run 与直接 agent.runTurn 
   const agent = new Agent({
     llm: b.deps.llm,
     registry: b.deps.registry,
-    store: b.deps.store,
+    stores: b.deps.stores,
     log: b.deps.log,
     ask: b.deps.ask,
     ui: b.deps.ui,

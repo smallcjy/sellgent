@@ -56,8 +56,8 @@ export const findProductsTool: Tool<Args> = {
     },
     additionalProperties: false,
   },
-  async handler(args, store) {
-    const all = await store.list(); // 只读拉全量（适配器内分页 / 限流，领域层不碰）
+  async handler(args, stores) {
+    const all = await stores.product.list(); // 只读拉全量（适配器内分页 / 限流，领域层不碰）
     const candidates = filterCandidates(all, args); // 确定性筛选纯函数
     // 返回候选 + 可读建议（LLM 据此发既有写工具；这里绝不调 store 写，不变量 1）。
     return JSON.stringify({ count: candidates.length, candidates });

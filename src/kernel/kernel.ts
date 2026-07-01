@@ -23,7 +23,11 @@ export interface KernelDeps {
   // ── Agent 循环所需（透传给 AgentDeps，语义不变）──
   llm: AgentDeps['llm'];
   registry: AgentDeps['registry'];
-  store: AgentDeps['store'];
+  /**
+   * 执行层依赖包（v0.3.2：store → stores，领域无关薄接缝）。
+   * 商品适配边界仍是 stores.product；RollbackService 仍只用商品线（stores.product）。
+   */
+  stores: AgentDeps['stores'];
   log: AgentDeps['log'];
   ask: AgentDeps['ask'];
   ui: AgentUI;
@@ -108,7 +112,7 @@ export function createKernel(
   const agent = new Agent({
     llm: deps.llm,
     registry: deps.registry,
-    store: deps.store,
+    stores: deps.stores,
     log: deps.log,
     ask: deps.ask,
     ui: deps.ui,
@@ -125,7 +129,7 @@ export function createKernel(
 
   const rollback = new RollbackService(
     {
-      store: deps.store,
+      store: deps.stores.product,
       log: deps.log,
       ask: deps.ask,
       ui: deps.ui,

@@ -34,7 +34,7 @@ export const updatePriceTool: Tool<Args> = {
     required: ['productId', 'newPrice'],
     additionalProperties: false,
   },
-  async handler(args, store) {
-    return store.setPrice(args.productId, args.newPrice);
+  async handler(args, stores) {
+    return stores.product.setPrice(args.productId, args.newPrice);
   },
 };

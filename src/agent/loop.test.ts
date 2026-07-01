@@ -7,6 +7,7 @@ import { Agent, type AgentUI } from './loop.js';
 import type { LlmClient, LlmResponse } from '../llm/client.js';
 import type { ToolCall } from './types.js';
 import { MockProductStore } from '../mock/mockProductStore.js';
+import { MockOrderStore } from '../mock/mockOrderStore.js';
 import { buildRegistry } from '../tools/index.js';
 import { OperationLog, type OperationLogEntry } from '../logging/operationLog.js';
 import type { SessionStore } from '../session/sessionStore.js';
@@ -101,7 +102,7 @@ async function setup(opts: {
   const agent = new Agent({
     llm: new StubLlm(opts.script),
     registry: buildRegistry(),
-    store,
+    stores: { product: store, order: new MockOrderStore() },
     log,
     ask: opts.ask ?? (async () => 'n'),
     ui,
@@ -279,7 +280,7 @@ test('LLM 抛错：安全终止，stopReason=error', async () => {
   const agent = new Agent({
     llm: failing,
     registry: buildRegistry(),
-    store,
+    stores: { product: store, order: new MockOrderStore() },
     log: new OperationLog(join(await mkdtemp(join(tmpdir(), 'l-')), 'o.jsonl')),
     ask: async () => 'y',
     ui,
@@ -591,7 +592,7 @@ async function setupCustom(opts: {
   const agent = new Agent({
     llm: opts.llm,
     registry: buildRegistry(),
-    store,
+    stores: { product: store, order: new MockOrderStore() },
     log,
     ask: opts.ask ?? (async () => 'n'),
     ui,

@@ -2,6 +2,7 @@ import { loadConfig, checkConfig, contextBudget } from './config/config.js';
 import { OpenAiClient } from './llm/client.js';
 import { buildRegistry } from './tools/index.js';
 import { MockProductStore } from './mock/mockProductStore.js';
+import { MockOrderStore } from './mock/mockOrderStore.js';
 import { ShopifyAdapter } from './platform/shopify/adapter.js';
 import type { ProgressInfo } from './platform/shopify/adapter.js';
 import { ReconcilingOperationLog } from './platform/shopify/reconcileWiring.js';
@@ -129,7 +130,9 @@ async function main(): Promise<void> {
     {
       llm: new OpenAiClient({ ...config.llm, retry: config.retry }),
       registry: buildRegistry(),
-      store,
+      // v0.3.2 领域无关薄接缝：执行层依赖包。商品线为选中的 store（真实 / Mock）；
+      // 订单线当前用 MockOrderStore 占位（本版无订单写工具经此；完整装配 / 回退在 CP11）。
+      stores: { product: store, order: new MockOrderStore() },
       log,
       ask: cli.ask,
       ui,

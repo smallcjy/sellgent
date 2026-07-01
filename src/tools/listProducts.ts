@@ -35,7 +35,7 @@ export const listProductsTool: Tool<Args> = {
     },
     additionalProperties: false,
   },
-  async handler(args, store) {
-    return store.list(args.productIds ? { ids: args.productIds } : undefined);
+  async handler(args, stores) {
+    return stores.product.list(args.productIds ? { ids: args.productIds } : undefined);
   },
 };

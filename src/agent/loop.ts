@@ -1,7 +1,6 @@
 import type { LlmClient } from '../llm/client.js';
 import type { ChatCompletionMessageParam } from 'openai/resources/chat/completions';
-import type { ToolRegistry, Tool } from '../tools/registry.js';
-import type { ProductStore } from '../domain/productStore.js';
+import type { ToolRegistry, Tool, StoreBundle } from '../tools/registry.js';
 import type { Product } from '../domain/product.js';
 import { OperationLog } from '../logging/operationLog.js';
 import {
@@ -47,7 +46,11 @@ export interface AgentUI {
 export interface AgentDeps {
   llm: LlmClient;
   registry: ToolRegistry;
-  store: ProductStore;
+  /**
+   * 执行层依赖包（v0.3.2：store → stores，领域无关薄接缝，实现计划 §4.3）。
+   * 商品写走 stores.product（与 v0.3.1 字节等价）；未来订单写工具经 loadCurrent 自供 current。
+   */
+  stores: StoreBundle;
   log: OperationLog;
   ask: AskFn;
   ui: AgentUI;
@@ -367,9 +370,9 @@ export class Agent {
 
   /** read 工具：直接执行，不记日志、不确认。total 函数，永不外抛（Promise.all 安全前提）。 */
   private async executeRead(tool: Tool<any>, args: any): Promise<string> {
-    const { store, ui } = this.deps;
+    const { stores, ui } = this.deps;
     try {
-      const result = await tool.handler(args, store);
+      const result = await tool.handler(args, stores);
       const text = JSON.stringify(result);
       ui.onToolResult(tool.name, text);
       return text;
@@ -396,17 +399,34 @@ export class Agent {
   ): Promise<void> {
     if (writes.length === 0) return;
 
-    const { store, ask, policy, thresholds, rejectStreak, ui } = this.deps;
+    const { ask, policy, thresholds, rejectStreak, ui } = this.deps;
 
-    // 实时查 store：商品不存在的项预览阶段即标记，落地阶段直接失败（不并入需确认集，NF-1.4）。
+    // 实时查当前值：商品不存在的项预览阶段即标记，落地阶段直接失败（不并入需确认集，NF-1.4）。
+    // v0.3.2 领域无关薄接缝（实现计划 §4.3）：唯一的控制流改动 = current 来源三分 + ?? 兜底。
     const items = await Promise.all(
-      writes.map(async (w) => ({
-        w,
-        current: await store.get(w.args.productId as string),
-      })),
+      writes.map(async (w) => {
+        if (w.tool.loadCurrent) {
+          // 自供 current（订单）：current 可能为 undefined（fail-closed 偏严），仍进 valid → 裁决门。
+          return {
+            w,
+            current: (await w.tool.loadCurrent(w.args, this.deps.stores)) as
+              | Product
+              | undefined,
+            hasOwnCurrent: true,
+          };
+        }
+        // ★ 商品默认分支（与 v0.3.1 字节等价，仅 store→stores.product）：null → invalid「商品不存在」。
+        return {
+          w,
+          current: await this.deps.stores.product.get(w.args.productId as string),
+          hasOwnCurrent: false,
+        };
+      }),
     );
-    const valid = items.filter((it) => it.current); // 可预览可确认
-    const invalid = items.filter((it) => !it.current); // 商品不存在 → 直接 failed
+    // 用 hasOwnCurrent 标志（非 current 真值）分区：订单 current=undefined 仍 valid → 进裁决门 fail-closed；
+    // 商品 current=null 才 invalid →「商品不存在」（旧语义，不变量 3）。
+    const valid = items.filter((it) => it.hasOwnCurrent || it.current); // 可预览可确认
+    const invalid = items.filter((it) => !it.hasOwnCurrent && !it.current); // 商品不存在 → 直接 failed
 
     // 不存在项：零变更、记 failed、回写错误（与 v0.0.1 单写一致，失败隔离 NF-1.3）。
     for (const it of invalid) {
@@ -420,11 +440,14 @@ export class Agent {
       const gate = gateDecision(
         it.w.tool,
         it.w.args,
-        it.current!,
+        it.current ?? undefined,
         policy,
         thresholds,
       );
-      const basePreview = buildPreview(it.w.tool.name, it.w.args, it.current!);
+      // 预览：工具自供 → 用之；缺省（商品写）→ 既有 buildPreview（与 v0.3.1 字节等价）。
+      const basePreview =
+        it.w.tool.buildPreview?.(it.w.args, it.current) ??
+        buildPreview(it.w.tool.name, it.w.args, it.current!);
       return {
         ...it,
         gate,
@@ -566,18 +589,18 @@ export class Agent {
     rawInstruction: string,
     gate?: GateResult,
   ): Promise<string> {
-    const { store, ui, log } = this.deps;
+    const { stores, ui, log } = this.deps;
     const { tool, args } = prepared;
     try {
-      const updated = (await tool.handler(args, store)) as Product;
+      const updated = (await tool.handler(args, stores)) as Product;
       const text = `Executed: ${JSON.stringify(updated)}`;
       ui.onToolResult(tool.name, text);
       await log.append({
         timestamp: new Date().toISOString(),
         rawInstruction,
         toolCall: { name: tool.name, args },
-        before: snapshot(current),
-        after: snapshot(updated),
+        before: tool.buildSnapshot?.(current) ?? snapshot(current),
+        after: tool.buildSnapshot?.(updated) ?? snapshot(updated),
         status: 'executed',
         ...(gate ? { risk: gate.effectiveRisk, decision: gate.decision } : {}),
       });

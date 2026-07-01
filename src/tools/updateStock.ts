@@ -51,10 +51,10 @@ export const updateStockTool: Tool<Args> = {
     required: ['productId', 'mode', 'value'],
     additionalProperties: false,
   },
-  async handler(args, store) {
+  async handler(args, stores) {
     if (args.mode === 'absolute') {
-      return store.setStock(args.productId, args.value);
+      return stores.product.setStock(args.productId, args.value);
     }
-    return store.adjustStock(args.productId, args.value);
+    return stores.product.adjustStock(args.productId, args.value);
   },
 };

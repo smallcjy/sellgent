@@ -25,8 +25,8 @@ export const queryProductTool: Tool<Args> = {
     required: ['productId'],
     additionalProperties: false,
   },
-  async handler(args, store) {
-    const product = await store.get(args.productId);
+  async handler(args, stores) {
+    const product = await stores.product.get(args.productId);
     if (!product) {
       throw new Error(`Product not found: ${args.productId}`);
     }

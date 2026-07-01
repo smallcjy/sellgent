@@ -28,6 +28,7 @@ const RELAXED_THRESHOLDS: RiskThresholds = {
   stockChangeHighPct: 9,
 };
 import { MockProductStore } from '../mock/mockProductStore.js';
+import { MockOrderStore } from '../mock/mockOrderStore.js';
 import { buildRegistry } from '../tools/index.js';
 import { OperationLog, type OperationLogEntry } from '../logging/operationLog.js';
 
@@ -378,7 +379,7 @@ async function setupAgent(opts: IntegrationSetup) {
   const agent = new Agent({
     llm: opts.llm,
     registry: buildRegistry(),
-    store,
+    stores: { product: store, order: new MockOrderStore() },
     log,
     ask: opts.ask ?? (async () => 'n'),
     ui,
