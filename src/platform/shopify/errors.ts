@@ -113,7 +113,11 @@ function sanitizeCode(code: string): string {
  * 网络层抛错由 get 的 withRetry 外层处理（这里只处理已拿到响应的情形）。
  * 畸形 body / 空 product → null（安全态，不写不猜，NF-2.4）。
  */
-export function classifyShopifyRead(status: number, body: string): { product: unknown | null } {
+export function classifyShopifyRead(
+  status: number,
+  body: string,
+  rootField = 'product', // 有界泛化（v0.3.2）：订单线传 'order'，复用同一 ShopifyError / 退避机制；默认 'product' 字节等价
+): { product: unknown | null } {
   if (status >= 500) throw new ShopifyError({ kind: 'retryable', message: `Shopify server error (${status})` });
   let json: any;
   try {
@@ -124,7 +128,7 @@ export function classifyShopifyRead(status: number, body: string): { product: un
   if (Array.isArray(json.errors) && json.errors.length > 0) {
     throw new ShopifyError(classifyTopLevelErrors(json.errors)); // retryable/rate_limited→退避；auth/invalid→立即失败
   }
-  return { product: json.data?.product ?? null }; // 空 product → null（安全态）
+  return { product: json.data?.[rootField] ?? null }; // 空节点 → null（安全态）
 }
 
 /**
@@ -188,11 +192,12 @@ function hasExpectedField(payload: Record<string, any>): boolean {
  */
 export class PartialFetchError extends Error {
   constructor(
-    public readonly fetched: number, // 已成功拉到的商品数
+    public readonly fetched: number, // 已成功拉到的条目数
     public readonly page: number, // 失败发生在第几页
+    noun = 'products', // 有界泛化（v0.3.2）：订单线传 'orders'；默认 'products' 字节等价
   ) {
     super(
-      `Could not fetch all products: stopped at page ${page} having retrieved ${fetched} item(s). Please retry later.`,
+      `Could not fetch all ${noun}: stopped at page ${page} having retrieved ${fetched} item(s). Please retry later.`,
     );
     this.name = 'PartialFetchError';
   }
@@ -216,7 +221,7 @@ export interface ListPageResult {
  *   - 顶层 auth / 语法等不可重试错误 → 抛分类错误（让 adapter 走 PartialFetchError，立即失败不死循环）；
  *   - 成功页 → 取 nodes / pageInfo，缺字段安全降级（NF-2.4：nodes 缺 → []、hasNextPage 缺 → false）。
  */
-export function classifyShopifyReadList(status: number, body: string): ListPageResult {
+export function classifyShopifyReadList(status: number, body: string, rootField = 'products'): ListPageResult {
   const empty: ListPageResult = { throttled: false, nodes: [], hasNextPage: false, endCursor: null };
   if (status >= 500) {
     // 5xx：可重试（与读单笔一致）。抛 retryable，由 adapter 有界重试 catch。
@@ -228,20 +233,20 @@ export function classifyShopifyReadList(status: number, body: string): ListPageR
   } catch {
     // 畸形 / 截断 / 非 JSON（如登录重定向 HTML 页）→ 抛（adapter 转 PartialFetchError）。
     // 绝不再静默降级为空页：那会把「拉取失败」伪装成「空店」，误导用户（v0.3.x 修）。
-    throw new ShopifyError({ kind: 'retryable', message: 'Shopify returned a non-JSON response while listing products' });
+    throw new ShopifyError({ kind: 'retryable', message: `Shopify returned a non-JSON response while listing ${rootField}` });
   }
   if (Array.isArray(json.errors) && json.errors.length > 0) {
     const cls = classifyTopLevelErrors(json.errors);
     if (cls.kind === 'rate_limited') return { ...empty, throttled: true }; // THROTTLED → 退避重试本页
     throw new ShopifyError(cls); // auth / invalid / unknown → 立即失败（不退避，adapter 转 PartialFetchError）
   }
-  const conn = json.data?.products;
-  // data.products 为 null / 缺失（版本不符 / 结构异常 / 半截响应）→ 抛，绝不当空店。
-  // 只有 products.nodes 确为数组（含 []）才是「成功页」——空数组 = 真·空店（NF-2.4）。
+  const conn = json.data?.[rootField];
+  // data.<rootField> 为 null / 缺失（版本不符 / 结构异常 / 半截响应）→ 抛，绝不当空集。
+  // 只有 nodes 确为数组（含 []）才是「成功页」——空数组 = 真·空集（NF-2.4）。
   if (!Array.isArray(conn?.nodes)) {
     throw new ShopifyError({
       kind: 'invalid_request',
-      message: 'Shopify list response missing products.nodes; cannot distinguish empty store from a failed fetch',
+      message: `Shopify list response missing ${rootField}.nodes; cannot distinguish an empty set from a failed fetch`,
     });
   }
   const nodes = conn.nodes; // 数组（可为空 = 真·空店）
