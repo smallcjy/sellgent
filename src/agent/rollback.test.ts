@@ -552,3 +552,123 @@ test('验收11 逆向写超时 → 记 unknown + 提示人工核对，不污染�
   assert.equal((last.after as { unconfirmed?: boolean }).unconfirmed, true);
   await cleanup();
 });
+
+// ── v0.3.2 MOAT：履约不可逆 → 回滚被安全拒绝（验收 V-10 / 不变量 1 / NF-1.2）──
+
+import { MockOrderStore } from '../mock/mockOrderStore.js';
+
+/** 计数型订单 store：断言回滚阶段零 fulfillOrder（零逆向写、零平台副作用）。 */
+class SpyOrderStore extends MockOrderStore {
+  fulfillCalls = 0;
+  isReversibleCalls = 0;
+  override async fulfillOrder(orderId: string, unitId?: string) {
+    this.fulfillCalls++;
+    return super.fulfillOrder(orderId, unitId);
+  }
+  override isReversible(entry: OperationLogEntry): boolean {
+    this.isReversibleCalls++;
+    return super.isReversible(entry);
+  }
+}
+
+/** 一条已执行的 fulfill_order 审计条目（无 productId，有 orderId）。 */
+function fulfillEntry(orderId: string): OperationLogEntry {
+  return {
+    timestamp: new Date().toISOString(),
+    rawInstruction: `fulfill ${orderId}`,
+    toolCall: { name: 'fulfill_order', args: { orderId } },
+    before: { status: 'unfulfilled' },
+    after: { status: 'fulfilled' },
+    status: 'executed',
+  };
+}
+
+/** 装配带订单 store 的回滚服务（商品 store 仍为 MockProductStore，路径不变）。 */
+async function setupOrder(opts: {
+  preset?: OperationLogEntry[];
+  ask?: (p: string) => Promise<string>;
+  sessionStartIndex?: number;
+}) {
+  const store = new MockProductStore();
+  await store.load();
+  const orderStore = new SpyOrderStore();
+  const dir = await mkdtemp(join(tmpdir(), 'rborder-'));
+  const logPath = join(dir, 'ops.jsonl');
+  const log = new OperationLog(logPath);
+  for (const e of opts.preset ?? []) await log.append(e);
+  const ui = collectUI();
+  const svc = new RollbackService(
+    {
+      store,
+      orderStore,
+      log,
+      ask: opts.ask ?? scriptedAsk(['y']),
+      ui,
+      policy: makeDefaultPolicy(false),
+      thresholds: RELAXED_THRESHOLDS,
+    },
+    opts.sessionStartIndex ?? 0,
+  );
+  const readLog = async (): Promise<OperationLogEntry[]> => {
+    const raw = await readFile(logPath, 'utf-8').catch(() => '');
+    return raw.trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  };
+  const cleanup = () => rm(dir, { recursive: true, force: true });
+  return { store, orderStore, svc, ui, readLog, cleanup };
+}
+
+test('V-10 履约回滚被拒：记 refused、零 fulfillOrder、before===after、提示 irreversible', async () => {
+  const { orderStore, svc, ui, readLog, cleanup } = await setupOrder({
+    preset: [fulfillEntry('1001')],
+  });
+  const r = await svc.rollbackLast();
+  // refused 计入 skipped，零还原、零逆向写。
+  assert.equal(r.skipped, 1);
+  assert.equal(r.rolledback, 0);
+  assert.equal(orderStore.fulfillCalls, 0); // ★ 回滚阶段零 fulfillOrder（无 fulfillmentCancel，零平台副作用）
+  assert.ok(orderStore.isReversibleCalls >= 1); // 经适配器判定（真相源）
+  assert.ok(ui.events.some((e) => /irreversible/i.test(e)));
+  const logs = await readLog();
+  const last = logs[logs.length - 1];
+  assert.equal(last.status, 'refused');
+  assert.deepEqual(last.before, last.after); // 零变更
+  assert.equal((last.toolCall.args as { orderId?: string }).orderId, '1001');
+  await cleanup();
+});
+
+test('V-10 混批：商品条目正常还原、履约条目被拒（一次运行，互不影响，不变量 3）', async () => {
+  const { store, orderStore, svc, readLog, cleanup } = await setupOrder({
+    preset: [
+      // 逆序回滚：先撤 fulfill(最近)，再撤商品改价。
+      executedEntry('SKU12345', 'update_price', { price: 59, stock: 120 }, { price: 49, stock: 120 }),
+      fulfillEntry('1001'),
+    ],
+    ask: scriptedAsk(['y']),
+  });
+  await store.setPrice('SKU12345', 49); // 落地 after
+  const r = await svc.rollbackSession();
+  assert.equal(r.rolledback, 1); // 商品条目还原
+  assert.equal(r.skipped, 1); // 履约条目 refused
+  assert.equal(orderStore.fulfillCalls, 0); // 履约侧零逆向写
+  assert.equal((await store.get('SKU12345'))!.price, 59); // 商品绝对还原到 before
+  const logs = await readLog();
+  assert.ok(logs.some((l) => l.status === 'rolledback'));
+  const refused = logs.find((l) => l.status === 'refused');
+  assert.ok(refused);
+  assert.deepEqual(refused!.before, refused!.after);
+  await cleanup();
+});
+
+test('V-10 无订单 store 兜底：履约条目仍被拒（fail-closed 偏严，不构造逆向写）', async () => {
+  // 不注入 orderStore（orderStore?.isReversible 缺省 → 当不可逆兜底）。
+  const { svc, readLog, cleanup } = await setup({
+    preset: [fulfillEntry('1001')],
+    ask: scriptedAsk(['y']),
+  });
+  const r = await svc.rollbackLast();
+  assert.equal(r.skipped, 1);
+  assert.equal(r.rolledback, 0);
+  const logs = await readLog();
+  assert.equal(logs[logs.length - 1].status, 'refused');
+  await cleanup();
+});

@@ -130,6 +130,7 @@ export function createKernel(
   const rollback = new RollbackService(
     {
       store: deps.stores.product,
+      orderStore: deps.stores.order, // ★ v0.3.2 MOAT：订单条目可逆性委托订单适配器（履约恒不可逆→refused）
       log: deps.log,
       ask: deps.ask,
       ui: deps.ui,

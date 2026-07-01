@@ -13,6 +13,7 @@
  */
 
 import type { ProductStore } from '../domain/productStore.js';
+import type { OrderStore } from '../domain/orderStore.js';
 import type { Product } from '../domain/product.js';
 import type { OperationLog, OperationLogEntry } from '../logging/operationLog.js';
 import {
@@ -37,6 +38,13 @@ import { TraceEmitter } from '../trace/emitter.js';
 
 export interface RollbackDeps {
   store: ProductStore;
+  /**
+   * 订单适配边界（v0.3.2，MOAT / NF-1.2）：可选，仅用于判定订单域写条目的可逆性
+   * （委托 store.isReversible?，适配器 = 真相源）。履约条目恒不可逆 → 回滚被安全拒绝，
+   * 绝不构造逆向履约（fulfillmentCancel 是新写而非撤销，不变量 1）。不注入 = 订单条目
+   * 按 fail-closed 偏严当不可逆兜底（NF-1.2）。商品回滚路径与此无关（不变量 3）。
+   */
+  orderStore?: OrderStore;
   log: OperationLog;
   ask: AskFn;
   ui: AgentUI;
@@ -132,7 +140,26 @@ export class RollbackService {
     // 1) 为每条构造逆向写预览：当前值实时查 store，目标值取审计 before（NF-1.4）。
     const plans: RollbackPlan[] = [];
     for (const e of entries) {
-      const productId = (e.toolCall.args as { productId?: string })?.productId;
+      const args = e.toolCall.args as { productId?: string; orderId?: string };
+      // ★ MOAT（不变量 1 / NF-1.2 / 验收 V-10）：订单域写（如履约）的可逆性由订单适配器判定
+      //   （store.isReversible? = 真相源，v0.1.2 语义）。履约恒不可逆 → 回滚被安全拒绝：
+      //   零逆向写、零平台副作用，仅记 refused。绝不构造逆向履约（fulfillmentCancel 是「新写」
+      //   而非撤销，会再开一张履约单）。放在「缺 productId → 跳过」之前，使履约条目落到 refused
+      //   而非泛化跳过。仅订单域条目（有 orderId 或名为 fulfill_order）走此判定，商品条目不受影响。
+      if (args.orderId != null || e.toolCall.name === 'fulfill_order') {
+        const os = this.deps.orderStore;
+        // 委托适配器；无订单 store / 未实现 isReversible → fail-closed 当不可逆兜底（宁严勿松）。
+        const reversible = os?.isReversible ? os.isReversible(e) : false;
+        if (!reversible) {
+          ui.onNotice(
+            `Cannot undo order ${args.orderId ?? '(order)'}: fulfillment is irreversible on the platform.`,
+          );
+          await this.recordRollbackRefused(e, args.orderId ?? '(order)'); // 零变更快照
+          result.skipped++; // refused 计入 skipped（不影响其余条，§2.4）
+          continue; // ★ 绝不构造逆向履约
+        }
+      }
+      const productId = args.productId;
       if (!productId) {
         ui.onNotice('Skipped an entry: missing product id in audit record.');
         result.skipped++;
@@ -359,15 +386,19 @@ export class RollbackService {
    */
   private async recordRollbackRefused(
     entry: OperationLogEntry,
-    productId: string,
-    current: Product,
+    id: string,
+    current?: Product,
   ): Promise<void> {
     const { log } = this.deps;
-    const snap = snapshot(current);
+    // 商品域：before/after = 回滚前实时查得的当前值快照（零变更）。
+    // 订单域（无 current Product）：before/after = 源条目 before（零变更快照，不伪造逆向写）。
+    const snap: unknown = current ? snapshot(current) : (entry.before ?? null);
+    // 商品条目留 productId；订单条目（无 current Product）留 orderId（不误标为 productId）。
+    const args = current ? { productId: id } : { orderId: id };
     await log.append({
       timestamp: new Date().toISOString(),
       rawInstruction: `undo refused (irreversible): operation at ${entry.timestamp}`,
-      toolCall: { name: entry.toolCall.name, args: { productId } },
+      toolCall: { name: entry.toolCall.name, args },
       before: snap,
       after: snap, // 零变更（不伪造逆向写，不变量 6）
       status: 'refused',
