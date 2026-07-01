@@ -9,6 +9,11 @@ import { updatePriceTool } from './updatePrice.js';
 import { updateStockTool } from './updateStock.js';
 import { queryProductTool } from './queryProduct.js';
 import { listProductsTool } from './listProducts.js';
+import { queryOrderTool } from './queryOrder.js';
+import { listOrdersTool } from './listOrders.js';
+import { fulfillOrderTool } from './fulfillOrder.js';
+import type { Order } from '../domain/order.js';
+import type { OrderStore } from '../domain/orderStore.js';
 
 async function freshStore(): Promise<MockProductStore> {
   const store = new MockProductStore();
@@ -21,14 +26,22 @@ function bundle(product: ProductStore): StoreBundle {
   return { product, order: new MockOrderStore() };
 }
 
-test('注册表含五工具且 kind 正确', () => {
+/** 订单线专用 bundle：product 占位（订单工具不触），order 注入桩以便断言调用。 */
+function orderBundle(order: OrderStore): StoreBundle {
+  return { product: {} as ProductStore, order };
+}
+
+test('注册表含八工具且 kind 正确', () => {
   const reg = buildRegistry();
-  assert.equal(reg.list().length, 5);
+  assert.equal(reg.list().length, 8);
   assert.equal(reg.get('query_product')!.kind, 'read');
   assert.equal(reg.get('update_price')!.kind, 'write');
   assert.equal(reg.get('update_stock')!.kind, 'write');
   assert.equal(reg.get('list_products')!.kind, 'read'); // v0.2.2：批量读，与写防护物理隔离
   assert.equal(reg.get('find_products')!.kind, 'read'); // v0.3.1：领域筛选，零写能力
+  assert.equal(reg.get('query_order')!.kind, 'read'); // v0.3.2：订单查询
+  assert.equal(reg.get('list_orders')!.kind, 'read'); // v0.3.2：列订单
+  assert.equal(reg.get('fulfill_order')!.kind, 'write'); // v0.3.2：履约（MOAT 守护）
 });
 
 test('toOpenAITools 不暴露实现细节', () => {
@@ -37,7 +50,8 @@ test('toOpenAITools 不暴露实现细节', () => {
   const json = JSON.stringify(tools);
   assert.ok(!/mock/i.test(json), '工具 schema 不应含 Mock/ERP 字样');
   assert.ok(!/cursor|throttle|"cost"/i.test(json), '工具 schema 不应含分页 / 限流脏细节（不变量 2）');
-  assert.equal(tools.length, 5);
+  assert.ok(!/gid:\/\/|FulfillmentOrder|displayFulfillmentStatus/i.test(json), '订单工具 schema 不应含平台符号（NF-2.3）');
+  assert.equal(tools.length, 8);
   assert.equal(tools[0].type, 'function');
 });
 
@@ -136,4 +150,116 @@ test('update_stock delta handler 增减', async () => {
     bundle(store),
   )) as { stock: number };
   assert.equal(p.stock, 95);
+});
+
+// ── v0.3.2 订单工具 ──────────────────────────────────────────────────
+
+/** 记录调用的最小 OrderStore 桩（只实现被调方法）。 */
+function stubOrderStore(over: Partial<OrderStore> = {}): OrderStore & {
+  calls: { fulfill?: [string, string | undefined]; get?: string; list?: unknown };
+} {
+  const calls: any = {};
+  return {
+    calls,
+    async getOrder(id: string) {
+      calls.get = id;
+      return over.getOrder ? over.getOrder(id) : null;
+    },
+    async listOrders(options?) {
+      calls.list = options;
+      return over.listOrders ? over.listOrders(options) : [];
+    },
+    async fulfillOrder(orderId: string, unitId?: string) {
+      calls.fulfill = [orderId, unitId];
+      if (over.fulfillOrder) return over.fulfillOrder(orderId, unitId);
+      return { id: orderId, name: `#${orderId}`, status: 'fulfilled', createdAt: '', total: { amount: '0', currency: 'USD' }, lineItems: [] } as Order;
+    },
+    async reset() {},
+  };
+}
+
+test('query_order schema：orderId 必填非空', () => {
+  assert.equal(queryOrderTool.argsSchema.safeParse({ orderId: '1001' }).success, true);
+  assert.equal(queryOrderTool.argsSchema.safeParse({ orderId: '' }).success, false);
+  assert.equal(queryOrderTool.argsSchema.safeParse({}).success, false);
+});
+
+test('query_order handler：命中订单 → stringify', async () => {
+  const store = stubOrderStore({
+    async getOrder(id) {
+      return { id, name: `#${id}`, status: 'unfulfilled', createdAt: '', total: { amount: '9', currency: 'USD' }, lineItems: [] };
+    },
+  });
+  const out = (await queryOrderTool.handler({ orderId: '1001' }, orderBundle(store))) as string;
+  assert.equal(store.calls.get, '1001');
+  const parsed = JSON.parse(out);
+  assert.equal(parsed.id, '1001');
+  assert.equal(parsed.status, 'unfulfilled');
+});
+
+test('query_order handler：未找到 → 可区分的 found:false JSON', async () => {
+  const store = stubOrderStore(); // getOrder → null
+  const out = (await queryOrderTool.handler({ orderId: 'NOPE' }, orderBundle(store))) as string;
+  const parsed = JSON.parse(out);
+  assert.equal(parsed.found, false);
+  assert.equal(parsed.orderId, 'NOPE');
+});
+
+test('list_orders schema：全可选、status 须为枚举、limit 正整数', () => {
+  assert.equal(listOrdersTool.argsSchema.safeParse({}).success, true);
+  assert.equal(listOrdersTool.argsSchema.safeParse({ status: 'unfulfilled', limit: 5 }).success, true);
+  assert.equal(listOrdersTool.argsSchema.safeParse({ status: 'shipped' }).success, false);
+  assert.equal(listOrdersTool.argsSchema.safeParse({ limit: 0 }).success, false);
+  assert.equal(listOrdersTool.argsSchema.safeParse({ limit: 1.5 }).success, false);
+});
+
+test('list_orders handler：把过滤项下推给 store 并 stringify', async () => {
+  const store = stubOrderStore({
+    async listOrders() {
+      return [{ id: '1001', name: '#1001', status: 'unfulfilled', createdAt: '', total: { amount: '9', currency: 'USD' }, lineItems: [] }];
+    },
+  });
+  const out = (await listOrdersTool.handler(
+    { status: 'unfulfilled', since: '2026-06-01T00:00:00.000Z', limit: 10 },
+    orderBundle(store),
+  )) as string;
+  assert.deepEqual(store.calls.list, { status: 'unfulfilled', since: '2026-06-01T00:00:00.000Z', limit: 10 });
+  const parsed = JSON.parse(out);
+  assert.equal(parsed.length, 1);
+  assert.equal(parsed[0].id, '1001');
+});
+
+test('fulfill_order 是写工具且 baseRisk 恒 high', () => {
+  assert.equal(fulfillOrderTool.kind, 'write');
+  assert.equal(fulfillOrderTool.baseRisk, 'high');
+});
+
+test('fulfill_order schema：orderId 必填、fulfillmentUnitId 可选', () => {
+  assert.equal(fulfillOrderTool.argsSchema.safeParse({ orderId: '1001' }).success, true);
+  assert.equal(fulfillOrderTool.argsSchema.safeParse({ orderId: '1001', fulfillmentUnitId: 'fu-1' }).success, true);
+  assert.equal(fulfillOrderTool.argsSchema.safeParse({}).success, false);
+  assert.equal(fulfillOrderTool.argsSchema.safeParse({ orderId: '' }).success, false);
+});
+
+test('fulfill_order loadCurrent 恒 undefined（裁决管线 fail-closed 偏严）', async () => {
+  assert.equal(await fulfillOrderTool.loadCurrent!({ orderId: '1001' }, orderBundle(stubOrderStore())), undefined);
+});
+
+test('fulfill_order buildPreview 呈现不可逆目标语义', () => {
+  const p = fulfillOrderTool.buildPreview!({ orderId: '1001' }, undefined);
+  assert.equal(p.productId, '1001');
+  assert.equal(p.action, 'Fulfill order (ship)');
+  assert.match(p.targetValue, /IRREVERSIBLE/);
+});
+
+test('fulfill_order handler 以正确参数调用 stores.order.fulfillOrder', async () => {
+  const store = stubOrderStore();
+  await fulfillOrderTool.handler({ orderId: '1001', fulfillmentUnitId: 'fu-1001-1' }, orderBundle(store));
+  assert.deepEqual(store.calls.fulfill, ['1001', 'fu-1001-1']);
+});
+
+test('fulfill_order handler 省略 unitId → 履约整单', async () => {
+  const store = stubOrderStore();
+  await fulfillOrderTool.handler({ orderId: '1001' }, orderBundle(store));
+  assert.deepEqual(store.calls.fulfill, ['1001', undefined]);
 });
