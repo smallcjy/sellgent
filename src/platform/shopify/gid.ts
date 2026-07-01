@@ -9,7 +9,13 @@
 
 import type { Variant, LocationStock } from '../../domain/product.js';
 
-export type ShopifyGidType = 'Product' | 'ProductVariant' | 'InventoryItem' | 'Location';
+export type ShopifyGidType =
+  | 'Product'
+  | 'ProductVariant'
+  | 'InventoryItem'
+  | 'Location'
+  | 'Order'
+  | 'FulfillmentOrder';
 
 /** id ↔ GID 转换（Shopify 用 gid://shopify/<Type>/<id>）。已是 GID 则原样返回（幂等）。 */
 export function toGid(id: string, type: ShopifyGidType): string {
