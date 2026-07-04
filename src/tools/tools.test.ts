@@ -32,8 +32,8 @@ function orderBundle(order: OrderStore): StoreBundle {
 }
 
 test('注册表含九工具且 kind 正确', () => {
-  const reg = buildRegistry();
-  assert.equal(reg.list().length, 9);
+  const reg = buildRegistry(0.3);
+  assert.equal(reg.list().length, 12);
   assert.equal(reg.get('query_product')!.kind, 'read');
   assert.equal(reg.get('update_price')!.kind, 'write');
   assert.equal(reg.get('update_stock')!.kind, 'write');
@@ -43,16 +43,19 @@ test('注册表含九工具且 kind 正确', () => {
   assert.equal(reg.get('list_orders')!.kind, 'read'); // v0.3.2：列订单
   assert.equal(reg.get('fulfill_order')!.kind, 'write'); // v0.3.2：履约（MOAT 守护）
   assert.equal(reg.get('find_orders')!.kind, 'read'); // v0.3.2：订单领域筛选，零写能力
+  assert.equal(reg.get('get_workflow_template')!.kind, 'read'); // v0.3.3：模板查表，零写能力
+  assert.equal(reg.get('compute_response_price')!.kind, 'read'); // v0.3.3：封顶算术，零写能力
+  assert.equal(reg.get('assess_stock_impact')!.kind, 'read'); // v0.3.3：商品域内库存快照，零写能力
 });
 
 test('toOpenAITools 不暴露实现细节', () => {
-  const reg = buildRegistry();
+  const reg = buildRegistry(0.3);
   const tools = reg.toOpenAITools();
   const json = JSON.stringify(tools);
   assert.ok(!/mock/i.test(json), '工具 schema 不应含 Mock/ERP 字样');
   assert.ok(!/cursor|throttle|"cost"/i.test(json), '工具 schema 不应含分页 / 限流脏细节（不变量 2）');
   assert.ok(!/gid:\/\/|FulfillmentOrder|displayFulfillmentStatus/i.test(json), '订单工具 schema 不应含平台符号（NF-2.3）');
-  assert.equal(tools.length, 9);
+  assert.equal(tools.length, 12);
   assert.equal(tools[0].type, 'function');
 });
 

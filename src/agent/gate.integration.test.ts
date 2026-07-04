@@ -103,7 +103,7 @@ async function setup(opts: {
   const ui = collectUI();
   const agent = new Agent({
     llm: new StubLlm(opts.script),
-    registry: buildRegistry(),
+    registry: buildRegistry(0.3),
     stores: { product: store, order: new MockOrderStore() },
     log,
     ask: opts.ask ?? (async () => 'n'),

@@ -8,9 +8,18 @@ import { findOrdersTool } from '../domain/intent/orderIntent.js';
 import { queryOrderTool } from './queryOrder.js';
 import { listOrdersTool } from './listOrders.js';
 import { fulfillOrderTool } from './fulfillOrder.js';
+import { getWorkflowTemplateTool } from '../workflow/getWorkflowTemplate.js';
+import { makeComputeResponsePriceTool } from '../workflow/computeResponsePrice.js';
+import { assessStockImpactTool } from '../workflow/assessStockImpact.js';
 
-/** 构建包含 v0.0.1 全部工具 + v0.2.2 批量读 + v0.3.1 领域筛选 + v0.3.2 订单工具的注册表。 */
-export function buildRegistry(): ToolRegistry {
+/**
+ * 构建包含 v0.0.1 全部工具 + v0.2.2 批量读 + v0.3.1 领域筛选 + v0.3.2 订单工具 +
+ * v0.3.3 工作流模板层工具的注册表。
+ *
+ * responsePriceDropCapPct：compute_response_price 的默认封顶跌幅比例（v0.3.3 §4.3），
+ * 与 gate 硬门阈值物理独立——两条独立生效的红线，谁更严按谁（不变量 3）。
+ */
+export function buildRegistry(responsePriceDropCapPct: number): ToolRegistry {
   const registry = new ToolRegistry();
   registry.register(queryProductTool);
   registry.register(updatePriceTool);
@@ -21,6 +30,9 @@ export function buildRegistry(): ToolRegistry {
   registry.register(listOrdersTool); // v0.3.2：列订单 + 状态 / 时间过滤（kind:read）
   registry.register(fulfillOrderTool); // v0.3.2：履约订单（kind:write，baseRisk:high，MOAT 守护）
   registry.register(findOrdersTool); // v0.3.2：领域筛选订单 + 履约候选规划（kind:read，零写能力）
+  registry.register(getWorkflowTemplateTool); // v0.3.3：模板查表（kind:read，零写能力）
+  registry.register(makeComputeResponsePriceTool(responsePriceDropCapPct)); // v0.3.3：封顶算术（kind:read）
+  registry.register(assessStockImpactTool); // v0.3.3：商品域内库存快照（kind:read）
   return registry;
 }
 

@@ -33,6 +33,20 @@ export interface Config {
   shopify: ShopifyConfig;
   /** 订单线运行参数（v0.3.2，§4.6）。只含读侧分页 / 默认筛选窗——绝不含门控削弱开关（NF-7.4）。 */
   order: OrderConfig;
+  /** 工作流模板层配置（v0.3.3，§4.3）。只含 compute_response_price 的默认封顶跌幅比例。 */
+  workflow: WorkflowConfig;
+}
+
+/**
+ * 工作流模板层配置（v0.3.3，NF-2.2 / 不变量 3）。
+ *
+ * responsePriceDropCapPct 是 compute_response_price 的**软建议**封顶跌幅比例，与 gate 的
+ * priceDropGatePct（硬门红线）语义不同、物理独立——两条独立生效的红线，谁更严按谁。
+ * 本字段绝不影响 gate / 确认门（NF-7.4）：即便这里配得再宽松，gate 硬门仍独立判定实际跌幅。
+ */
+export interface WorkflowConfig {
+  /** compute_response_price 默认封顶跌幅比例（WORKFLOW_RESPONSE_PRICE_DROP_CAP_PCT，默认 0.3）。 */
+  responsePriceDropCapPct: number;
 }
 
 /**
@@ -240,6 +254,11 @@ export function loadConfig(): Config {
     order: {
       defaultPageSize: numberEnv('ORDER_PAGE_SIZE', 50),
       defaultFilterWindowDays: numberEnv('ORDER_DEFAULT_FILTER_WINDOW_DAYS', 30),
+    },
+    // v0.3.3 工作流模板层：compute_response_price 默认封顶跌幅比例（软建议，与 gate 硬门物理独立）。
+    // 绝不在此（或别处）新增任何「禁用硬门 / 关闭确认 / 跳过分级」字段（NF-7.4 / 不变量 3/4）。
+    workflow: {
+      responsePriceDropCapPct: numberEnv('WORKFLOW_RESPONSE_PRICE_DROP_CAP_PCT', 0.3),
     },
   };
 }
