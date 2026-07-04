@@ -153,7 +153,7 @@ async function main(): Promise<void> {
   const kernel = createKernel(
     {
       llm: new OpenAiClient({ ...config.llm, retry: config.retry }),
-      registry: buildRegistry(),
+      registry: buildRegistry(config.workflow.responsePriceDropCapPct),
       // v0.3.2 领域无关薄接缝：执行层依赖包。商品线 / 订单线各为选中的实现（真实 / Mock），
       // 由上面 switch 按 platform + 凭证齐全统一裁决（凭证缺失两条线一起回退 Mock，NF-2.6）。
       stores: { product: store, order: orderStore },

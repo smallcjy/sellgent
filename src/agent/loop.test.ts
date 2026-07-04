@@ -101,7 +101,7 @@ async function setup(opts: {
   const ui = collectUI();
   const agent = new Agent({
     llm: new StubLlm(opts.script),
-    registry: buildRegistry(),
+    registry: buildRegistry(0.3),
     stores: { product: store, order: new MockOrderStore() },
     log,
     ask: opts.ask ?? (async () => 'n'),
@@ -279,7 +279,7 @@ test('LLM 抛错：安全终止，stopReason=error', async () => {
   const ui = collectUI();
   const agent = new Agent({
     llm: failing,
-    registry: buildRegistry(),
+    registry: buildRegistry(0.3),
     stores: { product: store, order: new MockOrderStore() },
     log: new OperationLog(join(await mkdtemp(join(tmpdir(), 'l-')), 'o.jsonl')),
     ask: async () => 'y',
@@ -591,7 +591,7 @@ async function setupCustom(opts: {
   const ui = collectUI();
   const agent = new Agent({
     llm: opts.llm,
-    registry: buildRegistry(),
+    registry: buildRegistry(0.3),
     stores: { product: store, order: new MockOrderStore() },
     log,
     ask: opts.ask ?? (async () => 'n'),

@@ -378,7 +378,7 @@ async function setupAgent(opts: IntegrationSetup) {
   const ui = collectUI();
   const agent = new Agent({
     llm: opts.llm,
-    registry: buildRegistry(),
+    registry: buildRegistry(0.3),
     stores: { product: store, order: new MockOrderStore() },
     log,
     ask: opts.ask ?? (async () => 'n'),

@@ -110,7 +110,7 @@ async function makeDeps(opts: {
   const sessionStore = new MemorySessionStore(opts.prevSession);
   const deps: KernelDeps = {
     llm: new StubLlm(opts.script),
-    registry: buildRegistry(),
+    registry: buildRegistry(0.3),
     stores: { product: store, order: new MockOrderStore() },
     log,
     ask: opts.ask ?? (async () => 'n'),
