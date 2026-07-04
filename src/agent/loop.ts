@@ -476,7 +476,9 @@ export class Agent {
     if (choice === 'cancel') {
       // 整批零变更，逐项记 cancelled + 拒绝累计 +1（NF-1.1 判据 / 不变量 4）。
       for (const g of gated) {
-        const key = intentKey(rawInstruction, g.w.tool.name, g.w.args.productId as string);
+        // v0.3.2：targetId 泛化为 productId ?? orderId（商品字节不变，订单批量各自独立计入拒绝累计）。
+        const targetId = (g.w.args.productId ?? g.w.args.orderId) as string;
+        const key = intentKey(rawInstruction, g.w.tool.name, targetId);
         rejectStreak.bump(key);
         results.set(g.w.id, await this.recordCancelled(g.w, g.current!, rawInstruction, g.gate));
         this.emitGateDecision(g.w.tool.name, g.gate, false); // 旁路：放行结果已定后
@@ -486,7 +488,9 @@ export class Agent {
 
     // approve all / review each：写严格串行逐个落地，每项独立裁决、独立留痕（NF-1.3 / NF-4.2）。
     for (const g of gated) {
-      const key = intentKey(rawInstruction, g.w.tool.name, g.w.args.productId as string);
+      // v0.3.2：targetId 泛化为 productId ?? orderId（商品字节不变，订单批量各自独立计入拒绝累计）。
+      const targetId = (g.w.args.productId ?? g.w.args.orderId) as string;
+      const key = intentKey(rawInstruction, g.w.tool.name, targetId);
 
       // 检查点⑤：单项写落地之前查 signal.aborted（绝不切开 performWrite 内的 store 调用，
       // 不变量 1 / NF-1.1）。被取消的剩余项记 cancelled（零副作用）。中断优先于拒绝累计。

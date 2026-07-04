@@ -149,14 +149,19 @@ export function gateDecision(
 }
 
 /**
- * 意图键（纯函数，spec §6 / 实现计划 §10 定档）：rawInstruction + productId + field。
- * 不纳入目标值方向——同一商品同一字段的反复试探（无论换什么目标值）都算同一意图，
+ * 意图键（纯函数，spec §6 / 实现计划 §10 定档）：rawInstruction + targetId + field。
+ * 不纳入目标值方向——同一目标同一字段的反复试探（无论换什么目标值）都算同一意图，
  * 这样「换个参数重发」才会被拒绝累计截停（贴 spec §2.4 防试探意图）。
+ *
+ * ★ v0.3.2：第三参数由 productId 泛化为 targetId（领域无关定位符，实现计划 §7 走查发现的
+ * 精度缺口修补）——调用方传 `args.productId ?? args.orderId`。商品调用点行为字节不变
+ * （仍传 productId，key 字符串不变）；订单批量履约（多个不同 orderId）由此各自独立计入
+ * 拒绝累计，不再退化成同一批共享一个 key（gate.ts 其余逻辑不动）。
  */
 export function intentKey(
   rawInstruction: string,
   toolName: string,
-  productId: string,
+  targetId: string,
 ): string {
   const field =
     toolName === 'update_price'
@@ -164,5 +169,5 @@ export function intentKey(
       : toolName === 'update_stock'
         ? 'stock'
         : toolName;
-  return `${rawInstruction}::${productId}::${field}`;
+  return `${rawInstruction}::${targetId}::${field}`;
 }

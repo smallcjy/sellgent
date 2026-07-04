@@ -202,6 +202,15 @@ test('intentKey：不同字段 / 商品 / 指令 → 不同 key', () => {
   assert.notEqual(base, intentKey('cmd2', 'update_price', 'SKU1'));
 });
 
+// v0.3.2：targetId 泛化验证——不同订单号（履约批量）各自独立计入拒绝累计，不退化成同一 key。
+test('intentKey：targetId 泛化——不同订单号 → 不同 key（批量履约各自独立累计）', () => {
+  const orderA = intentKey('ship all unfulfilled', 'fulfill_order', '1001');
+  const orderB = intentKey('ship all unfulfilled', 'fulfill_order', '1002');
+  assert.notEqual(orderA, orderB);
+  // 同订单同指令 → 同 key（幂等）
+  assert.equal(orderA, intentKey('ship all unfulfilled', 'fulfill_order', '1001'));
+});
+
 test('intentKey：同字段不同目标值仍同 key（不纳入方向，防换参试探）', () => {
   // intentKey 不含目标值：换个新价格仍是同一意图。
   const a = intentKey('lower it', 'update_price', 'SKU1');
