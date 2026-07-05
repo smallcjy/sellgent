@@ -11,6 +11,7 @@ import { fulfillOrderTool } from './fulfillOrder.js';
 import { getWorkflowTemplateTool } from '../workflow/getWorkflowTemplate.js';
 import { makeComputeResponsePriceTool } from '../workflow/computeResponsePrice.js';
 import { assessStockImpactTool } from '../workflow/assessStockImpact.js';
+import { assessOrderImpactTool } from '../workflow/assessOrderImpact.js';
 
 /**
  * 构建包含 v0.0.1 全部工具 + v0.2.2 批量读 + v0.3.1 领域筛选 + v0.3.2 订单工具 +
@@ -33,6 +34,7 @@ export function buildRegistry(responsePriceDropCapPct: number): ToolRegistry {
   registry.register(getWorkflowTemplateTool); // v0.3.3：模板查表（kind:read，零写能力）
   registry.register(makeComputeResponsePriceTool(responsePriceDropCapPct)); // v0.3.3：封顶算术（kind:read）
   registry.register(assessStockImpactTool); // v0.3.3：商品域内库存快照（kind:read）
+  registry.register(assessOrderImpactTool); // v0.4.0：跨域受影响未履约订单清单（kind:read，只读两域零写）
   return registry;
 }
 

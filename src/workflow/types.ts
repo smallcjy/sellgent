@@ -8,6 +8,27 @@
  * 模板本身不含任何可执行代码，只是「给 LLM 看的结构化 SOP 指南」：LLM 读了模板描述后，
  * 仍按既有工具协议逐个发 find_products / update_price / update_stock 等既有工具调用，
  * 每个写调用仍过既有确认门（gate.ts）。模板不新造任何判定或执行路径。
+ *
+ * **@contractFrozen v0.4.0 (2026-07-05)** —— 工作流模板「编排机制」已冻结。
+ *
+ * 稳定面（冻结目标，v0.4.0 §4.3 / NF-2.1）：
+ *   - WorkflowTemplate 字段集合：id / name / triggerParams / steps / constraints / redFlags
+ *   - ParamSpec 字段集合：name / description
+ *   - StepSpec 字段集合：purpose / tool
+ *   - get_workflow_template 查表行为契约：输入 templateId，输出该模板完整指南文本或显式失败
+ *     （未知 id 抛错，不返回可执行代码、只返回文本）
+ *
+ * 变更规则（同 ProductStore 冻结的三条）：
+ *   ① 已有字段向后兼容（不删不改）；
+ *   ② 扩展用可选字段新增，不破坏已有模板数据；
+ *   ③ 任何类型层扩展须有「新增模板场景 / 新增领域场景」的活体证据支撑（防只靠猜测扩类型）。
+ *
+ * 不承诺（仍随运营经验演进，★不在冻结面内）：
+ *   - TEMPLATES 表的具体内容 / 模板数量 / steps / constraints / redFlags 文案；
+ *   - 领域动词工具集合（find_products / compute_response_price / assess_stock_impact /
+ *     assess_order_impact 之外未来新增的领域动词）；
+ *   - Product / Order 的字段集（领域深度，仍会加厚）；
+ *   - CLI 展示模板进度的具体文案。
  */
 
 /** 触发模板所需的一个输入参数描述（供 LLM 从用户指令提取；不做智能默认 / 自动推导）。 */

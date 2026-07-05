@@ -17,6 +17,7 @@ const KNOWN_TOOLS = [
   'fulfill_order',
   'compute_response_price',
   'assess_stock_impact',
+  'assess_order_impact',
 ];
 
 test('内置模板字段齐全（id/name/triggerParams/steps/constraints/redFlags 均非空）', () => {

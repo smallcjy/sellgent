@@ -38,6 +38,8 @@ export const TEMPLATES: Record<string, WorkflowTemplate> = {
       { purpose: 'For each candidate, compute the capped response price', tool: 'compute_response_price' },
       { purpose: 'For each candidate, set price to the computed response price; each write goes through confirmation', tool: 'update_price' },
       { purpose: 'Show the current stock snapshot of the affected products for reference', tool: 'assess_stock_impact' },
+      // v0.4.0 新增（跨域，只读）：评估改价商品命中哪些未履约订单，仅供参考。
+      { purpose: 'Assess which unfulfilled orders contain the repriced products, for reference only', tool: 'assess_order_impact' },
     ],
     constraints: [
       'Compute the response price before issuing any update_price.',
@@ -45,6 +47,8 @@ export const TEMPLATES: Record<string, WorkflowTemplate> = {
     ],
     redFlags: [
       'The response price is capped so it never drops more than the configured cap; but the system hard-gate is an independent red line — a steeper drop is still blocked.',
+      // v0.4.0 新增：跨域影响仅供参考，系统不代为处理受影响订单（处理方式由人工决定）。
+      'The order-side impact is shown for reference only; the system will NOT automatically cancel or adjust any affected order — how to handle them is decided by a human.',
     ],
   },
 };
