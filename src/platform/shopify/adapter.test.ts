@@ -163,12 +163,12 @@ test('setPrice：userErrors 非空 → failed（普通 Error，不是 Unknown）
   );
 });
 
-test('setStock：绝对设值 mutation 携 inventoryItem + location + quantity', async () => {
+test('setStock：绝对设值 mutation 携 inventoryItem + location + quantity + changeFromQuantity + idempotencyKey（真实协议核对，见 platform_api_reference.md）', async () => {
   const stockOk = JSON.stringify({
     data: { inventorySetQuantities: { inventoryAdjustmentGroup: { id: 'g1' }, userErrors: [] } },
   });
   const { fetchFn, calls } = recordingFetch([
-    { status: 200, body: productResponse({ stock: 5 }) }, // requireRef
+    { status: 200, body: productResponse({ stock: 5 }) }, // requireRef（同时解出 currentAvailable:5）
     { status: 200, body: stockOk }, // mutation
     { status: 200, body: productResponse({ stock: 42 }) }, // requireGet after
   ]);
@@ -178,6 +178,26 @@ test('setStock：绝对设值 mutation 携 inventoryItem + location + quantity',
   assert.ok(calls[1].body.includes('"quantity":42'));
   assert.ok(calls[1].body.includes('gid://shopify/InventoryItem/21'));
   assert.ok(calls[1].body.includes('gid://shopify/Location/31'));
+  // 真实协议强制要求（缺失则被 Shopify 拒绝为 INVALID_FIELD_ARGUMENTS / BAD_REQUEST）：
+  assert.ok(calls[1].body.includes('"changeFromQuantity":5')); // = query 到的当前真实库存值
+  assert.match(calls[1].body, /"idempotencyKey":"[^"]+"/); // @idempotent(key:) 指令绑的变量
+  // ignoreCompareQuantity 曾以为可用，但真实 introspection 核对该字段在此 store 不存在（不可依赖，见 gid.ts 注释）。
+  assert.ok(!calls[1].body.includes('ignoreCompareQuantity'));
+});
+
+test('setStock：mutation 响应 inventoryAdjustmentGroup 为 null（真实无操作写成功态）仍判 executed，不抛 UnknownWriteError', async () => {
+  // 真实核对：Shopify 对「目标值=当前值」的无操作写，成功响应正是 { inventoryAdjustmentGroup: null, userErrors: [] }。
+  const noOpOk = JSON.stringify({
+    data: { inventorySetQuantities: { inventoryAdjustmentGroup: null, userErrors: [] } },
+  });
+  const { fetchFn } = recordingFetch([
+    { status: 200, body: productResponse({ stock: 5 }) }, // requireRef
+    { status: 200, body: noOpOk }, // mutation：真无操作成功态
+    { status: 200, body: productResponse({ stock: 5 }) }, // requireGet after（值不变）
+  ]);
+  const adapter = new ShopifyAdapter(makeOpts(fetchFn));
+  const p = await adapter.setStock('1', 5); // 设为与当前相同的值（无操作）
+  assert.equal(p.stock, 5); // 未抛错，视为已生效（本次修复的核心回归断言）
 });
 
 test('adjustStock：转实时查 + 绝对设值', async () => {
@@ -186,15 +206,16 @@ test('adjustStock：转实时查 + 绝对设值', async () => {
   });
   const { fetchFn, calls } = recordingFetch([
     { status: 200, body: productResponse({ stock: 5 }) }, // adjustStock 的 requireGet (current)
-    { status: 200, body: productResponse({ stock: 5 }) }, // setStock 的 requireRef
+    { status: 200, body: productResponse({ stock: 5 }) }, // setStock 的 requireRef（currentAvailable:5）
     { status: 200, body: stockOk }, // mutation
     { status: 200, body: productResponse({ stock: 8 }) }, // setStock 的 requireGet after
   ]);
   const adapter = new ShopifyAdapter(makeOpts(fetchFn));
   const p = await adapter.adjustStock('1', 3); // 5 + 3 = 8 绝对设值
   assert.equal(p.stock, 8);
-  // mutation 携绝对目标值 8（不是 delta 3）。
+  // mutation 携绝对目标值 8（不是 delta 3）；changeFromQuantity 仍是当前真实值 5。
   assert.ok(calls[2].body.includes('"quantity":8'));
+  assert.ok(calls[2].body.includes('"changeFromQuantity":5'));
 });
 
 test('isReversible：本版恒可逆（改价 / 改库存可设回原值）', () => {

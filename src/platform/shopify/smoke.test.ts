@@ -1,3 +1,4 @@
+import 'dotenv/config'; // 读 .env（与 config.ts / fetchToken.cli.ts 同源，不覆盖已有 shell 环境变量）
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { ShopifyAdapter } from './adapter.js';
@@ -193,6 +194,33 @@ test(
     const restored = await adapter.setPrice(id, before!.price);
     assert.equal(restored.price, before!.price);
     console.error('[smoke-write] restored to original price', before!.price);
+  },
+);
+
+test(
+  'smoke：真实改库存 + 即时 undo 还原（显式 opt-in 才跑，对测试商品小幅可逆改动，验收 2/3/4）',
+  {
+    skip: writeSmokeOn
+      ? false
+      : 'set SHOPIFY_SHOP/SHOPIFY_ACCESS_TOKEN/SHOPIFY_SMOKE_ITEM + SHOPIFY_SMOKE_WRITE=1 to run real stock write smoke',
+  },
+  async () => {
+    // 本测试是这次真实协议漂移 bug 暴露出的空白补丁：改价冒烟一直有、改库存冒烟一直没有——
+    // inventorySetQuantities 的两处真实强制要求（changeFromQuantity / @idempotent 指令）正是
+    // 因为缺一次真实网络验证才潜伏到现在才暴露（见 platform_api_reference.md 核对记录）。
+    const adapter = makeAdapter();
+    const id = process.env.SHOPIFY_SMOKE_ITEM ?? '';
+    const before = await adapter.get(id);
+    assert.ok(before, 'smoke stock write requires an existing test product');
+    // 小幅可逆改动：+1 再还原回原值（after 回读真实平台值）。
+    const bumped = before!.stock + 1;
+    const afterWrite = await adapter.setStock(id, bumped);
+    console.error('[smoke-write] stock bumped:', JSON.stringify(afterWrite));
+    assert.equal(afterWrite.stock, bumped); // executed + 真实回读 after
+    // 即时还原回 before.stock（绝对设值），验证可逆（验收 3）。
+    const restored = await adapter.setStock(id, before!.stock);
+    assert.equal(restored.stock, before!.stock);
+    console.error('[smoke-write] restored to original stock', before!.stock);
   },
 );
 

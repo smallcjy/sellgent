@@ -13,6 +13,7 @@ import {
   listVars,
   LIST_QUERY,
   PRODUCT_QUERY,
+  STOCK_MUTATION,
 } from './gid.js';
 import type { Variant } from '../../domain/product.js';
 
@@ -39,16 +40,21 @@ test('priceVars：绝对设值，价格转 decimal 字符串', () => {
   });
 });
 
-test('stockVars：绝对设值，name=available，绑 inventoryItem + location', () => {
-  const v = stockVars('300', '400', 42) as any;
+test('stockVars：绝对设值，name=available，绑 inventoryItem + location + changeFromQuantity + idempotencyKey（真实协议核对，见 platform_api_reference.md）', () => {
+  const v = stockVars('300', '400', 42, 10, 'test-idem-key-1') as any;
   assert.equal(v.input.name, 'available');
+  // 注意：input 上不应带 ignoreCompareQuantity——真实 introspection 核对过该字段在此版本
+  // InventorySetQuantitiesInput 上不存在（Field is not defined），只依赖真实 changeFromQuantity。
+  assert.equal(v.input.ignoreCompareQuantity, undefined);
   assert.deepEqual(v.input.quantities, [
     {
       inventoryItemId: 'gid://shopify/InventoryItem/300',
       locationId: 'gid://shopify/Location/400',
       quantity: 42,
+      changeFromQuantity: 10, // 真实 mutation 强制要求字段（缺失 → INVALID_FIELD_ARGUMENTS）
     },
   ]);
+  assert.equal(v.idempotencyKey, 'test-idem-key-1'); // @idempotent(key:) 指令绑的变量（真实 mutation 强制要求）
 });
 
 test('extractVariantRef：从 query 结果解析 variant / inventoryItem / location / 当前值', () => {
@@ -275,8 +281,28 @@ test('resolveRawWriteRef：指定 variant 找不到 → 空 ref（不退默认�
   assert.deepEqual(resolveRawWriteRef(rawProduct(), { productId: '1', variantId: 'NOPE' }), {});
 });
 
+test('resolveRawWriteRef：currentAvailable 从目标 location 的 available 数量解出（真实协议核对新增，changeFromQuantity 须要）', () => {
+  const ref = resolveRawWriteRef(rawProduct(), { productId: '1' });
+  assert.equal(ref.currentAvailable, 5); // rawProduct() 首个 variant 首个 location 的 available:5
+});
+
+test('resolveRawWriteRef：指定 location → currentAvailable 取该 location 的值（不是默认首个）', () => {
+  const ref = resolveRawWriteRef(rawProduct(), { productId: '1', variantId: '11', locationId: '32' });
+  assert.equal(ref.currentAvailable, 3); // Warehouse location 的 available:3
+});
+
+test('resolveRawWriteRef：找不到 location → currentAvailable 安全降级 undefined（不杜撰，NF-2.4）', () => {
+  const ref = resolveRawWriteRef(rawProduct(), { productId: '1', variantId: '11', locationId: 'L999' });
+  assert.equal(ref.currentAvailable, undefined);
+});
+
 test('PRODUCT_QUERY：含 sku + 参数化 variant / location 页大小', () => {
   assert.match(PRODUCT_QUERY, /variants\(first:\s*\$variantsFirst\)/);
   assert.match(PRODUCT_QUERY, /inventoryLevels\(first:\s*\$levelsFirst\)/);
   assert.match(PRODUCT_QUERY, /sku/);
+});
+
+test('STOCK_MUTATION：含 @idempotent(key:) 指令 + $idempotencyKey 变量（真实协议强制要求，见 platform_api_reference.md）', () => {
+  assert.match(STOCK_MUTATION, /\$idempotencyKey:\s*String!/);
+  assert.match(STOCK_MUTATION, /@idempotent\(key:\s*\$idempotencyKey\)/);
 });

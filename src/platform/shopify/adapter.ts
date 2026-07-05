@@ -3,6 +3,7 @@ import type { ProductStore } from '../../domain/productStore.js';
 import type { OperationLogEntry } from '../../logging/operationLog.js';
 import { withRetry, type RetryConfig } from '../../llm/retry.js';
 import { UnknownWriteError } from '../writeOutcome.js'; // 中性位置（§4.1）
+import { randomUUID } from 'node:crypto'; // 生成 idempotencyKey（真实协议核对新增，Node 内置，零新增依赖）
 import { gqlPost, type FetchFn } from './graphqlClient.js';
 import {
   toGid,
@@ -251,15 +252,22 @@ export class ShopifyAdapter implements ProductStore {
   /**
    * 改库存真实写。绝对设值（inventorySetQuantities，绝对语义）。
    * v0.3.1：按限定 id 选目标 variant + location；mutation 结构不变，只把 locationId 由限定 id 注入。
+   *
+   * 真实协议核对新增（见 platform_api_reference.md）：`changeFromQuantity` + `idempotencyKey` 为
+   * Shopify 2026-04 强制要求。`currentAvailable` 缺失（查不到当前库存）→ 明确报错，不猜一个值
+   * 当 changeFromQuantity（不变量 2 / NF-2.4，与 inventoryItemId/locationId 缺失同一处理风格）。
+   * idempotencyKey 每次调用现生成（randomUUID）——本次写与上次写是独立意图，不复用旧 key。
    */
   async setStock(id: string, stock: number): Promise<Product> {
     const q = parseQualifiedId(id);
     const ref = resolveRawWriteRef(await this.requireNode(q.productId), q); // 平台 ref 留适配器内（不变量 4）
     if (!ref.inventoryItemId) throw new Error(`No variant found for product: ${id}`);
     if (!ref.locationId) throw new Error(`No location found for product: ${id}`); // 多 location 须可定位（NF-2.4）
+    if (ref.currentAvailable === undefined)
+      throw new Error(`Could not determine current stock for product: ${id}`); // changeFromQuantity 必须真实值
     await this.mutate(
       STOCK_MUTATION,
-      stockVars(fromGid(ref.inventoryItemId), fromGid(ref.locationId), stock),
+      stockVars(fromGid(ref.inventoryItemId), fromGid(ref.locationId), stock, ref.currentAvailable, randomUUID()),
     );
     return await this.requireGet(id);
   }

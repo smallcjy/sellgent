@@ -119,10 +119,21 @@ export const PRICE_MUTATION = `
     }
   }`;
 
-/** 改库存 mutation（初值：inventorySetQuantities，绝对设值，§10-4 冒烟核实 location / @idempotent）。 */
+/**
+ * 改库存 mutation（真实 Shopify 2026-04 协议，已用真实 dev store 核对，见 platform_api_reference.md）。
+ *
+ * 与初版猜测不同的两处真实强制要求：
+ *   1. `@idempotent(key: $idempotencyKey)` 指令为必填（缺失 → BAD_REQUEST，真实报错文案见核对记录）；
+ *   2. `quantities[]` 每项须带 `changeFromQuantity`（真实值须与平台持久化值一致，否则报
+ *      "changeFromQuantity argument no longer matches the persisted quantity"，CAS 语义）。
+ * 注意：`InventorySetQuantitiesInput` 顶层**没有** `ignoreCompareQuantity` 字段（已用真实
+ * introspection 核对该店 2026-04 schema，只有 `reason`/`name`/`referenceDocumentUri`/`quantities`
+ * 四个字段——某些第三方文档描述的 `ignoreCompareQuantity` 在此版本不存在，不可依赖）。
+ * 绝对设值语义不变（不变量 4）——只是把「怎么表达绝对设值」按真实协议补齐必填字段。
+ */
 export const STOCK_MUTATION = `
-  mutation($input: InventorySetQuantitiesInput!) {
-    inventorySetQuantities(input: $input) {
+  mutation($input: InventorySetQuantitiesInput!, $idempotencyKey: String!) {
+    inventorySetQuantities(input: $input) @idempotent(key: $idempotencyKey) {
       inventoryAdjustmentGroup { id }
       userErrors { field message }
     }
@@ -245,6 +256,12 @@ export interface RawVariantRef {
   variantId?: string; // GID，改价需要
   inventoryItemId?: string; // GID，改库存需要
   locationId?: string; // GID，改库存需要
+  /**
+   * 目标 location 当前真实库存值（真实协议核对新增）—— `inventorySetQuantities` 的
+   * `changeFromQuantity` 参数须要。取自同一次查询响应，不额外发起网络往返。缺字段 undefined
+   * （NF-2.4，不杜撰），上层据此抛明确错而非猜一个值当 changeFromQuantity。
+   */
+  currentAvailable?: number;
 }
 
 /**
@@ -272,12 +289,15 @@ export function resolveRawWriteRef(product: unknown, q: QualifiedId): RawVariant
         )
       : levels[0]
     : undefined;
+  const availEntry = level?.quantities?.find?.((q: any) => q?.name === 'available');
   return {
     variantId: node.id,
     inventoryItemId:
       typeof node.inventoryItem?.id === 'string' ? node.inventoryItem.id : undefined,
     // 指定了 location 但找不到 → undefined（上层抛错）；未指定但无任何 level → 也 undefined。
     locationId: typeof level?.location?.id === 'string' ? level.location.id : undefined,
+    // 目标 location 当前真实库存（真实协议核对新增，changeFromQuantity 须要）；缺字段 undefined（NF-2.4）。
+    currentAvailable: toNumberOrUndef(availEntry?.quantity),
   };
 }
 
@@ -295,11 +315,21 @@ export function priceVars(productId: string, variantId: string, price: number): 
 /**
  * 领域意图 → 改库存 variables（绝对设值；inventoryItemId + locationId 由查询解析，单 location，§10-4）。
  * quantity 为绝对目标值——绝对语义天然幂等于结果，不做相对增减（不变量 4）。
+ *
+ * 真实协议核对新增两个必填项（见 STOCK_MUTATION 注释）：
+ *   - changeFromQuantity：真实当前库存值（由 resolveRawWriteRef 解出，调用方传入）。
+ *     ⚠️ `ignoreCompareQuantity` 曾以为可作替代方案跳过此项，但用真实 dev store 的 introspection
+ *     核对：`InventorySetQuantitiesInput` 顶层压根没有这个字段（`Field is not defined on
+ *     InventorySetQuantitiesInput`）——网上/文档描述的可能是另一 API 版本或店铺配置，此项目
+ *     实际接的 2026-04 版本没有该字段，故不使用，只依赖真实 changeFromQuantity（已用真实网络验证成功）；
+ *   - idempotencyKey：每次写调用生成的新随机值（调用方传入，如 randomUUID()）。
  */
 export function stockVars(
   inventoryItemId: string,
   locationId: string,
   stock: number,
+  changeFromQuantity: number,
+  idempotencyKey: string,
 ): Record<string, unknown> {
   return {
     input: {
@@ -310,9 +340,11 @@ export function stockVars(
           inventoryItemId: toGid(inventoryItemId, 'InventoryItem'),
           locationId: toGid(locationId, 'Location'),
           quantity: stock, // 绝对值（不变量 4）
+          changeFromQuantity, // 真实协议必填（真实当前值，已用真实网络验证成功）
         },
       ],
     },
+    idempotencyKey,
   };
 }
 

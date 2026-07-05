@@ -144,9 +144,21 @@ test('classifyShopifyWrite：畸形 body → unknown（保守暴露，不变量 
   assert.equal(classifyShopifyWrite(200, 'not json').status, 'unknown');
 });
 
-test('classifyShopifyWrite：无 userErrors 也无期望字段 → unknown（绝不乐观当 executed）', () => {
+test('classifyShopifyWrite：userErrors 空数组但无其他业务字段 → executed（真实无操作写成功态，非猜测）', () => {
+  // 真实核对（见 platform_api_reference.md）：inventorySetQuantities 对「目标值=当前值」的
+  // 无操作写，成功响应正是 { inventoryAdjustmentGroup: null, userErrors: [] }——payload 里
+  // userErrors 键存在（哪怕是空数组）即证明 mutation 解析器已跑完、无业务拒绝，应判 executed。
+  // 这条测试原先断言 unknown，是基于「没证据就不乐观」的猜测；现已用真实 dev store 反证。
   const body = JSON.stringify({ data: { productVariantsBulkUpdate: { userErrors: [] } } });
-  assert.equal(classifyShopifyWrite(200, body).status, 'unknown');
+  assert.deepEqual(classifyShopifyWrite(200, body), { status: 'executed' });
+});
+
+test('classifyShopifyWrite：mutation payload 连 userErrors 键都没有 → unknown（真正结构异常，绝不乐观）', () => {
+  // 与上面那条区分：这里模拟真正的半截/异常响应——mutation 字段存在但连 userErrors 键都没有，
+  // 无法判定是否跑过业务校验。hasExpectedField 的兜底分支仍要拦住这种情形（不变量 3 未被这次修复丢弃）。
+  const body = JSON.stringify({ data: { someMutation: {} } });
+  const o = classifyShopifyWrite(200, body);
+  assert.equal(o.status, 'unknown');
 });
 
 test('classifyShopifyWrite：reason 脱敏不含 token（NF-3.1）', () => {

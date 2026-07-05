@@ -175,12 +175,21 @@ function firstMutationPayload(data: unknown): Record<string, any> | null {
 }
 
 /**
- * mutation payload 是否含「期望字段」——除 userErrors 外存在至少一个非空业务字段
- * （productVariants / inventoryAdjustmentGroup 等），证明 mutation 真实落地。
- * 仅 userErrors（且为空）而无业务字段 → 无法确认生效 → 交 unknown 判定。
+ * mutation payload 是否足以判定 executed（真实协议核对结论，非猜测）。
+ *
+ * 真实 Shopify 对「无操作写」（目标值 = 当前值）的成功响应，业务字段可以是 null——
+ * 例如 `inventorySetQuantities` 真无变化时返回 `{ inventoryAdjustmentGroup: null, userErrors: [] }`
+ * （已用真实 dev store 核对，见 platform_api_reference.md）。若仍要求业务字段非空才判 executed，
+ * 会把这种真成功误判成 unknown。
+ *
+ * 因此判据放宽为：只要 payload 结构上带着 `userErrors` 这个键（哪怕是空数组），就说明
+ * mutation 解析器已跑完且没有业务错误 → 足以判定 executed。只有当 payload 连 `userErrors`
+ * 键都没有（真正结构异常 / 半截响应，理论上不应发生）时，才退回「至少一个非空业务字段」的
+ * 兜底判断——不再乐观，仍归 unknown（不变量 3）。
  */
 function hasExpectedField(payload: Record<string, any>): boolean {
-  return Object.keys(payload).some((k) => k !== 'userErrors' && payload[k] != null);
+  if (Array.isArray(payload.userErrors)) return true; // 空数组也算：解析器已跑完、无业务错误
+  return Object.keys(payload).some((k) => k !== 'userErrors' && payload[k] != null); // 兜底：真正结构异常
 }
 
 /**

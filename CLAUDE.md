@@ -58,8 +58,9 @@
 - 写**实现计划**（技术选型 / 模块划分 / 任务分解）：用 `version-implementation-planner` skill，落 `doc/arch&plan/`。选型分歧用 `arch-reference-mining` skill 做源码级调研，结论带 `file:line`，落 `doc/specs/notes/<vX>_*_study.md`。
 - 自动连续推进多版：`/advance-roadmap`（配 `/loop` 自定节奏）。
 - **唯一硬闸门 = 代码正确性**：实现完必须跑通构建 + 测试（注入式打桩 + `node:test`，不依赖真实网络）。设计对错靠文档审查，代码对错靠测试。
+- **平台接口冒烟为强制第二闸门**：新增 / 变更第三方平台 API 调用（新查询字段、新 mutation、新错误码分支）时，除常规 mock 测试全绿外，还必须在本地用真实凭证跑通对应平台目录下的 `smoke.test.ts`（`npm run test:smoke`）确认接口真实可落地，并把验证到的真实响应体经录制脚本（`record.ts` / `orderRecord.ts` 类，强制脱敏）固化为回归 fixture——不允许只凭手写猜测的 fixture 通过 mock 测试就视为该接口已完成。CI / 无凭证环境下 `npm test` 仍只跑 mock 套件（smoke 自动跳过），冒烟这一步是**人工本地执行**的强制前提，不是 CI 阻塞项。
 
-**命令**：`npm start`（CLI）、`npm test`（`tsx --test`）、`npm run typecheck`、`npm run shopify:token`（换取 Shopify access token）。
+**命令**：`npm start`（CLI）、`npm test`（`tsx --test`）、`npm run test:smoke`（真实网络冒烟，需凭证）、`npm run typecheck`、`npm run shopify:token`（换取 Shopify access token）。
 
 ## 关键文档
 

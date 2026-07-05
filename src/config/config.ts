@@ -266,6 +266,7 @@ export function loadConfig(): Config {
 export function checkConfig() {
   const cfg = loadConfig();
 
+  // 刷新凭证的唯一入口
   checkShopifyConfig(cfg.shopify).catch((err) => {
     console.error('Shopify config check failed:', err instanceof Error ? err.message : String(err));
     process.exit(1);
