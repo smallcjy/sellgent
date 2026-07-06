@@ -244,6 +244,7 @@ export class Cli {
     console.log('          "look up SKU12345 and SKU67890", "mark down SKU12345 and SKU67890 to 39"');
     console.log('          "find products with stock below 10 and restock them to 50" (bulk by criteria)');
     console.log('Undo: type "undo" (undo last write) or "undo session" (undo this session\'s writes).');
+    console.log('Sessions: type "sessions" (list), "sessions new [name]" (new), "sessions load <id>" (switch).');
     console.log('Press Ctrl+C to interrupt a running command; press it again while idle to exit.');
     console.log('Type exit / quit to leave.\n');
 
@@ -268,7 +269,7 @@ export class Cli {
       }
     });
 
-    const session = await this.resolveSession(kernel);
+    let session = await this.resolveSession(kernel);
 
     try {
       while (!exiting) {
@@ -305,6 +306,12 @@ export class Cli {
           continue;
         }
 
+        // ── sessions 指令分发（确定性显式指令，不经 LLM，沿用 undo 范式，§4.5）──
+        if (input === 'sessions' || input.startsWith('sessions ')) {
+          session = await this.dispatchSessions(kernel, input, session);
+          continue;
+        }
+
         // ── 普通指令：每轮重建 controller（不用单例，避免陈旧 signal 污染下一轮）──
         ctrlC.running = true;
         this.controller = new AbortController();
@@ -327,37 +334,108 @@ export class Cli {
   }
 
   /**
-   * 启动时决定用哪个会话（v0.1.0，经门面方法续接，实现计划 §4.7）：
-   * 检测到上次会话则问「continue?」——继续则加载全量历史（逐行容错 + 尾部不成对丢弃），
-   * 否则归档旧文件后新建。损坏 / 空时安全降级新建并提示（NF-2.2）。
-   * CLI 只负责问 y/n 与打印；续接语义全经门面（hasPreviousSession / loadPreviousSession /
-   * archivePreviousSession / createSession）。
+   * 启动时决定用哪个会话（v0.4.1 升级为多会话列表选择，实现计划 §4.5）：
+   * `list()` 为空 → 直接新建（保留既有「无历史直接新建」路径）；
+   * 恰好一个会话 → 沿用既有 y/n 续接语义（单会话时的向后兼容形态，NF-2.2）；
+   * 多个会话 → 打印带序号的列表，供选择加载 / 新建。
+   * 找不到 / 损坏时安全降级新建并提示（NF-2.2）。
    */
   private async resolveSession(kernel: Kernel): Promise<Session> {
-    if (!(await kernel.hasPreviousSession())) {
+    const sessions = await kernel.listSessions();
+
+    if (sessions.length === 0) {
       return kernel.createSession();
     }
 
+    if (sessions.length === 1) {
+      // 单会话：沿用既有 y/n 续接语义（向后兼容形态，NF-2.2）。
+      const ans = (
+        await this.rl.question('\nFound a previous session. Continue it? (y/n): ')
+      )
+        .trim()
+        .toLowerCase();
+
+      if (ans === 'y' || ans === 'yes') {
+        const restored = await kernel.loadSessionById(sessions[0].id);
+        if (restored) {
+          console.log(`Resumed previous session: ${restored.turnCount()} turns.\n`); // NF-4.1
+          return restored;
+        }
+        // 找到条目但加载失败（损坏）：降级新建并提示（NF-2.2）。
+        console.log('Previous session was empty or corrupted; starting a new session.\n');
+        return kernel.createSession();
+      }
+      return kernel.createSession();
+    }
+
+    // 多会话：打印带序号的列表（按 list() 的 mtime 倒序），供选择加载 / 新建。
+    console.log('\nFound previous sessions:');
+    sessions.forEach((s, i) => {
+      const label = s.name || '(unnamed)';
+      console.log(`  ${i + 1}. ${label}  [${s.turnCount} turns, last active ${s.lastActiveAt}]`);
+    });
     const ans = (
-      await this.rl.question('\nFound a previous session. Continue it? (y/n): ')
+      await this.rl.question(`Select a session number to continue, or 'n' for a new session: `)
     )
       .trim()
       .toLowerCase();
 
-    if (ans === 'y' || ans === 'yes') {
-      const restored = await kernel.loadPreviousSession();
-      if (restored) {
-        console.log(`Resumed previous session: ${restored.turnCount()} turns.\n`); // NF-4.1
-        return restored;
-      }
-      // 文件存在但为空 / 全损坏：降级新建并提示（NF-2.2）。
-      console.log('Previous session was empty or corrupted; starting a new session.\n');
-      await kernel.archivePreviousSession();
+    if (ans === 'n' || ans === '') {
       return kernel.createSession();
     }
-
-    // 用户选择不继续：归档旧文件后开新会话（评审定档：归档备份不丢历史）。
-    await kernel.archivePreviousSession();
+    const idx = Number(ans) - 1;
+    if (!Number.isInteger(idx) || idx < 0 || idx >= sessions.length) {
+      console.log('Unrecognized selection; starting a new session.\n');
+      return kernel.createSession();
+    }
+    const restored = await kernel.loadSessionById(sessions[idx].id);
+    if (restored) {
+      console.log(`Resumed session "${sessions[idx].name || '(unnamed)'}": ${restored.turnCount()} turns.\n`);
+      return restored;
+    }
+    console.log('Selected session was empty or corrupted; starting a new session.\n');
     return kernel.createSession();
+  }
+
+  /**
+   * 运行中 `sessions` / `sessions new [name]` / `sessions load <id>` 分发（v0.4.1，§4.5）。
+   * 确定性显式指令，不经 LLM（沿用 `undo` 范式，`cli.ts` 既有分发同一层）。返回切换后应
+   * 持有的 Session 引用（未切换则原样返回传入的 session）。
+   */
+  private async dispatchSessions(kernel: Kernel, input: string, session: Session): Promise<Session> {
+    if (input === 'sessions') {
+      const sessions = await kernel.listSessions();
+      if (sessions.length === 0) {
+        console.log('\nNo sessions found.');
+        return session;
+      }
+      console.log('\nSessions:');
+      sessions.forEach((s, i) => {
+        const label = s.name || '(unnamed)';
+        console.log(`  ${i + 1}. ${label}  [id=${s.id}, ${s.turnCount} turns, last active ${s.lastActiveAt}]`);
+      });
+      return session;
+    }
+
+    if (input === 'sessions new' || input.startsWith('sessions new ')) {
+      const name = input === 'sessions new' ? undefined : input.slice('sessions new '.length).trim();
+      const { session: created } = await kernel.createNamedSession(name || undefined);
+      console.log(`\nStarted a new session${name ? ` "${name}"` : ''}.\n`);
+      return created;
+    }
+
+    if (input.startsWith('sessions load ')) {
+      const id = input.slice('sessions load '.length).trim();
+      const restored = await kernel.loadSessionById(id);
+      if (!restored) {
+        console.log(`\nSession not found or corrupted: ${id}\n`);
+        return session;
+      }
+      console.log(`\nSwitched to session ${id}: ${restored.turnCount()} turns.\n`);
+      return restored;
+    }
+
+    console.log('\nUnrecognized sessions command. Try: sessions | sessions new [name] | sessions load <id>\n');
+    return session;
   }
 }

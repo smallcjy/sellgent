@@ -44,9 +44,24 @@ class MemorySessionStore implements SessionStore {
   async archive(): Promise<void> {
     this.archived++;
   }
-  async list() { return []; }
-  async loadById() { return null; }
-  async create() { return { id: 'stub' }; }
+  // ── v0.4.1 具名多会话：真实内存态实现，供 Kernel 门面测试用（不只是签名占位）──
+  named = new Map<string, ChatCompletionMessageParam[]>();
+  async list() {
+    return [...this.named.keys()].map((id) => ({
+      id,
+      name: id,
+      turnCount: this.named.get(id)!.length,
+      lastActiveAt: new Date().toISOString(),
+    }));
+  }
+  async loadById(id: string) {
+    return this.named.get(id) ?? null;
+  }
+  async create(name?: string) {
+    const id = name ?? `session-${this.named.size + 1}`;
+    this.named.set(id, []);
+    return { id };
+  }
 }
 
 class StubLlm implements LlmClient {
@@ -207,6 +222,10 @@ test('写通路唯一（验收 4）：Kernel 公开方法集不含直写入口',
     'hasPreviousSession',
     'loadPreviousSession',
     'archivePreviousSession',
+    // v0.4.1：具名多会话门面（§4.5），纯转调 SessionStore 新方法，不引入直写入口。
+    'listSessions',
+    'loadSessionById',
+    'createNamedSession',
     'run',
     'undoLast',
     'undoSession',
@@ -218,6 +237,33 @@ test('写通路唯一（验收 4）：Kernel 公开方法集不含直写入口',
   assert.ok(!names.includes('store'));
   assert.ok(!names.includes('performWrite'));
   assert.ok(!names.includes('applyRollback'));
+});
+
+test('v0.4.1 具名多会话门面：listSessions/createNamedSession/loadSessionById 纯转调 SessionStore（NF-2.2 / 不变量 5/6）', async () => {
+  const { deps, sessionStore } = await makeDeps({ script: [{ text: 'ok' }] });
+  const kernel = createKernel(deps, 0);
+
+  // 初始无会话。
+  assert.deepEqual(await kernel.listSessions(), []);
+
+  // 新建具名会话 → 转调 sessionStore.create，返回 handle + 新 Session。
+  const { handle, session } = await kernel.createNamedSession('my session');
+  assert.ok(sessionStore.named.has(handle.id)); // 转调落到了真实的 sessionStore.create
+  assert.ok(session); // Agent.createSession() 的结果，可续操作
+
+  // listSessions 转调 sessionStore.list（不绕过 store，语义与直接调用一致）。
+  const listed = await kernel.listSessions();
+  assert.equal(listed.length, 1);
+  assert.equal(listed[0].id, handle.id);
+
+  // loadSessionById：命中但历史为空（新建未 append 任何消息）→ sessionStore.loadById 返回 []，
+  // 该桩不做 dropTrailingIncompleteTurn 式安全降级——只验证「转调到位」，不验证空历史语义
+  // （空历史语义已由 JsonlSessionStore 专门测试覆盖，checkpoint 3）。
+  const restored = await kernel.loadSessionById(handle.id);
+  assert.ok(restored); // agent.restoreSession([]) 仍返回一个可续操作 Session（非 null）
+
+  // loadSessionById：未命中 → null（安全降级，不抛错）。
+  assert.equal(await kernel.loadSessionById('nonexistent-id'), null);
 });
 
 test('换前端零侵入（验收 5）：测试驱动器仅持有 Kernel 即可完成 run + undo 全交互', async () => {

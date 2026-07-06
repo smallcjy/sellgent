@@ -10,7 +10,7 @@
 import { Agent, type AgentDeps, type AgentUI } from '../agent/loop.js';
 import { RollbackService } from '../agent/rollback.js';
 import type { Session } from '../agent/history.js';
-import type { SessionStore } from '../session/sessionStore.js';
+import type { SessionStore, SessionMeta, SessionHandle } from '../session/sessionStore.js';
 import type { LoopResult, RollbackResult } from '../agent/types.js';
 import type { ChatCompletionMessageParam } from 'openai/resources/chat/completions';
 import { NoopTraceSink, type TraceSink } from '../trace/types.js';
@@ -77,6 +77,23 @@ export class Kernel {
   }
   async archivePreviousSession(): Promise<void> {
     await this.sessionStore.archive();
+  }
+
+  // ── 具名多会话（v0.4.1，§4.5，纯转调 SessionStore 新方法，不变量 5/6）──
+  /** 列出所有会话元信息（CLI `sessions` 命令 / 启动列表选择用）。 */
+  async listSessions(): Promise<SessionMeta[]> {
+    return this.sessionStore.list();
+  }
+  /** 按 id 加载并恢复为可续操作的 Session；找不到 / 损坏 → null（安全降级，CLI 据此提示）。 */
+  async loadSessionById(id: string): Promise<Session | null> {
+    const restored = await this.sessionStore.loadById(id);
+    if (!restored) return null;
+    return this.agent.restoreSession(restored);
+  }
+  /** 新建具名会话（未传 name 时 SessionStore 内部走确定性派生）；返回新 Session 供 CLI 切换持有。 */
+  async createNamedSession(name?: string): Promise<{ handle: SessionHandle; session: Session }> {
+    const handle = await this.sessionStore.create(name);
+    return { handle, session: this.agent.createSession() };
   }
 
   // ── 一轮驱动（转调 Agent.runTurn，控制流原样；trace 旁路由 Agent 内部 emit，不变量 1/3）──

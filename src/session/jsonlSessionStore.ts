@@ -147,8 +147,15 @@ export class JsonlSessionStore implements SessionStore {
     return metas.sort((a, b) => b.lastActiveAt.localeCompare(a.lastActiveAt)); // mtime 倒序（三样本共识排序）
   }
 
+  /**
+   * 按 id 加载历史，并把该会话设为当前活跃会话（v0.4.1，实现计划 §4.5 CLI 切换语义）：
+   * 后续 append() 落到这个会话文件——「加载即切换」，与既有单会话模型 load() 隐含操作
+   * 「当前活跃会话」一致语义的自然延伸。找不到 / 损坏 → null，且不改变原活跃会话（安全降级）。
+   */
   async loadById(id: string): Promise<ChatCompletionMessageParam[] | null> {
-    return this.parseHistoryFile(this.sessionFile(id));
+    const msgs = await this.parseHistoryFile(this.sessionFile(id));
+    if (msgs) this.activeId = id;
+    return msgs;
   }
 
   async create(name?: string): Promise<SessionHandle> {
