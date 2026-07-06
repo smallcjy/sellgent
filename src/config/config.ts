@@ -263,14 +263,15 @@ export function loadConfig(): Config {
   };
 }
 
-export function checkConfig() {
-  const cfg = loadConfig();
-
-  // 刷新凭证的唯一入口
-  checkShopifyConfig(cfg.shopify).catch((err) => {
-    console.error('Shopify config check failed:', err instanceof Error ? err.message : String(err));
-    process.exit(1);
-  });
+/**
+ * 启动期配置自愈（v0.4.1，实现计划 §4.3 / NF-x.1~x.3，修复三个复合缺陷）：
+ * ① 改 async 且要求被 caller await（不再 fire-and-forget）；
+ * ② 直接接收并原地更新 main() 持有的同一个 config 对象（不再内部另开 loadConfig() 产生摸不到的副本）；
+ * ③ 续期成功后由 checkShopifyConfig 同步 process.env（同进程内后续 loadConfig() 也能读到新值）。
+ * 续期失败时错误向上抛出，由 main() 的 try/catch 统一兜 process.exit(1)（NF-3.1，不允许带无效 token 静默启动）。
+ */
+export async function checkConfig(config: Config): Promise<void> {
+  await checkShopifyConfig(config.shopify);
 }
 
 //**                     CHECK FUNTION SET                                                    **/
@@ -291,6 +292,10 @@ export async function checkShopifyConfig(cfg: ShopifyConfig): Promise<void> {
       'SHOPIFY_ACCESS_TOKEN_TIMEOUT_TIMESTAMP_MS',
       cfg.accessTokenTimeoutTimestampMs.toString(),
     );
+    // ★缺陷3修复：同步进程内 env——同进程内后续任何 loadConfig() / 直接读 process.env
+    // 的调用点都能立即看到新 token，不必等待进程重启。
+    process.env.SHOPIFY_ACCESS_TOKEN = cfg.accessToken;
+    process.env.SHOPIFY_ACCESS_TOKEN_TIMEOUT_TIMESTAMP_MS = cfg.accessTokenTimeoutTimestampMs.toString();
   }
 }
 

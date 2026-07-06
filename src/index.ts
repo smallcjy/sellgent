@@ -27,7 +27,7 @@ async function main(): Promise<void> {
   let config;
   try {
     config = loadConfig();
-    checkConfig();
+    await checkConfig(config);
   } catch (err) {
     console.error(err instanceof Error ? err.message : String(err));
     process.exit(1);
