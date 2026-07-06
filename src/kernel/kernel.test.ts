@@ -44,6 +44,9 @@ class MemorySessionStore implements SessionStore {
   async archive(): Promise<void> {
     this.archived++;
   }
+  async list() { return []; }
+  async loadById() { return null; }
+  async create() { return { id: 'stub' }; }
 }
 
 class StubLlm implements LlmClient {

@@ -41,6 +41,9 @@ class MemorySessionStore implements SessionStore {
     this.appended.push(...messages);
   }
   async archive(): Promise<void> {}
+  async list() { return []; }
+  async loadById() { return null; }
+  async create() { return { id: 'stub' }; }
 }
 
 /** 打桩 LLM：按预设脚本逐轮返回，不消耗真实 token。 */

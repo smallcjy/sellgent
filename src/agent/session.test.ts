@@ -389,6 +389,9 @@ async function setupAgent(opts: IntegrationSetup) {
       async load() { return null; }
       async append() {}
       async archive() {}
+      async list() { return []; }
+      async loadById() { return null; }
+      async create() { return { id: 'stub' }; }
     })(),
     budget: opts.budget ?? Number.POSITIVE_INFINITY,
     minKeepTurns: 2,
@@ -554,6 +557,9 @@ test('验收8：落盘失败安全——onNotice 降级提示、本轮仍完成�
     async load() { return null; },
     async append() { throw new Error('disk full'); }, // 注入落盘失败
     async archive() {},
+    async list() { return []; },
+    async loadById() { return null; },
+    async create() { return { id: 'stub' }; },
   };
   const llm = new ViewCapturingLlm([{ text: 'ok' }]);
   const { agent, store, ui, cleanup } = await setupAgent({ llm, sessionStore: failingStore });

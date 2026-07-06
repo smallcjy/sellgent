@@ -11,8 +11,9 @@ import type { ChatCompletionMessageParam } from 'openai/resources/chat/completio
  * 前者存「对话历史」服务于上下文恢复，后者存「写操作法证留痕」服务于审计；
  * 本版的裁剪与持久化只针对会话历史，绝不合并或波及审计日志。
  *
- * 单会话模型（需求 §2.4 / §4.8）：只维护「最近一段会话」一个恢复点，
- * 接口刻意不含 list / loadById / 分支——多会话命名管理本版不做。
+ * 单会话模型（v0.0.4，需求 §2.4 / §4.8）起步只维护「最近一段会话」一个恢复点。
+ * v0.4.1 需求 §3 受控扩展为具名多会话：新增 list / loadById / create 三方法；
+ * 既有四方法签名与行为字节不变（NF-2.2，向后兼容）。分支 / fork 仍不做（降级 #24 剩余部分）。
  */
 export interface SessionStore {
   /** 是否存在上次会话（启动时判断是否提供「继续」选项）。 */
@@ -33,4 +34,45 @@ export interface SessionStore {
 
   /** 开新会话前归档旧会话文件（带时间戳备份，不丢历史、可追溯）。 */
   archive(): Promise<void>;
+
+  /**
+   * 列出所有会话的元信息（v0.4.1 新增，NF-2.2 纯新增）。
+   * 扫描会话目录 + 逐文件懒派生元信息，不维护中央索引（跨样本共识，
+   * `doc/specs/notes/v0.4.1_session_management_study.md` §跨样本铁律 1）——
+   * 中央索引会与实际 transcript 漂移（写了会话漏更新索引 = 会话「消失」），
+   * 扫描以 transcript 本身为唯一事实源，列表永不与实际不符（[[safe-degrade-must-be-distinguishable]]）。
+   * 个别会话文件损坏时跳过该条目，不整体中断（NF-3.2）。按 lastActiveAt 倒序返回。
+   */
+  list(): Promise<SessionMeta[]>;
+
+  /**
+   * 按 id 加载指定会话的全量历史。
+   * 语义同 load()（逐行容错 + 尾部不成对丢弃）；找不到 id 或损坏 → null（安全降级，同 load() 约定）。
+   */
+  loadById(id: string): Promise<ChatCompletionMessageParam[] | null>;
+
+  /**
+   * 新建一个具名会话。未传 name 时自动摘要（确定性截断首条指令，不引 LLM，呼应做减法）。
+   * 返回句柄含 id，供后续 append / loadById 使用。
+   */
+  create(name?: string): Promise<SessionHandle>;
+}
+
+/**
+ * 会话元信息（list() 返回；绝不含消息正文 / 凭证，NF-3.1）。
+ */
+export interface SessionMeta {
+  /** 稳定 id（裸 randomUUID，`v0.4.1_implementation_plan.md` §10-2）；id 内不编码时间戳，排序靠 mtime。 */
+  id: string;
+  /** 人读名：用户命名，或自动摘要首条指令（确定性截断，不引 LLM）。 */
+  name: string;
+  /** 回合数（list 时从文件懒派生，无中央索引，跨样本共识）。 */
+  turnCount: number;
+  /** 最后活动时间（取文件 mtime），list 展示 / 排序用。 */
+  lastActiveAt: string;
+}
+
+/** create() 返回的句柄：含 id 供后续 append / loadById 使用。 */
+export interface SessionHandle {
+  id: string;
 }

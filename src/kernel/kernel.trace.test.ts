@@ -32,6 +32,9 @@ class MemorySessionStore implements SessionStore {
   async load(): Promise<ChatCompletionMessageParam[] | null> {
     return null;
   }
+  async list() { return []; }
+  async loadById() { return null; }
+  async create() { return { id: 'stub' }; }
   async append(): Promise<void> {}
   async archive(): Promise<void> {}
 }
