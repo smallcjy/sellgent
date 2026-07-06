@@ -271,3 +271,89 @@ test('token 不泄露：错误 message 不含 token（NF-3.1）', async () => {
   const adapter = new ShopifyOrderAdapter(makeOpts(fetchFn, { retry: { maxRetries: 0, baseDelayMs: 1, maxDelayMs: 5 } }));
   await assert.rejects(() => adapter.getOrder('1'), (e: Error) => !e.message.includes(TOKEN));
 });
+
+// ── v0.4.1 token 续期补齐（§4.4 / NF-1.1~1.3，对齐 adapter.test.ts:467-527 商品线形态）──────
+
+const ACCESS_DENIED_BODY = JSON.stringify({
+  errors: [{ message: 'access denied', extensions: { code: 'ACCESS_DENIED' } }],
+});
+
+test('V-11：读鉴权失败 → 续期一次 → 用新 token 重试 getOrder 成功（NF-1.3）', async () => {
+  const { fetchFn, calls } = recordingFetch([
+    { status: 200, body: ACCESS_DENIED_BODY }, // 第 1 次读：旧 token 鉴权失败
+    { status: 200, body: orderResponse() }, // 续期后重试成功
+  ]);
+  let renewCalls = 0;
+  const adapter = new ShopifyOrderAdapter(
+    makeOpts(fetchFn, {
+      renewToken: async () => {
+        renewCalls++;
+        return 'shpat_new_token';
+      },
+    }),
+  );
+  const o = await adapter.getOrder('1');
+  assert.equal(o?.id, '1');
+  assert.equal(renewCalls, 1); // 单次调用只续期一次（不变量 3）
+  assert.equal(calls.length, 2); // 鉴权失败 1 次 + 续期后重试 1 次
+});
+
+test('续期本身失败 → 透传鉴权错（归 failed），不死循环（NF-1.3）', async () => {
+  const { fetchFn, calls } = recordingFetch([{ status: 200, body: ACCESS_DENIED_BODY }]);
+  const adapter = new ShopifyOrderAdapter(
+    makeOpts(fetchFn, {
+      retry: { maxRetries: 0, baseDelayMs: 1, maxDelayMs: 5 }, // 不退避重试，干净观察续期
+      renewToken: async () => {
+        throw new Error('renew failed');
+      },
+    }),
+  );
+  await assert.rejects(() => adapter.getOrder('1'), (e: Error) => /auth failed/i.test(e.message));
+  assert.equal(calls.length, 1); // 续期失败立即归 failed，不再重试本次读
+});
+
+test('无 renewToken 注入 → 鉴权失败直接归 failed（向后兼容草拟行为）', async () => {
+  const { fetchFn } = recordingFetch([{ status: 200, body: ACCESS_DENIED_BODY }]);
+  const adapter = new ShopifyOrderAdapter(
+    makeOpts(fetchFn, { retry: { maxRetries: 0, baseDelayMs: 1, maxDelayMs: 5 } }),
+  );
+  await assert.rejects(() => adapter.getOrder('1'), (e: Error) => /auth failed/i.test(e.message));
+});
+
+test('V-12：fulfillOrder 鉴权失败【不】续期重发（不变量 1/2，NF-1.1 / NF-1.2）', async () => {
+  let renewCalls = 0;
+  const { fetchFn, calls } = recordingFetch([
+    { status: 200, body: orderResponse() }, // requireOrder 正常
+    { status: 200, body: ACCESS_DENIED_BODY }, // mutation 鉴权失败 → failed
+  ]);
+  const adapter = new ShopifyOrderAdapter(
+    makeOpts(fetchFn, { renewToken: async () => { renewCalls++; return 'new'; } }),
+  );
+  await assert.rejects(
+    () => adapter.fulfillOrder('1'),
+    (e: Error) => !(e instanceof UnknownWriteError) && /auth failed/i.test(e.message),
+  );
+  // 写路径鉴权失败归 failed，绝不续期重发（mutate 不引用 renewToken）。
+  assert.equal(renewCalls, 0);
+  assert.equal(calls.length, 2); // requireOrder + mutation，绝无续期后第三次写
+});
+
+test('listOrders 分页：某页鉴权失败 → 续期一次 → 用新 token 重试本页成功', async () => {
+  const { fetchFn, calls } = recordingFetch([
+    { status: 200, body: ACCESS_DENIED_BODY }, // 第 1 页：旧 token 鉴权失败
+    { status: 200, body: ordersPage({ hasNextPage: false }) }, // 续期后重试本页成功
+  ]);
+  let renewCalls = 0;
+  const adapter = new ShopifyOrderAdapter(
+    makeOpts(fetchFn, {
+      renewToken: async () => {
+        renewCalls++;
+        return 'shpat_new_token';
+      },
+    }),
+  );
+  const all = await adapter.listOrders();
+  assert.equal(all.length, 1);
+  assert.equal(renewCalls, 1);
+  assert.equal(calls.length, 2);
+});

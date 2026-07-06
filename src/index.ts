@@ -103,8 +103,25 @@ async function main(): Promise<void> {
             maxBackoffMs: config.shopify.rateLimit.maxBackoffMs,
           },
           pagination: { defaultPageSize: config.order.defaultPageSize },
-          // 脱敏进度：只透出页码 / 退避（绝不带 cursor / cost / token，NF-4.1 / 不变量 5）。
+          // 脱敏进度：只透出页码 / 退避 / 续期（绝不带 cursor / cost / token，NF-4.1 / 不变量 5）。
           onProgress: (info) => ui.onNotice(orderProgressText(info)),
+          // v0.4.1 订单线 token 续期：运行期鉴权失败 → 复用同一 client_credentials 重取 token
+          // （只施读路径，§4.4）。与商品线同源注入，各自持有独立的内存 accessToken 副本。
+          renewToken: async () => {
+            const result = await fetchShopifyToken({
+              shop: config.shopify.shop,
+              clientId: config.shopify.client_id,
+              clientSecret: config.shopify.client_secret,
+              timeoutMs: config.shopify.timeoutMs,
+            });
+            await setEnv('SHOPIFY_ACCESS_TOKEN', result.accessToken);
+            await setEnv(
+              'SHOPIFY_ACCESS_TOKEN_TIMEOUT_TIMESTAMP_MS',
+              (Date.now() + result.expiresIn * 1000).toString(),
+            );
+            process.env.SHOPIFY_ACCESS_TOKEN = result.accessToken; // 同步进程内 env（对齐 §4.3 缺陷3精神）
+            return result.accessToken; // 新 token 只进适配器内存 + env，绝不日志化（不变量 4）
+          },
         });
         storeLabel = 'real(shopify)';
       } else {
@@ -206,6 +223,8 @@ function orderProgressText(info: OrderProgressInfo): string {
       return 'Shopify rate limited, backing off…';
     case 'page_retry':
       return `Network hiccup, retrying page ${info.page}…`;
+    case 'token_renew':
+      return 'Renewing Shopify access token…';
     case 'page':
     default:
       return `Fetching orders (page ${info.page})…`;

@@ -19,6 +19,7 @@ import {
   classifyShopifyWrite,
   throwRetryableNetwork,
   PartialFetchError,
+  isAuthError,
 } from './errors.js';
 import { CostThrottle, type Clock } from './costThrottle.js';
 import { parseCost } from './cost.js';
@@ -54,16 +55,25 @@ export interface ShopifyOrderAdapterOptions {
   clock?: Clock; // 测试注入 fake clock（cost 退避不真 sleep）
   /** 分页中途网络断的有界重试上限。缺省 3。 */
   maxPageNetworkRetries?: number;
+  /**
+   * token 续期回调（v0.4.1，§4.4）：签名对齐商品线 `ShopifyAdapterOptions.renewToken`
+   * （`adapter.ts:66`）。装配注入（调 fetchShopifyToken + 写回 env），返回新 accessToken。
+   * 只被读方法（queryOrder / paginateAll）调用；缺省 → 不续期，鉴权失败直接归 failed（向后兼容）。
+   * 写方法（fulfillOrder / mutate）物理上不引用它（不变量 1/2，NF-1.1 / NF-1.2）。
+   */
+  renewToken?: () => Promise<string>;
 }
 
 /** 脱敏进度信息（沿用商品线形态，NF-4.1）。 */
 export type OrderProgressInfo =
   | { kind: 'page'; page?: number }
   | { kind: 'throttled'; page?: number }
-  | { kind: 'page_retry'; page?: number };
+  | { kind: 'page_retry'; page?: number }
+  | { kind: 'token_renew' };
 
 export class ShopifyOrderAdapter implements OrderStore {
-  private readonly accessToken: string;
+  // v0.4.1：由 readonly 改为可变（续期后更新，对齐商品线 adapter.ts:88）。
+  private accessToken: string;
 
   constructor(private readonly opts: ShopifyOrderAdapterOptions) {
     this.accessToken = opts.accessToken;
@@ -125,28 +135,58 @@ export class ShopifyOrderAdapter implements OrderStore {
 
   // ── 内部：读 / 分页 / 写（镜像 ShopifyAdapter 的私有实现，复用同一分类器与三态）──────────
 
-  /** 单订单读（经 withRetry，读幂等安全）：返回原始 order 节点或 null（安全态）。 */
+  /**
+   * 单订单读（经 withRetry，读幂等安全）：返回原始 order 节点或 null（安全态）。
+   *
+   * v0.4.1 token 续期（§4.4 / NF-1.3）：逐字节复用商品线 `queryProduct` 的
+   * `renewedThisCall` 结构（`adapter.ts:299-319`）——顶层鉴权失败 + 注入了 renewToken +
+   * 本次读未续期过 → 调 renewToken 重取 token，用新 token 重试本次读（读幂等安全）。
+   * 续期不可用 / 失败 → 透传原鉴权错（内核归 failed + 提示）。单次读只续期一次（防死循环，不变量 3）。
+   */
   private async queryOrder(id: string): Promise<unknown | null> {
+    let renewedThisCall = false; // 单次 queryOrder 调用只续期一次
     return withRetry(async () => {
-      let res;
       try {
-        res = await gqlPost(
-          this.url,
-          { query: ORDER_QUERY, variables: { id: toGid(id, 'Order') } }, // 确定性翻译，LLM 不碰
-          { token: this.accessToken, timeoutMs: this.opts.timeoutMs, fetchFn: this.opts.fetchFn },
-        );
+        return await this.queryOrderOnce(id);
       } catch (err) {
-        throwRetryableNetwork(err); // 网络层 → 可重试退避（脱敏，不透出底层错误）
+        if (isAuthError(err) && this.opts.renewToken && !renewedThisCall) {
+          renewedThisCall = true;
+          this.opts.onProgress?.({ kind: 'token_renew' }); // "Renewing Shopify access token…"（脱敏，NF-4.1）
+          try {
+            this.accessToken = await this.opts.renewToken(); // 新 token 只进内存 + env，不日志化
+          } catch {
+            throw err; // 续期失败 → 透传原鉴权错（内核归 failed + 提示）
+          }
+          return await this.queryOrderOnce(id); // 用新 token 重试本次读
+        }
+        throw err; // 非鉴权 / 无续期能力 / 已续期过 → 透传（归 failed / 重试）
       }
-      const parsed = classifyShopifyRead(res!.status, res!.body, 'order'); // 双层错误 → {product:node} | 抛分类错误
-      return parsed.product; // 空 / 缺字段 → null（安全态，不写不猜）
     }, this.opts.retry);
+  }
+
+  /** 单次读 query（不含续期，供 queryOrder 续期前后各调一次）。 */
+  private async queryOrderOnce(id: string): Promise<unknown | null> {
+    let res;
+    try {
+      res = await gqlPost(
+        this.url,
+        { query: ORDER_QUERY, variables: { id: toGid(id, 'Order') } }, // 确定性翻译，LLM 不碰
+        { token: this.accessToken, timeoutMs: this.opts.timeoutMs, fetchFn: this.opts.fetchFn },
+      );
+    } catch (err) {
+      throwRetryableNetwork(err); // 网络层 → 可重试退避（脱敏，不透出底层错误）
+    }
+    const parsed = classifyShopifyRead(res!.status, res!.body, 'order'); // 双层错误 → {product:node} | 抛分类错误
+    return parsed.product; // 空 / 缺字段 → null（安全态，不写不猜）
   }
 
   /**
    * 游标分页拉全量订单（NF-3.1 / 不变量 7）：逐页拉至 hasNextPage=false，cursor 严格承接。
    * 每页前 acquire（主动节流）、后 observe（更新水位）；命中 THROTTLED → 退避重试本页（读幂等）；
    * 某页经有界重试仍彻底失败 → 抛 PartialFetchError（绝不静默半量当全量，不变量 7）。
+   *
+   * v0.4.1 token 续期（§4.4 / NF-1.3）：每页独立 `renewedThisPage` 只续期一次（防死循环，
+   * 与 queryOrder 同构）；续期后仍鉴权失败 → 透传 → 走既有 PartialFetchError 路径（不变量 7 复用）。
    */
   private async paginateAll(query: string | undefined): Promise<unknown[]> {
     const throttle = new CostThrottle({
@@ -167,6 +207,7 @@ export class ShopifyOrderAdapter implements OrderStore {
       let netRetries = 0;
       let throttleRetries = 0;
       let pageOk = false;
+      let renewedThisPage = false; // 单页只续期一次（防死循环，不变量 3）
 
       for (;;) {
         await throttle.acquire(); // 发前主动节流（NF-3.3）
@@ -198,6 +239,17 @@ export class ShopifyOrderAdapter implements OrderStore {
         try {
           parsed = classifyShopifyReadList(res.status, res.body, 'orders'); // throttled / 成功页；auth / 语法 / 5xx 抛
         } catch (err) {
+          // 鉴权失败 + 有 renewToken + 本页未续期过 → 续期后重试本页一次（读幂等安全，NF-1.3）。
+          if (isAuthError(err) && this.opts.renewToken && !renewedThisPage) {
+            renewedThisPage = true;
+            this.opts.onProgress?.({ kind: 'token_renew' });
+            try {
+              this.accessToken = await this.opts.renewToken();
+            } catch {
+              throw new PartialFetchError(out.length, page, 'orders'); // 续期失败 → 透传为分页失败（不变量 7）
+            }
+            continue; // 用新 token 重试本页
+          }
           if (process.env.SHOPIFY_DEBUG) {
             process.stderr.write(`\n[SHOPIFY_DEBUG] orders classify threw: ${err instanceof Error ? err.message : String(err)}\n`);
           }
