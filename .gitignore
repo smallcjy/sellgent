@@ -8,6 +8,8 @@ node_modules/
 logs/
 *.log
 sessions/
+# CLI 输入行历史（v0.4.1 P1，NF-4.2；只存用户敲的原始指令行，不做内容脱敏，故强制忽略）
+.input_history
 
 # 构建产物
 dist/

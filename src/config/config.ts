@@ -146,6 +146,12 @@ export interface SessionConfig {
   charsPerToken: number;
   /** 会话落盘文件路径。 */
   sessionFile: string;
+  /**
+   * P1 跨重启输入历史文件路径（v0.4.1，NF-4.2）。只存用户敲的原始指令文本，
+   * 独立于会话历史 / 审计日志；强制 .gitignore（不做内容脱敏扫描，见需求 §2.3）。
+   * 缺省 'sessions/.input_history'。
+   */
+  inputHistoryFile: string;
 }
 
 function required(name: string): string {
@@ -198,6 +204,7 @@ export function loadConfig(): Config {
       minKeepTurns: numberEnv('SESSION_MIN_KEEP_TURNS', 2),
       charsPerToken: numberEnv('SESSION_CHARS_PER_TOKEN', 4),
       sessionFile: process.env.SESSION_FILE ?? 'sessions/last.jsonl',
+      inputHistoryFile: process.env.INPUT_HISTORY_FILE ?? 'sessions/.input_history',
     },
     maxRounds: numberEnv('MAX_ROUNDS', 10),
     logFile: process.env.LOG_FILE ?? 'logs/operations.jsonl',

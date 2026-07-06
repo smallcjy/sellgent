@@ -1,5 +1,7 @@
 import { createInterface, type Interface } from 'node:readline/promises';
 import { stdin, stdout } from 'node:process';
+import { readFile, appendFile, mkdir } from 'node:fs/promises';
+import { dirname } from 'node:path';
 import type { AgentUI } from '../agent/loop.js';
 import type { Session } from '../agent/history.js';
 import type { Kernel } from '../kernel/kernel.js';
@@ -8,6 +10,9 @@ import {
   type CtrlCState,
 } from '../agent/interrupt.js';
 
+/** 跨重启输入历史召回上限（P1，NF-4.2）：读入的历史行数上限，避免历史文件无界增长拖慢启动。 */
+const MAX_PERSISTED_HISTORY_LINES = 100;
+
 /** CLI 交互层：readline 输入指令、展示关键步骤、接确认（NF-4.1）。 */
 export class Cli {
   private rl: Interface;
@@ -15,10 +20,27 @@ export class Cli {
   private streamed = false;
   /** 当前在跑指令的取消源（v0.0.5）：每轮重建、turn 结束清空，避免陈旧 signal 污染（§4.5）。 */
   private controller: AbortController | null = null;
+  /** 本次会话新敲的输入行（P1 跨重启持久化用，退出前批量追加，§4.5 / NF-4.2）。 */
+  private newInputLines: string[] = [];
 
-  /** @param exitWindowMs Ctrl+C 双击退出窗口（毫秒，默认 1000）。 */
-  constructor(private readonly exitWindowMs: number = 1000) {
-    this.rl = createInterface({ input: stdin, output: stdout });
+  /**
+   * @param exitWindowMs Ctrl+C 双击退出窗口（毫秒，默认 1000）。
+   * @param historyFile （P1，可选）跨重启输入历史文件路径。传入则启动时读入方向键历史，
+   *   退出前追加本次会话新输入；不传则历史只存在于本次进程内存（P0 行为，NF-4.2）。
+   *   只存用户敲的原始指令文本，不含 LLM 输出 / 工具结果 / 凭证；使用者需确保该路径已 gitignore。
+   */
+  constructor(
+    private readonly exitWindowMs: number = 1000,
+    private readonly historyFile?: string,
+  ) {
+    // 显式声明 history：不依赖 readline 默认内建行为，确保跨环境（TTY 检测差异）一致启用方向键召回。
+    this.rl = createInterface({
+      input: stdin,
+      output: stdout,
+      history: [],
+      historySize: 1000,
+      removeHistoryDuplicates: true,
+    });
   }
 
   /** 关键步骤对用户可见（NF-4.1）。注入到 Agent.deps.ui。 */
@@ -179,7 +201,44 @@ export class Cli {
     }
   };
 
+  /**
+   * P1 跨重启输入历史（§4.5 / NF-4.2）：启动时读入历史文件，逐行 push 进 readline 的
+   * 内置 history 数组（越早的行在前，越新的行在后——readline history 数组约定「index 0 = 最新」，
+   * 故读文件后需 reverse 一次，让文件里"最后一行"成为召回栈顶）。
+   * 文件缺失 / 读取失败 → 安全降级为空历史（不影响启动，NF-2.2 同源约定）。
+   */
+  private async loadPersistedHistory(): Promise<void> {
+    if (!this.historyFile) return;
+    let raw: string;
+    try {
+      raw = await readFile(this.historyFile, 'utf-8');
+    } catch {
+      return; // 无历史文件（首次运行 / 已被清理）→ 空历史，不报错
+    }
+    const lines = raw
+      .split('\n')
+      .map((l) => l.trim())
+      .filter((l) => l !== '')
+      .slice(-MAX_PERSISTED_HISTORY_LINES);
+    // readline.history：数组顺序「最新在前」；文件是按写入顺序追加（最新在后），故 reverse。
+    // history 在运行时确实存在（readline.Interface 的公开字段），但 node:readline/promises 的
+    // TS 类型声明未导出它——cast 访问，不改变运行时行为。
+    (this.rl as unknown as { history: string[] }).history.push(...lines.reverse());
+  }
+
+  /** P1：把本次会话新敲的输入行追加落盘（退出前调用一次，append-only，NF-4.2）。 */
+  private async persistNewInputLines(): Promise<void> {
+    if (!this.historyFile || this.newInputLines.length === 0) return;
+    try {
+      await mkdir(dirname(this.historyFile), { recursive: true });
+      await appendFile(this.historyFile, this.newInputLines.map((l) => l + '\n').join(''), 'utf-8');
+    } catch {
+      // 落盘失败不影响退出（历史持久化是 P1 便利功能，不是护城河，NF-2.2 同源降级）。
+    }
+  }
+
   async start(kernel: Kernel): Promise<void> {
+    await this.loadPersistedHistory();
     console.log('E-commerce operations agent (v0.3.1) — type an instruction to manage products.');
     console.log('Examples: "look up SKU12345", "change SKU12345 to 49", "add 50 to SKU67890 stock",');
     console.log('          "look up SKU12345 and SKU67890", "mark down SKU12345 and SKU67890 to 39"');
@@ -224,6 +283,8 @@ export class Cli {
           throw err;
         }
         if (input === '') continue;
+        // 记录本次会话新输入（P1 跨重启持久化用，退出前批量追加；仅记非空且非会话控制噪音，NF-4.2）。
+        this.newInputLines.push(input);
         if (input === 'exit' || input === 'quit') break;
 
         // ── undo 指令分发（确定性显式指令，不经 LLM，spec §3.0）──
@@ -260,6 +321,7 @@ export class Cli {
       }
     } finally {
       if (!exiting) this.rl.close();
+      await this.persistNewInputLines(); // P1：退出前批量追加本次会话新输入（NF-4.2）
       console.log('Goodbye.');
     }
   }

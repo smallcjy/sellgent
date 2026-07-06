@@ -34,7 +34,7 @@ async function main(): Promise<void> {
   }
 
   // CLI + UI 通道先建：store 构造（Shopify 分页进度回调）与内核共用同一 UI（验收 6）。
-  const cli = new Cli(config.ctrlCExitWindowMs);
+  const cli = new Cli(config.ctrlCExitWindowMs, config.session.inputHistoryFile);
   const ui = cli.buildUI();
 
   // 执行层：按 config.platform 二选一造 store（唯一注入边界，不变量 1 / 2 / 验收 6 / 7）。
