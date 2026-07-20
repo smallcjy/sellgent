@@ -1,5 +1,4 @@
-import { createInterface, type Interface } from 'node:readline/promises';
-import { stdin, stdout } from 'node:process';
+import { stdout } from 'node:process';
 import { readFile, appendFile, mkdir } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import type { AgentUI } from '../agent/loop.js';
@@ -9,19 +8,38 @@ import {
   resolveCtrlCAction,
   type CtrlCState,
 } from '../agent/interrupt.js';
+import {
+  bold,
+  dim,
+  cyan,
+  green,
+  yellow,
+  red,
+  gray,
+  glyph,
+  branch,
+} from './style.js';
+import { Spinner } from './spinner.js';
+import { RawInput } from './rawInput.js';
+import { InputHistory } from './lineEditor.js';
 
 /** 跨重启输入历史召回上限（P1，NF-4.2）：读入的历史行数上限，避免历史文件无界增长拖慢启动。 */
 const MAX_PERSISTED_HISTORY_LINES = 100;
 
-/** CLI 交互层：readline 输入指令、展示关键步骤、接确认（NF-4.1）。 */
+/** CLI 交互层：raw-mode 自绘输入（闭合框 + 历史）、展示关键步骤、接确认（NF-4.1）。 */
 export class Cli {
-  private rl: Interface;
+  /** Raw-mode 自绘输入器（替代 readline）：闭合输入框 + 内联确认，Ctrl+C 经既有裁决逻辑。 */
+  private readonly input = new RawInput();
+  /** 输入历史状态机（↑/↓ 召回，跨重启持久化在本类落盘）。 */
+  private readonly history = new InputHistory();
   /** 本轮是否已通过流式 delta 打印过文字（用于避免重复整段打印）。 */
   private streamed = false;
   /** 当前在跑指令的取消源（v0.0.5）：每轮重建、turn 结束清空，避免陈旧 signal 污染（§4.5）。 */
   private controller: AbortController | null = null;
   /** 本次会话新敲的输入行（P1 跨重启持久化用，退出前批量追加，§4.5 / NF-4.2）。 */
   private newInputLines: string[] = [];
+  /** LLM 等待指示器（display-only）：turn 开始起转，首个输出 / 工具调用 / 通知到达即停（NF-4.1）。 */
+  private readonly spinner = new Spinner();
 
   /**
    * @param exitWindowMs Ctrl+C 双击退出窗口（毫秒，默认 1000）。
@@ -32,24 +50,16 @@ export class Cli {
   constructor(
     private readonly exitWindowMs: number = 1000,
     private readonly historyFile?: string,
-  ) {
-    // 显式声明 history：不依赖 readline 默认内建行为，确保跨环境（TTY 检测差异）一致启用方向键召回。
-    this.rl = createInterface({
-      input: stdin,
-      output: stdout,
-      history: [],
-      historySize: 1000,
-      removeHistoryDuplicates: true,
-    });
-  }
+  ) {}
 
   /** 关键步骤对用户可见（NF-4.1）。注入到 Agent.deps.ui。 */
   buildUI(): AgentUI {
     return {
-      // 流式文字增量：不换行、边到边输出。首个 delta 前打一个前缀。
+      // 流式文字增量：不换行、边到边输出。首个 delta 前停等待动画并打前缀。
       onAssistantTextDelta: (d) => {
         if (!this.streamed) {
-          stdout.write('\nAssistant: ');
+          this.spinner.stop();
+          stdout.write('\n' + bold(cyan('Assistant')) + dim(' › '));
           this.streamed = true;
         }
         stdout.write(d);
@@ -60,29 +70,71 @@ export class Cli {
           stdout.write('\n');
           this.streamed = false;
         } else {
-          console.log(`\nAssistant: ${t}`);
+          this.spinner.stop();
+          console.log('\n' + bold(cyan('Assistant')) + dim(' › ') + t);
         }
       },
       onToolCall: (name, args) => {
-        console.log(`\n[tool call] ${name} ${JSON.stringify(args)}`);
+        this.spinner.stop();
+        const label = this.formatArgs(args);
+        const suffix = label ? dim(` (${label})`) : '';
+        console.log(`\n${green(glyph.toolCall)} ${bold(name)}${suffix}`);
         // 履约不可逆：在确认门弹出前，先给一个显眼的一次性警示（display-only，不改控制流）。
         if (name === 'fulfill_order') {
           console.log(this.fulfillmentWarning(args));
         }
       },
       onToolResult: (name, summary) => {
+        this.spinner.stop();
         // 订单类工具结果尝试英文友好呈现；无法解析则回退原样（display-only，NF-4.1）。
         const pretty = this.renderToolResult(name, summary);
-        console.log(pretty ?? `[result] ${name} → ${summary}`);
+        console.log(pretty ?? branch([dim(summary)]));
       },
-      onRetry: ({ attempt, max, delayMs, reason }) =>
+      onRetry: ({ attempt, max, delayMs, reason }) => {
+        this.spinner.stop();
         console.log(
-          `\n[retry] attempt ${attempt}/${max} (${reason}), retrying in ${(
-            delayMs / 1000
-          ).toFixed(1)}s…`,
-        ),
-      onNotice: (t) => console.log(`\n[notice] ${t}`),
+          '\n' +
+            yellow(
+              `${glyph.warn} retry ${attempt}/${max} (${reason}), retrying in ${(
+                delayMs / 1000
+              ).toFixed(1)}s…`,
+            ),
+        );
+      },
+      onNotice: (t) => {
+        this.spinner.stop();
+        console.log('\n' + dim(`${glyph.prompt} ${t}`));
+      },
     };
+  }
+
+  /**
+   * 工具参数 → 紧凑标识串（display-only，NF-4.1）。挑常见键（SKU / 商品 / 订单 / 查询）
+   * 渲染一个简短标签替代整段 JSON.stringify；超长截断。绝不含凭证——工具参数只携带
+   * 商品 / 订单业务字段，token 类走独立注入通道不入参数（不变量 4）。
+   */
+  private formatArgs(args: unknown): string {
+    if (!args || typeof args !== 'object') return '';
+    const a = args as Record<string, unknown>;
+    const pick = (k: string): string | null => {
+      const v = a[k];
+      return v == null || v === '' ? null : String(v);
+    };
+    const primary =
+      pick('sku') ??
+      pick('productId') ??
+      pick('orderId') ??
+      pick('id') ??
+      pick('query') ??
+      pick('name');
+    if (primary != null) {
+      const extra = pick('price') ?? pick('stock') ?? pick('quantity');
+      const s = extra != null ? `${primary}, ${extra}` : primary;
+      return s.length > 60 ? s.slice(0, 57) + '…' : s;
+    }
+    // 无已知键：退化为紧凑 JSON（截断），避免刷屏。
+    const json = JSON.stringify(args);
+    return json.length > 60 ? json.slice(0, 57) + '…' : json;
   }
 
   /**
@@ -94,12 +146,12 @@ export class Cli {
       args && typeof args === 'object' && 'orderId' in args
         ? String((args as { orderId: unknown }).orderId)
         : '(unknown)';
-    const line = '!'.repeat(50);
+    const line = red('━'.repeat(50));
     return [
       line,
-      `!!  IRREVERSIBLE ACTION: fulfilling / shipping order ${orderId}`,
-      '!!  Once shipped, this CANNOT be undone (no rollback).',
-      '!!  Confirm carefully at the prompt below.',
+      `${red(glyph.warn)} ${bold(red('IRREVERSIBLE ACTION'))}: fulfilling / shipping order ${bold(orderId)}`,
+      red('  Once shipped, this CANNOT be undone (no rollback).'),
+      dim('  Confirm carefully at the prompt below.'),
       line,
     ].join('\n');
   }
@@ -123,9 +175,9 @@ export class Cli {
     if (name === 'query_order') {
       if (parsed && typeof parsed === 'object' && (parsed as { found?: boolean }).found === false) {
         const oid = (parsed as { orderId?: string }).orderId ?? '(unknown)';
-        return `[result] query_order → Order ${oid} not found.`;
+        return branch([dim(`Order ${oid} not found.`)]);
       }
-      return `[result] query_order →\n${this.formatOrder(parsed)}`;
+      return this.formatOrder(parsed);
     }
 
     // list_orders → Order[]；find_orders → { count, candidates: Order[] }
@@ -135,10 +187,13 @@ export class Cli {
         : (parsed as unknown[]);
     if (!Array.isArray(orders)) return null;
     if (orders.length === 0) {
-      return `[result] ${name} → No matching orders.`;
+      return branch([dim('No matching orders.')]);
     }
-    const lines = orders.map((o) => `  • ${this.formatOrderLine(o)}`);
-    return `[result] ${name} → ${orders.length} order(s):\n${lines.join('\n')}`;
+    const lines = [
+      dim(`${orders.length} order(s):`),
+      ...orders.map((o) => `${gray(glyph.bullet)} ${this.formatOrderLine(o)}`),
+    ];
+    return branch(lines);
   }
 
   /** 单行订单摘要：订单号 · 状态 · 金额（display-only）。 */
@@ -150,9 +205,9 @@ export class Cli {
       status?: string;
       total?: { amount?: string; currency?: string };
     };
-    const label = r.name ?? r.id ?? '(order)';
+    const label = cyan(r.name ?? r.id ?? '(order)');
     const money = r.total ? `${r.total.amount ?? '?'} ${r.total.currency ?? ''}`.trim() : '';
-    return `${label}  [${r.status ?? 'unknown'}]${money ? `  ${money}` : ''}`;
+    return `${label}  ${dim(`[${r.status ?? 'unknown'}]`)}${money ? `  ${money}` : ''}`;
   }
 
   /** 多行订单详情：摘要 + 行项 + 履约单元（display-only）。 */
@@ -162,23 +217,23 @@ export class Cli {
       lineItems?: Array<{ title?: string; quantity?: number; sku?: string }>;
       fulfillmentUnits?: Array<{ id?: string; status?: string }>;
     };
-    const out: string[] = [`  ${this.formatOrderLine(o)}`];
+    const out: string[] = [this.formatOrderLine(o)];
     const items = r.lineItems ?? [];
     if (items.length > 0) {
-      out.push('  Items:');
+      out.push(dim('Items:'));
       for (const it of items) {
-        const sku = it.sku ? ` (${it.sku})` : '';
-        out.push(`    - ${it.quantity ?? '?'} × ${it.title ?? '(item)'}${sku}`);
+        const sku = it.sku ? dim(` (${it.sku})`) : '';
+        out.push(`  ${gray('-')} ${it.quantity ?? '?'} × ${it.title ?? '(item)'}${sku}`);
       }
     }
     const units = r.fulfillmentUnits ?? [];
     if (units.length > 0) {
-      out.push('  Fulfillment units:');
+      out.push(dim('Fulfillment units:'));
       for (const u of units) {
-        out.push(`    - ${u.id ?? '(unit)'}: ${u.status ?? 'unknown'}`);
+        out.push(`  ${gray('-')} ${u.id ?? '(unit)'}: ${dim(u.status ?? 'unknown')}`);
       }
     }
-    return out.join('\n');
+    return branch(out);
   }
 
   /**
@@ -188,23 +243,27 @@ export class Cli {
    */
   ask = async (prompt: string): Promise<string> => {
     const signal = this.controller?.signal;
-    try {
-      return await this.rl.question(
-        `\n${prompt}`,
-        signal ? { signal } : {},
-      );
-    } catch (err) {
-      if ((err as { name?: string } | null)?.name === 'AbortError') {
-        return ''; // 取消视为非 y（默认安全方向）
-      }
-      throw err;
-    }
+    // 内联短输入（不进框、不入历史）：确认等待中被 abort → readInline 以 `aborted` 收尾 →
+    // 返回空串 → confirmOperation 收到非 y → 写不执行（不变量 2 / NF-1.2，与旧版逐字节等价）。
+    const res = await this.input.readInline(
+      `\n${prompt}`,
+      signal ? { signal } : {},
+    );
+    return res.kind === 'line' ? res.value : '';
   };
 
   /**
-   * P1 跨重启输入历史（§4.5 / NF-4.2）：启动时读入历史文件，逐行 push 进 readline 的
-   * 内置 history 数组（越早的行在前，越新的行在后——readline history 数组约定「index 0 = 最新」，
-   * 故读文件后需 reverse 一次，让文件里"最后一行"成为召回栈顶）。
+   * 菜单式短输入（会话续接 y/n、会话编号选择）。不接 AbortSignal（启动期无运行中指令），
+   * 不入输入历史（内联读取本就不碰历史状态机）。Ctrl+C / EOF → 返回空串（安全默认方向）。
+   */
+  private async prompt(label: string): Promise<string> {
+    const res = await this.input.readInline(label);
+    return res.kind === 'line' ? res.value : '';
+  }
+
+  /**
+   * P1 跨重启输入历史（§4.5 / NF-4.2）：启动时读入历史文件，装入 InputHistory 状态机。
+   * 约定「最新在前」——文件按写入顺序追加（最新在后），故 reverse 后 load。
    * 文件缺失 / 读取失败 → 安全降级为空历史（不影响启动，NF-2.2 同源约定）。
    */
   private async loadPersistedHistory(): Promise<void> {
@@ -220,10 +279,7 @@ export class Cli {
       .map((l) => l.trim())
       .filter((l) => l !== '')
       .slice(-MAX_PERSISTED_HISTORY_LINES);
-    // readline.history：数组顺序「最新在前」；文件是按写入顺序追加（最新在后），故 reverse。
-    // history 在运行时确实存在（readline.Interface 的公开字段），但 node:readline/promises 的
-    // TS 类型声明未导出它——cast 访问，不改变运行时行为。
-    (this.rl as unknown as { history: string[] }).history.push(...lines.reverse());
+    this.history.load(lines.reverse()); // 文件最后一行 → 召回栈顶（最新在前）
   }
 
   /** P1：把本次会话新敲的输入行追加落盘（退出前调用一次，append-only，NF-4.2）。 */
@@ -237,53 +293,77 @@ export class Cli {
     }
   }
 
+  /** 启动横幅（display-only，NF-4.1）：标题 + 示例 + 控制键提示。着色关闭时为纯文本。 */
+  private banner(): string {
+    const title = bold(cyan('E-commerce operations agent')) + dim(' (v0.3.1)');
+    const hint = (label: string, body: string): string =>
+      `  ${gray(glyph.bullet)} ${bold(label)}  ${dim(body)}`;
+    return [
+      '',
+      title,
+      dim('  Type an instruction in plain English to manage products and orders.'),
+      '',
+      hint('Query', '"look up SKU12345", "look up SKU12345 and SKU67890"'),
+      hint('Update', '"change SKU12345 to 49", "add 50 to SKU67890 stock"'),
+      hint('Bulk', '"find products with stock below 10 and restock them to 50"'),
+      hint('Undo', '"undo" (last write) · "undo session" (this session\'s writes)'),
+      hint('Sessions', '"sessions" · "sessions new [name]" · "sessions load <id>"'),
+      '',
+      dim(`  ${glyph.prompt} Ctrl+C interrupts a running command; press again while idle to exit.`),
+      dim(`  ${glyph.prompt} Type exit / quit to leave.`),
+      '',
+    ].join('\n');
+  }
+
   async start(kernel: Kernel): Promise<void> {
     await this.loadPersistedHistory();
-    console.log('E-commerce operations agent (v0.3.1) — type an instruction to manage products.');
-    console.log('Examples: "look up SKU12345", "change SKU12345 to 49", "add 50 to SKU67890 stock",');
-    console.log('          "look up SKU12345 and SKU67890", "mark down SKU12345 and SKU67890 to 39"');
-    console.log('          "find products with stock below 10 and restock them to 50" (bulk by criteria)');
-    console.log('Undo: type "undo" (undo last write) or "undo session" (undo this session\'s writes).');
-    console.log('Sessions: type "sessions" (list), "sessions new [name]" (new), "sessions load <id>" (switch).');
-    console.log('Press Ctrl+C to interrupt a running command; press it again while idle to exit.');
-    console.log('Type exit / quit to leave.\n');
+    console.log(this.banner());
 
     const ctrlC: CtrlCState = { running: false, lastCtrlCAt: null };
     let exiting = false;
 
-    // SIGINT 双击处理（§4.5）：运行中取消当前指令；空闲态双击安全退出。
-    // 监听 readline 的 'SIGINT'（TTY 下由 readline 接管 Ctrl+C）。
-    this.rl.on('SIGINT', () => {
+    // Raw 模式进入：整个会话期常驻 keypress 监听（幂等；非 TTY 下 no-op 走 readline 降级）。
+    this.input.start();
+
+    // Ctrl+C 常驻回调只在「无活动读取」时触发——即正在跑 kernel.run（running=true）。此时恒判
+    // cancel-run：取消当前指令（abort 透传到 chat 请求级与分派 / 确认检查点，§4.5）。空闲态在
+    // 输入框里的 Ctrl+C 不走这里，而是由 readBox 返回 `interrupt`，在主循环用同一 resolveCtrlCAction
+    // 裁决 warn/exit（语义与旧 SIGINT 版逐字节等价）。
+    this.input.onCtrlC = () => {
       const action = resolveCtrlCAction(ctrlC, Date.now(), this.exitWindowMs);
       if (action === 'cancel-run') {
-        // 取消当前指令：abort 透传到 chat（SDK 请求级）与分派 / 确认检查点。
+        this.spinner.stop(); // 清等待动画（幂等），避免残影盖住中断提示
         this.controller?.abort();
-        ctrlC.lastCtrlCAt = Date.now();
-      } else if (action === 'warn-exit') {
-        ctrlC.lastCtrlCAt = Date.now();
-        console.log('\n(press Ctrl+C again to exit)');
-      } else {
-        // exit：标记退出并关闭 readline，使主循环的 You: question 解除阻塞。
-        exiting = true;
-        this.rl.close();
       }
-    });
+      ctrlC.lastCtrlCAt = Date.now();
+    };
 
     let session = await this.resolveSession(kernel);
 
     try {
       while (!exiting) {
-        let input: string;
-        try {
-          input = (await this.rl.question('You: ')).trim();
-        } catch (err) {
-          // readline 关闭（Ctrl+C 退出 / EOF）→ question 抛错 → 退出循环。
-          if (exiting || (err as { code?: string } | null)?.code === 'ERR_USE_AFTER_CLOSE') {
-            break;
+        // 闭合输入框 + 上下键历史召回（raw 自绘；非 TTY 降级为 readline 单行）。
+        const res = await this.input.readBox(this.history);
+        if (res.kind === 'eof') break;
+        if (res.kind === 'interrupt') {
+          // 空闲态 Ctrl+C：走既有双击裁决。warn-exit → 提示后继续等待；exit → 收尾退出。
+          const action = resolveCtrlCAction(ctrlC, Date.now(), this.exitWindowMs);
+          ctrlC.lastCtrlCAt = Date.now();
+          if (action === 'warn-exit') {
+            console.log(dim('\n(press Ctrl+C again to exit)'));
+            continue;
           }
-          throw err;
+          break; // exit（双击窗口内第二次）
         }
-        if (input === '') continue;
+        if (res.kind === 'aborted') continue; // 理论上 readBox 不返回 aborted，保底
+        const input = res.value.trim();
+        if (input === '') {
+          ctrlC.lastCtrlCAt = null; // 有效交互（哪怕空行）清空双击窗口
+          continue;
+        }
+        ctrlC.lastCtrlCAt = null; // 提交了指令 → 打断双击退出的连击
+        // 提交进历史状态机（去重相邻重复）+ 记录本次会话新输入（退出前批量落盘，NF-4.2）。
+        this.history.add(input);
         // 记录本次会话新输入（P1 跨重启持久化用，退出前批量追加；仅记非空且非会话控制噪音，NF-4.2）。
         this.newInputLines.push(input);
         if (input === 'exit' || input === 'quit') break;
@@ -316,20 +396,25 @@ export class Cli {
         ctrlC.running = true;
         this.controller = new AbortController();
         this.streamed = false;
+        // 等待指示器：turn 开始起转，首个流式 delta / 工具调用 / 通知到达即由对应回调 stop（NF-4.1）。
+        this.spinner.start();
         const result = await kernel.run(session, input, this.controller.signal);
+        this.spinner.stop(); // 兜底：无任何输出的 turn（幂等）
         ctrlC.running = false;
         this.controller = null;
         ctrlC.lastCtrlCAt = null; // turn 结束清空双击窗口
 
         if (result.stopReason === 'error') {
-          console.log('(This turn ended safely due to an error; you can enter a new instruction.)');
+          console.log(
+            dim('(This turn ended safely due to an error; you can enter a new instruction.)'),
+          );
         }
         // stopReason === 'aborted' 时 runTurn 已发 'Interrupted; stopped safely.' 提示，回到 You: 输入态。
       }
     } finally {
-      if (!exiting) this.rl.close();
+      this.input.stop(); // 退出 raw 模式、摘除 keypress 监听、恢复终端（幂等）
       await this.persistNewInputLines(); // P1：退出前批量追加本次会话新输入（NF-4.2）
-      console.log('Goodbye.');
+      console.log('\n' + dim('Goodbye.'));
     }
   }
 
@@ -349,9 +434,7 @@ export class Cli {
 
     if (sessions.length === 1) {
       // 单会话：沿用既有 y/n 续接语义（向后兼容形态，NF-2.2）。
-      const ans = (
-        await this.rl.question('\nFound a previous session. Continue it? (y/n): ')
-      )
+      const ans = (await this.prompt('\nFound a previous session. Continue it? (y/n): '))
         .trim()
         .toLowerCase();
 
@@ -369,13 +452,15 @@ export class Cli {
     }
 
     // 多会话：打印带序号的列表（按 list() 的 mtime 倒序），供选择加载 / 新建。
-    console.log('\nFound previous sessions:');
+    console.log('\n' + bold('Found previous sessions:'));
     sessions.forEach((s, i) => {
       const label = s.name || '(unnamed)';
-      console.log(`  ${i + 1}. ${label}  [${s.turnCount} turns, last active ${s.lastActiveAt}]`);
+      console.log(
+        `  ${dim(`${i + 1}.`)} ${cyan(label)}  ${dim(`[${s.turnCount} turns, last active ${s.lastActiveAt}]`)}`,
+      );
     });
     const ans = (
-      await this.rl.question(`Select a session number to continue, or 'n' for a new session: `)
+      await this.prompt(`Select a session number to continue, or 'n' for a new session: `)
     )
       .trim()
       .toLowerCase();
@@ -409,10 +494,13 @@ export class Cli {
         console.log('\nNo sessions found.');
         return session;
       }
-      console.log('\nSessions:');
+      console.log('\n' + bold('Sessions:'));
       sessions.forEach((s, i) => {
         const label = s.name || '(unnamed)';
-        console.log(`  ${i + 1}. ${label}  [id=${s.id}, ${s.turnCount} turns, last active ${s.lastActiveAt}]`);
+        console.log(
+          `  ${gray(`${i + 1}.`)} ${cyan(label)}  ` +
+            dim(`[id=${s.id}, ${s.turnCount} turns, last active ${s.lastActiveAt}]`),
+        );
       });
       return session;
     }

@@ -1,6 +1,7 @@
 import type { Order } from '../../domain/order.js';
 import type { OrderStore } from '../../domain/orderStore.js';
 import type { OperationLogEntry } from '../../logging/operationLog.js';
+import { debugLog } from '../../logging/debug.js';
 import { withRetry, type RetryConfig } from '../../llm/retry.js';
 import { UnknownWriteError } from '../writeOutcome.js'; // 中性位置（§4.1），与商品线共用三态
 import { gqlPost, type FetchFn } from './graphqlClient.js';
@@ -227,13 +228,9 @@ export class ShopifyOrderAdapter implements OrderStore {
           }
           throw new PartialFetchError(out.length, page, 'orders');
         }
-        // 临时诊断（SHOPIFY_DEBUG）：镜像商品线，打印本页原始响应，脱敏 token，定位订单空列表根因。关闭时零影响。
-        if (process.env.SHOPIFY_DEBUG) {
-          const safe = res.body.replace(/shp[a-z]{2}_[A-Za-z0-9]+/g, 'shp**_REDACTED');
-          process.stderr.write(
-            `\n[SHOPIFY_DEBUG] orders list page=${page} status=${res.status} body(0..800)=\n${safe.slice(0, 800)}\n`,
-          );
-        }
+        // 诊断（DEBUG_ENABLED，遗留别名 SHOPIFY_DEBUG）：镜像商品线，打印本页原始响应定位订单空列表根因。
+        // 脱敏 token 由 debugLog 统一负责（NF-3.1）；关闭时 debugLog 内部直接 return，零影响。
+        debugLog(`orders list page=${page} status=${res.status} body(0..800)=\n${res.body.slice(0, 800)}`);
         throttle.observe(parseCost(res.body)); // 据 extensions.cost 更新本地水位（缺字段 → null 降级，NF-3.5）
         let parsed;
         try {
@@ -250,9 +247,7 @@ export class ShopifyOrderAdapter implements OrderStore {
             }
             continue; // 用新 token 重试本页
           }
-          if (process.env.SHOPIFY_DEBUG) {
-            process.stderr.write(`\n[SHOPIFY_DEBUG] orders classify threw: ${err instanceof Error ? err.message : String(err)}\n`);
-          }
+          debugLog(`orders classify threw: ${err instanceof Error ? err.message : String(err)}`);
           throw new PartialFetchError(out.length, page, 'orders'); // 顶层不可重试错 → 立即失败为 PartialFetchError
         }
         if (parsed.throttled) {

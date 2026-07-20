@@ -1,7 +1,7 @@
 # 平台 API 信息知识库
 
 > 状态：活文档（接新平台 / 升级 API 版本时更新）
-> 最后更新：2026-06-30
+> 最后更新：2026-07-20（v0.5.1 补商品创建 `productSet` 协议事实）
 > 用途：各平台对接的 API 版本 / 文档入口 / 端点 / 鉴权形态的**单一事实来源**。适配器实现（`src/platform/<platform>/`）、需求规格、实现计划直接引用此表，避免版本 / URL 散落各处。
 > 边界声明：这是**适配器实现层**的对接细节，**不进内核 / 工具契约**（呼应 `build_vs_reuse_boundary.md`：循环 + 契约 + 管控自研，平台对接是外围实现）。凭证（token / Secret）只经环境变量注入，**绝不写入本文档或任何日志 / trace / 错误**（NF-3.1）。
 
@@ -47,6 +47,18 @@
     - 单 product 真实 variant 数 / 单 item 真实 location 数与是否需分页拉全、`on_hand` 在特定 store 的精确语义：仍留待更大规模真实数据验证，非本次修复范围。
 
 > ⚠️ 以下须用真实 dev store 凭证冒烟核实后固化（v0.2.1 §10-4 / v0.2.2 §10-2）：mutation 确切字段 / 价格单位 / 币种 / 库存 location 语义 / api 稳定版 / `@idempotent` 是否必填；`THROTTLED` 顶层错误体的**精确 JSON**（官方文档未给示例，仅文档化了 `extensions.cost` 形状）；page size 真实上限与 cost 实际数值。**已动笔期核实、无需冒烟的协议形态事实**：连接 `nodes`/`edges`/`pageInfo` 字段、`extensions.cost`/`throttleStatus` 字段名与单位（见上，2026-06-25 经 `api-doc-browser` 对 2026-04 官方文档核对）。
+
+- **商品创建域字段（`productSet` 创建原语，2026-04 官方文档核实，2026-07-20，v0.5.1 §1.1，经 `api-doc-browser`）**：
+  - **创建 mutation 选型**：`productSet(input: ProductSetInput!, synchronous: Boolean = true): ProductSetPayload`——一步声明式建出完整商品（title / options / variants / price / inventory / media），`synchronous:true` 同步返回 `product`（超时官方建议转 async，本项目不做 async，超时→unknown）。**不用 `productCreate`**：它只建单个默认 variant（`price:"0.00"`、inventory 另管），variant / 价 / 库存要 `productVariantsBulkCreate` 分步，会把创造三态判定切成多段（一步成一步败无法归一）。来源：`/mutations/productSet`、`/mutations/productCreate`。
+  - **返回 payload**：`ProductSetPayload{ product: Product, productSetOperation (async 模式返回), userErrors: [ProductSetUserError!]! }`；`ProductSetUserError{ code, field, message }`（有 `code`，异于 `fulfillmentCreate` 的 `UserError` 无 code）。三态分类：`userErrors` 非空 / 顶层 `errors`→failed；`product` 有 id + userErrors 空→executed；复用既有 `classifyShopifyWrite` 双层错误分类。来源：`/mutations/productSet`。
+  - **`ProductSetInput` 形状**：`title, descriptionHtml, handle, productType, vendor, status, tags[], productOptions[{name,position,values[{name|id}]}], variants[ProductVariantSetInput], files[{originalSource,alt,filename,contentType}]`。列表字段（variants / metafields 等）是 reconcile 语义（按 input 增 / 改 / 删）。来源：`/input-objects/ProductSetInput`。
+  - **`ProductVariantSetInput` 形状**：`optionValues, price, compareAtPrice, position, id, sku（顶层）, inventoryQuantities[{locationId, name, quantity}], inventoryItem: InventoryItemInput, file`。`inventoryQuantities.name` 用 `available`（沿用 v0.3.x 库存语义）。来源：`/input-objects/ProductVariantSetInput`。
+  - **`InventoryItemInput`（重量 / 海关落点）**：`sku, tracked, cost: Decimal, measurement: InventoryItemMeasurementInput, harmonizedSystemCode: String（HS 码，6–13 位）, countryCodeOfOrigin: CountryCode（ISO 3166-1 alpha-2）, provinceCodeOfOrigin: String（ISO 3166-2）, requiresShipping: Boolean`。**本项目海关字段（`harmonizedSystemCode` / `countryCodeOfOrigin`）只透传存储、不做归类判断 / 校验 / 计算**（守 #56 跨境算侧纪律）。来源：`/input-objects/InventoryItemInput`。
+  - **重量形态**：`InventoryItemMeasurementInput{ weight: WeightInput, shippingPackageId: ID }`；`WeightInput{ unit: WeightUnit!, value: Float! }`（两字段均非空）；`WeightUnit` 枚举四值 `GRAMS` / `KILOGRAMS` / `OUNCES` / `POUNDS`。本项目领域 `weightKg`（kg）→ 适配器固定填 `{unit: KILOGRAMS, value: weightKg}`（单位由确定性代码固定，LLM 不碰）。来源：`/input-objects/InventoryItemMeasurementInput`、`/input-objects/WeightInput`、`/enums/WeightUnit`。
+  - **发布状态**：`productSet` 默认建 `status: DRAFT`（未发布）；发布需独立 `publishablePublish` 调用。故 create 语义 = 建出 draft 实体，**非"发布即上线"**（反向强化"创造默认不可回滚 ≠ 已上线"）。本项目本版不做发布（`publishablePublish` 留 v0.5.4）。来源：`productCreate` / `productSet` 文档说明「products are created unpublished by default」。
+  - **访问 scope**：`write_products`（既有卖家店 Admin token 已具备写权限，v0.5.1 不引新凭证类型）。
+  - **来源汇总**：Shopify 官方文档 https://shopify.dev/docs/api/admin-graphql（`/mutations/productSet`、`/input-objects/ProductSetInput`、`/input-objects/ProductVariantSetInput`、`/input-objects/InventoryItemInput`、`/input-objects/InventoryItemMeasurementInput`、`/input-objects/WeightInput`、`/enums/WeightUnit`），整理于 2026-07-20，经 `api-doc-browser` 对 2026-04 API 版本逐条核对。详见 `doc/arch&plan/v0.5.1_implementation_plan.md` §1.1。
+  - ⚠️ **留冒烟（运行时 / 数值 / 文档无示例）**：单次 `productSet` 真实响应时延（决定写超时阈值）；dev store `write_products` 对多 variant 一步建的真实上限；`productSet` 业务拒绝错误体的**精确 JSON**（标题违规 / 类目非法的 `code` 取值）；同步模式超时的真实触发点；`productSet` 是否支持 / 需要 `@idempotent` 指令（若支持则每次 `randomUUID()` 现生成，同 `setStock`；若不支持则靠"超时不重发"纪律兜底）。已在 `smoke.test.ts` 做 env-gated 真实验证（`SHOPIFY_SMOKE_CREATE=1`）。
 
 - **订单 / 履约域字段（2026-04 官方文档核实，2026-06-30，v0.3.2 §1.1，经 `api-doc-browser`）**：
   - **`orders` query 分页 / 筛选 / 排序**：`orders(first/after/last/before, query, sortKey, reverse)`；`sortKey: OrderSortKeys`（默认 `PROCESSED_AT`，含 `CREATED_AT`/`UPDATED_AT` 等 14 值）；分页沿用既有 `paginateAll`（游标式）。来源：`/objects/Order`、`/enums/OrderSortKeys`。

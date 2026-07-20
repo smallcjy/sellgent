@@ -1,7 +1,14 @@
-import 'dotenv/config';
+import dotenv from 'dotenv';
+import { join } from 'node:path';
 import type { RetryConfig } from '../llm/retry.js';
 import { fetchShopifyToken } from '../platform/shopify/token.js';
 import { setEnv } from '../env/writter.js';
+import { getBaseDir } from '../env/baseDir.js';
+import { isDebugEnabled } from '../logging/debug.js';
+
+// .env 显式以运行时基准目录为准（SEA 打包后为 exe 所在目录，开发态为 cwd）——
+// 不再用隐式的 'dotenv/config'（其相对路径解析基于 cwd，双击 exe 时不可靠，打包构建 §资源路径）。
+dotenv.config({ path: join(getBaseDir(), '.env') });
 
 /**
  * 全局配置：凭证与运行参数全部经环境变量注入（NF-3.1）。
@@ -27,6 +34,8 @@ export interface Config {
   gate: GateConfig;
   /** 只读 trace 旁路配置（v0.1.0，实现计划 §4.6）。 */
   trace: TraceConfig;
+  /** Debug 诊断日志开关（DEBUG_ENABLED，默认 false）。控制排障 / debug 日志是否输出。 */
+  debug: DebugConfig;
   /** 平台二选一（PLATFORM 环境变量选 mock / shopify，默认 mock）。 */
   platform: PlatformChoice;
   /** Shopify 接入配置（v0.2.1，§4.6）。凭证缺失回退 Mock。 */
@@ -111,6 +120,17 @@ export interface ShopifyConfig {
  */
 export interface TraceConfig {
   /** trace 是否开启（TRACE_ENABLED，默认 false：生产零开销优先）。关闭时注入 NoopTraceSink。 */
+  enabled: boolean;
+}
+
+/**
+ * Debug 诊断日志配置。只含「是否输出诊断日志」一个开关——绝不含任何门控削弱字段（NF-7.4）。
+ * 注意：debug 输出的实际 gating 由 src/logging/debug.ts 直接读 process.env 完成（供无 Config
+ * 句柄的深层适配器调用点直接用）；这里的 enabled 只作 Config 层的可见镜像与启动期呈现，
+ * 语义与 debugLog 的判定一致（DEBUG_ENABLED，遗留别名 SHOPIFY_DEBUG）。
+ */
+export interface DebugConfig {
+  /** debug 日志是否开启（DEBUG_ENABLED / 遗留别名 SHOPIFY_DEBUG 任一为真即开，默认 false）。 */
   enabled: boolean;
 }
 
@@ -203,11 +223,12 @@ export function loadConfig(): Config {
       outputReserveTokens: numberEnv('SESSION_OUTPUT_RESERVE_TOKENS', 8000),
       minKeepTurns: numberEnv('SESSION_MIN_KEEP_TURNS', 2),
       charsPerToken: numberEnv('SESSION_CHARS_PER_TOKEN', 4),
-      sessionFile: process.env.SESSION_FILE ?? 'sessions/last.jsonl',
-      inputHistoryFile: process.env.INPUT_HISTORY_FILE ?? 'sessions/.input_history',
+      sessionFile: process.env.SESSION_FILE ?? join(getBaseDir(), 'sessions', 'last.jsonl'),
+      inputHistoryFile:
+        process.env.INPUT_HISTORY_FILE ?? join(getBaseDir(), 'sessions', '.input_history'),
     },
     maxRounds: numberEnv('MAX_ROUNDS', 10),
-    logFile: process.env.LOG_FILE ?? 'logs/operations.jsonl',
+    logFile: process.env.LOG_FILE ?? join(getBaseDir(), 'logs', 'operations.jsonl'),
     ctrlCExitWindowMs: numberEnv('CTRL_C_EXIT_WINDOW_MS', 1000),
     gate: {
       priceDropHighPct: numberEnv('GATE_PRICE_DROP_HIGH_PCT', 0.5),
@@ -221,6 +242,11 @@ export function loadConfig(): Config {
     // 绝不在此（或别处）新增任何「禁用硬门 / 关闭确认 / 跳过分级」字段（NF-7.4 / 不变量 5）。
     trace: {
       enabled: boolEnv('TRACE_ENABLED', false),
+    },
+    // Debug 诊断日志开关。复用 isDebugEnabled() 作单一事实来源，保证 Config 层的镜像值
+    // 与深层 debugLog 的实际 gating 语义完全一致（DEBUG_ENABLED / 遗留别名 SHOPIFY_DEBUG）。
+    debug: {
+      enabled: isDebugEnabled(),
     },
     // 平台二选一：PLATFORM 选 mock / shopify（非法 / 缺失安全回退 mock，NF-2.6）。
     platform: parsePlatform(process.env.PLATFORM),

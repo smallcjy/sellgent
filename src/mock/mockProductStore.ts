@@ -1,12 +1,13 @@
 import { readFile } from 'node:fs/promises';
-import { fileURLToPath } from 'node:url';
-import { dirname, resolve } from 'node:path';
+import { join } from 'node:path';
 import type { Product, Variant, LocationStock } from '../domain/product.js';
 import type { ProductStore } from '../domain/productStore.js';
 import { parseQualifiedId, resolveWriteRef } from '../platform/shopify/gid.js';
+import { getBaseDir } from '../env/baseDir.js';
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const DEFAULT_SEED = resolve(__dirname, '../../data/products.json');
+// 种子路径以运行时基准目录为准（SEA 打包后为 exe 所在目录，开发态为 cwd）——
+// __dirname 基于 import.meta.url 在 SEA 打包后语义不可靠，不再使用（打包构建 §资源路径）。
+const DEFAULT_SEED = join(getBaseDir(), 'data', 'products.json');
 
 /**
  * ProductStore 的 Mock 实现（执行层）。

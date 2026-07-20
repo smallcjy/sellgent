@@ -75,6 +75,33 @@ test('trace.enabled 非法值回退默认 false（NF-2.x）', () => {
   });
 });
 
+test('debug.enabled 默认关（DEBUG_ENABLED / SHOPIFY_DEBUG 均缺省 → false）', () => {
+  withEnv({ ...BASE, DEBUG_ENABLED: undefined, SHOPIFY_DEBUG: undefined }, () => {
+    assert.equal(loadConfig().debug.enabled, false);
+  });
+});
+
+test('debug.enabled 可经 DEBUG_ENABLED 开启', () => {
+  withEnv({ ...BASE, DEBUG_ENABLED: 'true', SHOPIFY_DEBUG: undefined }, () => {
+    assert.equal(loadConfig().debug.enabled, true);
+  });
+  withEnv({ ...BASE, DEBUG_ENABLED: '1', SHOPIFY_DEBUG: undefined }, () => {
+    assert.equal(loadConfig().debug.enabled, true);
+  });
+});
+
+test('debug.enabled 兼容遗留别名 SHOPIFY_DEBUG（任一为真即开）', () => {
+  withEnv({ ...BASE, DEBUG_ENABLED: undefined, SHOPIFY_DEBUG: '1' }, () => {
+    assert.equal(loadConfig().debug.enabled, true);
+  });
+});
+
+test('debug.enabled 非法值回退默认 false（NF-2.x）', () => {
+  withEnv({ ...BASE, DEBUG_ENABLED: 'maybe', SHOPIFY_DEBUG: undefined }, () => {
+    assert.equal(loadConfig().debug.enabled, false);
+  });
+});
+
 test('硬门打不穿：Config 无任何「禁用硬门 / 关闭确认 / 跳过分级」字段（NF-7.4 / 不变量 5）', () => {
   withEnv({ ...BASE }, () => {
     const config = loadConfig();

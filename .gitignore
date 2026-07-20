@@ -13,8 +13,17 @@ sessions/
 
 # 构建产物
 dist/
+sea-config.json
+sellgent.exe
+
+# 软件著作权申请资料（与代码仓库内容无关的业务文件）
+软件著作权申请资料/
 
 # 编辑器 / 系统
 .DS_Store
 .idea/
 .vscode/
+
+# Python 编译缓存（vendored 脚本产物，非源码）
+__pycache__/
+*.pyc

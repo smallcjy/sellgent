@@ -1,6 +1,7 @@
 import type { Product } from '../../domain/product.js';
 import type { ProductStore } from '../../domain/productStore.js';
 import type { OperationLogEntry } from '../../logging/operationLog.js';
+import { debugLog } from '../../logging/debug.js';
 import { withRetry, type RetryConfig } from '../../llm/retry.js';
 import { UnknownWriteError } from '../writeOutcome.js'; // 中性位置（§4.1）
 import { randomUUID } from 'node:crypto'; // 生成 idempotencyKey（真实协议核对新增，Node 内置，零新增依赖）
@@ -197,13 +198,9 @@ export class ShopifyAdapter implements ProductStore {
           }
           throw new PartialFetchError(out.length, page); // 只带计数 / 页码，不带 cursor / 底层错误
         }
-        // 临时诊断（SHOPIFY_DEBUG）：打印本页原始响应,脱敏 token,定位空列表根因。关闭时零影响。
-        if (process.env.SHOPIFY_DEBUG) {
-          const safe = res.body.replace(/shp[a-z]{2}_[A-Za-z0-9]+/g, 'shp**_REDACTED');
-          process.stderr.write(
-            `\n[SHOPIFY_DEBUG] list page=${page} status=${res.status} body(0..800)=\n${safe.slice(0, 800)}\n`,
-          );
-        }
+        // 诊断（DEBUG_ENABLED，遗留别名 SHOPIFY_DEBUG）：打印本页原始响应定位空列表根因。
+        // 脱敏 token 由 debugLog 统一负责（NF-3.1）；关闭时 debugLog 内部直接 return，零影响。
+        debugLog(`list page=${page} status=${res.status} body(0..800)=\n${res.body.slice(0, 800)}`);
         throttle.observe(parseCost(res.body)); // 据 extensions.cost 更新本地水位（缺字段 → null 降级，NF-3.5）
         let parsed;
         try {

@@ -24,13 +24,17 @@ export interface OperationPreview {
 /** 取一行用户输入的函数（CLI 注入真实 readline，测试注入桩）。 */
 export type AskFn = (prompt: string) => Promise<string>;
 
+// 着色 / 字形来自 CLI 呈现样式层（display-only）。非 TTY / 测试下自动降级为纯文本，
+// 故下方对 action / 值 / 箭头的包裹不会破坏 confirm 单测的子串断言（不变量 6 / NF-4.1）。
+import { rule, dim, yellow, cyan, glyph } from '../cli/style.js';
+
 export function renderPreview(p: OperationPreview): string {
-  const line = '─'.repeat(50);
+  const line = rule(50);
   return [
     line,
-    `⚠ Pending operation: ${p.action}`,
-    `  Product: ${p.productId} · ${p.productTitle}`,
-    `  ${p.field}: ${p.currentValue}  →  ${p.targetValue}`,
+    `${yellow(glyph.warn)} Pending operation: ${p.action}`,
+    `  Product: ${cyan(p.productId)} ${dim('·')} ${p.productTitle}`,
+    `  ${p.field}: ${p.currentValue}  ${dim(glyph.arrow)}  ${p.targetValue}`,
     line,
   ].join('\n');
 }
@@ -105,15 +109,15 @@ export type BatchChoice = 'approve_all' | 'review_each' | 'cancel';
  * approve all 覆盖的正是这一份「已全披露集合」，故不构成绕过门控。
  */
 export function renderBatchSummary(previews: OperationPreview[]): string {
-  const line = '─'.repeat(50);
+  const line = rule(50);
   const items = previews.map(
     (p, i) =>
-      `  ${i + 1}. ${p.action} · ${p.productId} ${p.productTitle}` +
-      `\n     ${p.field}: ${p.currentValue}  →  ${p.targetValue}`,
+      `  ${dim(`${i + 1}.`)} ${p.action} ${dim('·')} ${cyan(p.productId)} ${p.productTitle}` +
+      `\n     ${p.field}: ${p.currentValue}  ${dim(glyph.arrow)}  ${p.targetValue}`,
   );
   return [
     line,
-    `⚠ ${previews.length} pending write operations:`,
+    `${yellow(glyph.warn)} ${previews.length} pending write operations:`,
     ...items,
     line,
   ].join('\n');
