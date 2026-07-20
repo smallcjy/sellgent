@@ -672,3 +672,69 @@ test('V-10 无订单 store 兜底：履约条目仍被拒（fail-closed 偏严�
   assert.equal(logs[logs.length - 1].status, 'refused');
   await cleanup();
 });
+
+// ── v0.5.1 MOAT：create_product 不可逆 → 回滚被安全拒绝（任务 7 / 不变量 1 / NF-1.3）──
+
+test('CP6 create_product 回滚被拒：记 refused、零逆向写、before===after、提示 irreversible', async () => {
+  const store = new MockProductStore();
+  await store.load();
+  const created = await store.create({
+    title: 'New Product',
+    variants: [{ sku: 'NEW-SKU', price: 15, inventory: [{ locationId: 'L1', quantity: 10 }] }],
+  });
+  const dir = await mkdtemp(join(tmpdir(), 'rbcreate-'));
+  const logPath = join(dir, 'ops.jsonl');
+  const log = new OperationLog(logPath);
+  const entry: OperationLogEntry = {
+    timestamp: new Date().toISOString(),
+    rawInstruction: 'create new product',
+    toolCall: {
+      name: 'create_product',
+      args: { title: 'New Product', variants: [{ price: 15 }] },
+    },
+    before: { entity: 'none' }, // 创造场景无 before（NF-1.2 可区分标记）
+    after: { id: created.id, title: created.title, price: created.price },
+    status: 'executed',
+  };
+  await log.append(entry);
+  const ui = collectUI();
+  const svc = new RollbackService(
+    {
+      store,
+      log,
+      ask: scriptedAsk(['y']), // 即便用户愿意确认，仍应被硬拒绝（拒绝在确认门之前）
+      ui,
+      policy: makeDefaultPolicy(false),
+      thresholds: RELAXED_THRESHOLDS,
+    },
+    0,
+  );
+  const r = await svc.rollbackLast();
+  // 不可逆：refused 计入 skipped，零还原、零逆向写。
+  assert.equal(r.skipped, 1);
+  assert.equal(r.rolledback, 0);
+  const stillThere = await store.get(created.id); // 商品仍存在、字段未变（零逆向写——没有对应的删除语义）
+  assert.ok(stillThere);
+  assert.equal(stillThere!.price, 15);
+  assert.ok(ui.events.some((e) => /irreversible/i.test(e)));
+  const raw = await readFile(logPath, 'utf-8');
+  const logs = raw.trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  const last = logs[logs.length - 1];
+  assert.equal(last.status, 'refused');
+  assert.deepEqual(last.before, last.after); // 零变更（不伪造逆向写）
+  assert.equal(last.toolCall.args.productId, created.id); // refused 留痕带上新建的 id
+  await rm(dir, { recursive: true, force: true });
+});
+
+test('CP6 结构判据：create 回滚处理路径不含删除类 API 调用（NF-1.3，没有安全的「撤销创建」平台操作）', async () => {
+  const src = await readFile(new URL('./rollback.ts', import.meta.url), 'utf-8');
+  const start = src.indexOf("e.toolCall.name === 'create_product'");
+  assert.ok(start >= 0, 'create_product handling block not found in rollback.ts');
+  const end = src.indexOf('\n      }', start); // 该 if 块结束（CRLF/LF 均兼容，不强求紧跟的换行字符）
+  assert.ok(end > start, 'could not isolate create_product handling block');
+  const block = src.slice(start, end);
+  assert.ok(
+    !/\.(delete|remove|destroy|cancel)\s*\(/i.test(block),
+    'create rollback path must not call any delete-style API (structural guard, NF-1.3)',
+  );
+});

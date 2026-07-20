@@ -159,6 +159,25 @@ export class RollbackService {
           continue; // ★ 绝不构造逆向履约
         }
       }
+      // ★ MOAT（v0.5.1，不变量 1 / NF-1.3，任务 7）：create_product 条目恒不可逆（双重防线之一——
+      //   isReversible(create) 恒 false 是另一层，此处是 rollback.ts 自身的拒绝分支）。该条目没有
+      //   productId（工具 args 是 ProductDraft，不带 id）——若落到下方「缺 productId」分支会当作
+      //   泛化跳过、不留 refused 审计。故单独判定、优先处理：记 refused + 提示，绝不构造逆向写
+      //   （create 没有对应的删除语义可安全逆向，同履约不可逆的处理风格）。
+      if (e.toolCall.name === 'create_product') {
+        const reversible = this.isReversible(e); // 委托 store.isReversible（真相源，恒 false）
+        if (!reversible) {
+          const createdId = (e.after as { id?: string } | null)?.id;
+          const current = createdId ? await store.get(createdId) : null;
+          ui.onNotice(
+            `Cannot undo product creation${createdId ? ` ${createdId}` : ''}: creating a product is irreversible on the platform.`,
+          );
+          await this.recordRollbackRefused(e, createdId ?? '(new product)', current ?? undefined);
+          result.skipped++; // refused 计入 skipped（不影响其余条，§2.4）
+          continue; // ★ 绝不构造逆向写（没有「撤销创建」的安全平台操作）
+        }
+        // 理论不可达（isReversible(create) 双重防线恒 false）；若未来放宽，落到下方通用逻辑兜底。
+      }
       const productId = args.productId;
       if (!productId) {
         ui.onNotice('Skipped an entry: missing product id in audit record.');
