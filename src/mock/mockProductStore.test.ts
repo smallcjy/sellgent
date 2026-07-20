@@ -189,3 +189,75 @@ test('扁平种子 normalize：旧扁平商品合成单 variant 单 location（�
   assert.equal(p.variants?.[0].price, 59);
   assert.equal(p.variants?.[0].locations[0].available, 120);
 });
+
+/**
+ * v0.5.1 create 三态（实现计划 §8 测试表）：默认成功 / failOnCreate / timeoutOnCreate / 非法 draft。
+ */
+
+function draft(overrides: Partial<import('../domain/product.js').ProductDraft> = {}) {
+  return {
+    title: 'New Product',
+    variants: [{ sku: 'NEW-SKU', price: 15, inventory: [{ locationId: 'L1', quantity: 10 }] }],
+    ...overrides,
+  };
+}
+
+test('create 默认成功：存入内存，get/list 随即可读到（验收 2/5 executed）', async () => {
+  const store = await freshStore();
+  const before = await store.list();
+  const created = await store.create(draft());
+  assert.equal(created.title, 'New Product');
+  assert.equal(created.price, 15);
+  assert.equal(created.stock, 10);
+  const fetched = await store.get(created.id);
+  assert.ok(fetched);
+  assert.equal(fetched.id, created.id);
+  const after = await store.list();
+  assert.equal(after.length, before.length + 1);
+  assert.equal(store.createCalls, 1);
+});
+
+test('create failOnCreate：抛错、无残留实体（验收 5 failed）', async () => {
+  const store = await freshStore();
+  store.failOnCreate = true;
+  const before = await store.list();
+  await assert.rejects(() => store.create(draft()));
+  const after = await store.list();
+  assert.equal(after.length, before.length); // 无残留
+});
+
+test('create timeoutOnCreate：抛 UnknownWriteError、恰好一次调用（验收 5 unknown / NF-1.4，不自动重试）', async () => {
+  const store = await freshStore();
+  store.timeoutOnCreate = true;
+  await assert.rejects(() => store.create(draft()), /./);
+  assert.equal(store.createCalls, 1); // 恰好一次，未被上层重试
+});
+
+test('create 非法 draft（空标题）：前置校验拒绝，未计数、未触达存储（验收 6 / NF-2.2）', async () => {
+  const store = await freshStore();
+  await assert.rejects(() => store.create(draft({ title: '' })));
+  assert.equal(store.createCalls, 0);
+});
+
+test('create 非法 draft（空 variants）：前置校验拒绝，未计数', async () => {
+  const store = await freshStore();
+  await assert.rejects(() => store.create(draft({ variants: [] })));
+  assert.equal(store.createCalls, 0);
+});
+
+test('create 非法 draft（负价）：前置校验拒绝，未计数', async () => {
+  const store = await freshStore();
+  await assert.rejects(() =>
+    store.create(draft({ variants: [{ sku: 'X', price: -1 }] })),
+  );
+  assert.equal(store.createCalls, 0);
+});
+
+test('isReversible：create_product 恒不可逆，其余条目恒可逆（NF-1.3，向后兼容）', async () => {
+  const store = await freshStore();
+  const entry = (name: string) =>
+    ({ toolCall: { name } }) as unknown as import('../logging/operationLog.js').OperationLogEntry;
+  assert.equal(store.isReversible(entry('create_product')), false);
+  assert.equal(store.isReversible(entry('set_price')), true);
+  assert.equal(store.isReversible(entry('fulfill_order')), true);
+});

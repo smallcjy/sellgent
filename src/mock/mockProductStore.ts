@@ -2,8 +2,10 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Product, ProductDraft, Variant, LocationStock } from '../domain/product.js';
 import type { ProductStore } from '../domain/productStore.js';
+import type { OperationLogEntry } from '../logging/operationLog.js';
 import { parseQualifiedId, resolveWriteRef } from '../platform/shopify/gid.js';
 import { getBaseDir } from '../env/baseDir.js';
+import { UnknownWriteError } from '../platform/writeOutcome.js';
 
 // 种子路径以运行时基准目录为准（SEA 打包后为 exe 所在目录，开发态为 cwd）——
 // __dirname 基于 import.meta.url 在 SEA 打包后语义不可靠，不再使用（打包构建 §资源路径）。
@@ -21,6 +23,16 @@ const DEFAULT_SEED = join(getBaseDir(), 'data', 'products.json');
  */
 export class MockProductStore implements ProductStore {
   private products = new Map<string, Product>();
+  private nextCreateId = 1;
+
+  /**
+   * v0.5.1 三态注入开关（`mockProductStore.test.ts` 受控产 executed/failed/unknown，NF-2.1）。
+   * 方法级可写、默认关闭（不影响既有商品测试）。`createCalls` 计入「越过前置校验后」的调用次数
+   * （校验失败不计数，供「非法 draft → 调用计数 ===0」断言；§8 测试策略）。
+   */
+  failOnCreate = false;
+  timeoutOnCreate = false;
+  createCalls = 0;
 
   constructor(private readonly seedPath: string = DEFAULT_SEED) {}
 
@@ -105,9 +117,63 @@ export class MockProductStore implements ProductStore {
     return this.get(id) as Promise<Product>;
   }
 
-  /** 占位实现（CP1 类型先行）：真实三态模拟留 CP4（任务 5）。 */
-  async create(_draft: ProductDraft): Promise<Product> {
-    throw new Error('MockProductStore.create not yet implemented (CP4)');
+  /**
+   * 创建商品（v0.5.1，实现计划 §4.1 任务 5）。
+   *
+   * 前置校验先于任何「写」（NF-2.2 精神——Mock 无网络但仍遵循同一纪律，与 Shopify 实现同构）：
+   * 非法 draft（空标题 / 空 variants / 负价）直接抛 Error，不计入 `createCalls`、不产生残留实体。
+   * `failOnCreate` 模拟平台业务拒绝（userErrors 式失败，failed 态）；`timeoutOnCreate` 模拟
+   * 超时（unknown 态，抛 `UnknownWriteError`）——两者互斥检查顺序：校验 → timeout → fail → 成功。
+   * 成功存入内存 Map，`get(newId)` / `list` 随即可读到（与 Shopify 双实现行为一致，§2.1 第三条）。
+   */
+  async create(draft: ProductDraft): Promise<Product> {
+    validateDraft(draft); // 前置确定性校验：不通过则不计数、不产生任何残留（NF-2.2）
+    this.createCalls++;
+    if (this.timeoutOnCreate) {
+      throw new UnknownWriteError('Mock create timed out (simulated, timeoutOnCreate=true)');
+    }
+    if (this.failOnCreate) {
+      throw new Error('Mock create rejected (simulated userErrors, failOnCreate=true)');
+    }
+    const id = `MOCK-NEW-${this.nextCreateId++}`;
+    const variants: Variant[] = draft.variants.map((v, i) => ({
+      id: `${id}-v${i + 1}`,
+      sku: v.sku,
+      price: v.price,
+      locations: (v.inventory ?? [{ locationId: 'default', quantity: 0 }]).map((inv) => ({
+        locationId: inv.locationId,
+        available: inv.quantity,
+      })),
+    }));
+    const created: Product = { id, title: draft.title, price: variants[0].price, stock: variants[0].locations[0]?.available ?? 0, variants };
+    this.products.set(id, created);
+    return this.get(id) as Promise<Product>;
+  }
+
+  /**
+   * 可逆性（v0.5.1 首次实现该可选方法，实现计划 §4.1 / 不变量：既有条目行为不变）。
+   * create 条目恒不可逆（NF-1.3）；其余（price/stock）条目沿用向后兼容的恒可逆语义
+   * （`rollback.ts:431` 缺省即 true——本实现对非 create 条目原样返回 true，既有测试不受影响）。
+   */
+  isReversible(entry: OperationLogEntry): boolean {
+    // 契约测试会传入不完整 entry（如 `{}`）只探测返回类型（§维度6）——
+    // 用可选链兜底，缺失 toolCall 时按「非 create」处理（不误判为不可逆）。
+    return entry.toolCall?.name !== 'create_product';
+  }
+}
+
+/** 前置确定性校验（NF-2.2）：title 非空、至少一个 variant、各 variant price 非负。 */
+function validateDraft(draft: ProductDraft): void {
+  if (!draft.title || draft.title.trim() === '') {
+    throw new Error('ProductDraft.title must not be empty');
+  }
+  if (!draft.variants || draft.variants.length === 0) {
+    throw new Error('ProductDraft.variants must contain at least one variant');
+  }
+  for (const v of draft.variants) {
+    if (typeof v.price !== 'number' || v.price < 0) {
+      throw new Error('ProductDraft variant price must be a non-negative number');
+    }
   }
 }
 

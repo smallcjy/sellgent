@@ -456,7 +456,7 @@ async function setupV012(opts: {
   class V012Store extends MockProductStore {
     isReversibleCalls = 0;
     setPriceCalls = 0;
-    isReversible?(_e: OperationLogEntry): boolean {
+    isReversible(_e: OperationLogEntry): boolean {
       this.isReversibleCalls++;
       return opts.reversible ?? true;
     }
