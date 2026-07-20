@@ -1,4 +1,4 @@
-import type { Product } from '../../domain/product.js';
+import type { Product, ProductDraft } from '../../domain/product.js';
 import type { ProductStore } from '../../domain/productStore.js';
 import type { OperationLogEntry } from '../../logging/operationLog.js';
 import { debugLog } from '../../logging/debug.js';
@@ -16,9 +16,12 @@ import {
   priceVars,
   stockVars,
   listVars,
+  draftToProductSetInput,
+  extractCreatedProductId,
   PRODUCT_QUERY,
   PRICE_MUTATION,
   STOCK_MUTATION,
+  PRODUCT_SET_MUTATION,
   LIST_QUERY,
 } from './gid.js';
 import {
@@ -280,14 +283,31 @@ export class ShopifyAdapter implements ProductStore {
     throw notSupported();
   }
 
-  /** 可逆性判定（委托适配器，§4.8 / NF-1.5）：本版改价 / 改库存恒可逆（再设回原值即可）。 */
-  isReversible(_entry: OperationLogEntry): boolean {
-    return true; // 本版默认可逆；真实不可逆操作（如已归档商品）留 v0.3.0 按语义核实
+  /**
+   * 可逆性判定（委托适配器，§4.8 / NF-1.5）：改价 / 改库存恒可逆（再设回原值即可）；
+   * 创造（create_product）恒不可逆（v0.5.1，双重防线之一——rollback.ts 的拒绝分支是另一层，
+   * 二者任一失守都还有另一层兜底，不变量 2）。用可选链兜底缺失 toolCall（不误判为不可逆）。
+   */
+  isReversible(entry: OperationLogEntry): boolean {
+    if (entry.toolCall?.name === 'create_product') return false;
+    return true; // 本版默认可逆；真实不可逆操作（如已归档商品）留后续版本按语义核实
   }
 
-  /** 占位实现（CP1 类型先行）：真实 productSet 三态实现留 CP5（任务 6）。 */
-  async create(): Promise<Product> {
-    throw new Error('ShopifyAdapter.create not yet implemented (CP5)');
+  /**
+   * 创建商品（v0.5.1，§4.2）：前置确定性校验 → 确定性翻译 draft→ProductSetInput（LLM 不碰，原则 2）
+   * → productSet 一步建（synchronous:true）→ 回读真实平台值。mutate 不进 withRetry（不变量 4）：
+   * 超时/网络断 → UnknownWriteError，绝不自动重发（创造场景比改价更严——重发建重复品）。
+   */
+  async create(draft: ProductDraft): Promise<Product> {
+    validateDraft(draft); // 前置校验先于网络（NF-2.2）：非法 draft 直接 failed，不发请求
+    const input = draftToProductSetInput(draft); // 确定性翻译（gid.ts 纯函数）
+    const node = await this.mutateCreate(PRODUCT_SET_MUTATION, { input, synchronous: true });
+    const gid = extractCreatedProductId(node);
+    if (!gid) throw new UnknownWriteError('productSet returned no product id; effect unknown'); // 不猜 id（NF-2.4）
+    const id = fromGid(gid); // 对外不暴露 GID（不变量 4）
+    const created = await this.get(id); // 回读真实平台值作 executed 的 Product（同 setPrice 回读）
+    if (!created) throw new Error(`Product not found after create: ${id}`);
+    return created;
   }
 
   /**
@@ -373,6 +393,35 @@ export class ShopifyAdapter implements ProductStore {
     throw new Error(outcome.reason); // failed：userErrors / 顶层 errors / THROTTLED
   }
 
+  /**
+   * 创建专用 mutation 发送（结构复制 `mutate`，§4.2）——区别只在 executed 时返回 mutation
+   * payload 节点（供上层 `extractCreatedProductId` 取新建商品 id），而非既有 `mutate` 的 void。
+   * 同样不进 withRetry（不变量 4）：超时 / 网络断 → UnknownWriteError，绝不自动重发。
+   */
+  private async mutateCreate(doc: string, variables: Record<string, unknown>): Promise<unknown> {
+    let res;
+    try {
+      res = await gqlPost(this.url, { query: doc, variables }, {
+        token: this.accessToken,
+        timeoutMs: this.opts.writeTimeoutMs ?? this.opts.timeoutMs,
+        fetchFn: this.opts.fetchFn,
+      });
+    } catch {
+      throw new UnknownWriteError('Write may or may not have taken effect (network/timeout)');
+    }
+    const outcome = classifyShopifyWrite(res.status, res.body); // 双层错误 → 三态（复用既有分类器，§4.2）
+    if (outcome.status === 'unknown') throw new UnknownWriteError(outcome.reason);
+    if (outcome.status === 'failed') throw new Error(outcome.reason);
+    // executed：classifyShopifyWrite 内部已成功 JSON.parse（否则会归 unknown），此处安全重解析取 payload。
+    let json: any;
+    try {
+      json = JSON.parse(res.body);
+    } catch {
+      throw new UnknownWriteError('Malformed write response; effect unknown');
+    }
+    return json.data?.productSet;
+  }
+
   /** 回读真实平台值（写 after / adjustStock 基线，不变量 5）。查不到抛错（写后商品消失属异常）。 */
   private async requireGet(id: string): Promise<Product> {
     const p = await this.get(id);
@@ -406,6 +455,24 @@ export class ShopifyAdapter implements ProductStore {
 
 function notSupported(): Error {
   return new Error('Real Shopify store reset is not supported (use the Shopify admin to reset a dev store).');
+}
+
+/**
+ * 前置确定性校验（NF-2.2，与 `MockProductStore` 的同名函数逐字节等价——双实现同一纪律）：
+ * title 非空、至少一个 variant、各 variant price 非负。失败先于任何网络调用（不发请求）。
+ */
+function validateDraft(draft: ProductDraft): void {
+  if (!draft.title || draft.title.trim() === '') {
+    throw new Error('ProductDraft.title must not be empty');
+  }
+  if (!draft.variants || draft.variants.length === 0) {
+    throw new Error('ProductDraft.variants must contain at least one variant');
+  }
+  for (const v of draft.variants) {
+    if (typeof v.price !== 'number' || v.price < 0) {
+      throw new Error('ProductDraft variant price must be a non-negative number');
+    }
+  }
 }
 
 /**

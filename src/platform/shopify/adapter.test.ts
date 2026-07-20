@@ -748,3 +748,78 @@ test('限定 id 找不到 location → 明确失败（NF-2.4）', async () => {
   const adapter = new ShopifyAdapter(makeOpts(fetchFn));
   await assert.rejects(() => adapter.setStock('1::variant=SKU-A@location=L999', 1), /No location found/);
 });
+
+// ── v0.5.1：create（productSet 三态 + isReversible + 前置校验，任务 6）──────────────
+
+function draft(
+  over: Partial<import('../../domain/product.js').ProductDraft> = {},
+): import('../../domain/product.js').ProductDraft {
+  return {
+    title: 'New Product',
+    variants: [{ sku: 'NEW-SKU', price: 15 }],
+    ...over,
+  };
+}
+
+function productSetOk(id = 'gid://shopify/Product/99'): string {
+  return JSON.stringify({ data: { productSet: { product: { id }, userErrors: [] } } });
+}
+
+test('create：成功 → productSet 无 userErrors → 回读新 Product（executed，验收 2/5）', async () => {
+  const { fetchFn, calls } = recordingFetch([
+    { status: 200, body: productSetOk() }, // mutateCreate
+    { status: 200, body: productResponse({ price: '15', title: 'New Product' }) }, // 回读（this.get(id)）
+  ]);
+  const adapter = new ShopifyAdapter(makeOpts(fetchFn));
+  const p = await adapter.create(draft());
+  assert.equal(p.id, '99'); // fromGid(新建 id)，非 productResponse 里硬编码的 gid
+  assert.equal(p.title, 'New Product');
+  assert.equal(calls.length, 2);
+});
+
+test('create：userErrors 非空 → failed，未产生实体（仅 1 次调用，无回读）', async () => {
+  const reject = JSON.stringify({
+    data: {
+      productSet: {
+        product: null,
+        userErrors: [{ code: 'TAKEN', field: ['title'], message: 'Title already taken' }],
+      },
+    },
+  });
+  const { fetchFn, calls } = recordingFetch([{ status: 200, body: reject }]);
+  const adapter = new ShopifyAdapter(makeOpts(fetchFn));
+  await assert.rejects(
+    () => adapter.create(draft()),
+    (e: Error) => !(e instanceof UnknownWriteError) && /Title already taken/.test(e.message),
+  );
+  assert.equal(calls.length, 1); // 业务拒绝：无 id 可回读，不发第二次请求
+});
+
+test('create：mutation 超时 → UnknownWriteError 且不重试（仅 1 次写调用，不变量 4）', async () => {
+  let mutationCalls = 0;
+  const fetchFn = (async (_url: string, init: RequestInit) => {
+    const body = String(init.body ?? '');
+    if (body.includes('productSet')) {
+      mutationCalls++;
+      throw new DOMException('timed out', 'AbortError'); // 写超时
+    }
+    return { status: 200, text: async () => productResponse() } as Response;
+  }) as unknown as FetchFn;
+  const adapter = new ShopifyAdapter(makeOpts(fetchFn));
+  await assert.rejects(() => adapter.create(draft()), (e: Error) => e instanceof UnknownWriteError);
+  assert.equal(mutationCalls, 1); // 绝不自动重发（创造场景比改价更严——重发建重复品）
+});
+
+test('create：非法 draft（空标题）→ 前置校验拒绝，零网络调用（验收 6 / NF-2.2）', async () => {
+  const { calls, fetchFn } = recordingFetch([{ status: 200, body: productResponse() }]);
+  const adapter = new ShopifyAdapter(makeOpts(fetchFn));
+  await assert.rejects(() => adapter.create(draft({ title: '' })), /title must not be empty/);
+  assert.equal(calls.length, 0); // 前置校验先于网络（NF-2.2）
+});
+
+test('isReversible：create_product 条目恒不可逆，其余条目恒可逆（v0.5.1 双重防线之一）', () => {
+  const { fetchFn } = recordingFetch([{ status: 200, body: productResponse() }]);
+  const adapter = new ShopifyAdapter(makeOpts(fetchFn));
+  assert.equal(adapter.isReversible({ toolCall: { name: 'create_product', args: {} } } as any), false);
+  assert.equal(adapter.isReversible({ toolCall: { name: 'set_price', args: {} } } as any), true);
+});

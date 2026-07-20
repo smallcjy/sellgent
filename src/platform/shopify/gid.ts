@@ -7,7 +7,7 @@
  * 冒烟期用真实 dev store 凭证核实后固化（§10-4 / NF-5.2）。
  */
 
-import type { Variant, LocationStock } from '../../domain/product.js';
+import type { Variant, LocationStock, ProductDraft, DraftVariant } from '../../domain/product.js';
 
 export type ShopifyGidType =
   | 'Product'
@@ -138,6 +138,84 @@ export const STOCK_MUTATION = `
       userErrors { field message }
     }
   }`;
+
+/**
+ * 创建商品 mutation（v0.5.1，§1.1 已用 api-doc-browser 核实 2026-04 官方文档）。
+ *
+ * `productSet(input, synchronous:true)` 一步声明式建出完整商品（title/options/variants/
+ * price/inventory），同步返回 `{ product, userErrors }`——三态可干净分类（成功→executed /
+ * userErrors→failed / 超时→unknown），不像 `productCreate` 那样把创建切成多段 mutation。
+ * `userErrors` 取 `{code,field,message}`（`ProductSetUserError`），`classifyShopifyWrite`
+ * 只读 `message`，`code` 多带无害。
+ */
+export const PRODUCT_SET_MUTATION = `
+  mutation($input: ProductSetInput!, $synchronous: Boolean!) {
+    productSet(input: $input, synchronous: $synchronous) {
+      product { id }
+      userErrors { code field message }
+    }
+  }`;
+
+/**
+ * 领域 `ProductDraft` → 平台 `ProductSetInput`（确定性纯映射，LLM 不碰，§1.1 核实的字段对照）。
+ *
+ * 字段翻译对照（§1.1）：
+ *   title/descriptionHtml/productType/tags → 同名（description→descriptionHtml）
+ *   options（string[]）→ productOptions[{name, values:[{name:'Default'}]}]（本版单值占位，
+ *     多值选项留后续版本；本版 create 主打「一步建出商品骨架」，非完整选项矩阵，#53 剩余）
+ *   images（string[]）→ files[{originalSource}]（只透传引用，不上传/处理，#63 未定）
+ *   variants[].sku/price → 顶层同名；weightKg → inventoryItem.measurement.weight
+ *     {unit:KILOGRAMS, value}；hsCode → inventoryItem.harmonizedSystemCode；
+ *     countryOfOrigin → inventoryItem.countryCodeOfOrigin（后两者只透传存储，不校验/归类，#56）；
+ *     inventory[] → inventoryQuantities[{locationId, name:'available', quantity}]（沿用既有
+ *     库存语义 available，GID 转换同 setStock 路径）
+ */
+export function draftToProductSetInput(draft: ProductDraft): Record<string, unknown> {
+  const input: Record<string, unknown> = {
+    title: draft.title,
+  };
+  if (draft.description !== undefined) input.descriptionHtml = draft.description;
+  if (draft.productType !== undefined) input.productType = draft.productType;
+  if (draft.tags !== undefined) input.tags = draft.tags;
+  if (draft.options !== undefined) {
+    input.productOptions = draft.options.map((name) => ({ name, values: [{ name: 'Default' }] }));
+  }
+  if (draft.images !== undefined) {
+    input.files = draft.images.map((originalSource) => ({ originalSource }));
+  }
+  input.variants = draft.variants.map(draftVariantToProductVariantSetInput);
+  return input;
+}
+
+/** 单个 variant 翻译（§1.1 `ProductVariantSetInput` / `InventoryItemInput` 字段对照）。 */
+function draftVariantToProductVariantSetInput(v: DraftVariant): Record<string, unknown> {
+  const out: Record<string, unknown> = { price: String(v.price) }; // Money 走 decimal 字符串（沿用 priceVars 约定）
+  if (v.sku !== undefined) out.sku = v.sku;
+  const inventoryItem: Record<string, unknown> = {};
+  if (v.weightKg !== undefined) {
+    inventoryItem.measurement = { weight: { unit: 'KILOGRAMS', value: v.weightKg } };
+  }
+  if (v.hsCode !== undefined) inventoryItem.harmonizedSystemCode = v.hsCode; // 只透传，不归类（#56）
+  if (v.countryOfOrigin !== undefined) inventoryItem.countryCodeOfOrigin = v.countryOfOrigin; // 只透传，不校验（#56）
+  if (Object.keys(inventoryItem).length > 0) out.inventoryItem = inventoryItem;
+  if (v.inventory !== undefined) {
+    out.inventoryQuantities = v.inventory.map((inv) => ({
+      locationId: toGid(inv.locationId, 'Location'),
+      name: 'available',
+      quantity: inv.quantity,
+    }));
+  }
+  return out;
+}
+
+/**
+ * 从 `productSet` 响应节点取新建商品的平台 GID（§1.1 `ProductSetPayload.product.id`）。
+ * 缺失 → undefined（上层据此判 unknown，不猜一个 id，NF-2.4）。
+ */
+export function extractCreatedProductId(payload: unknown): string | undefined {
+  const id = (payload as any)?.product?.id;
+  return typeof id === 'string' ? id : undefined;
+}
 
 /**
  * 列表 query（v0.2.2，§4.5 / §6 定档）—— products 连接 + 游标分页，字段对齐单商品 PRODUCT_QUERY。
