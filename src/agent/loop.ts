@@ -622,7 +622,9 @@ export class Agent {
           timestamp: new Date().toISOString(),
           rawInstruction,
           toolCall: { name: tool.name, args },
-          before: snapshot(current), // 写前真实平台值（NF-1.6）
+          // ★ v0.5.1 null 安全微修：current 对无 loadCurrent 自供值的工具（如 create）可为 undefined，
+          //   与 executed 分支（loop.ts:606）同源改走 buildSnapshot 钩子兜底（不变量 6）。
+          before: tool.buildSnapshot?.(current) ?? snapshot(current), // 写前真实平台值（NF-1.6）
           // after=目标值但标「未确认生效」，供用户事后人工核对 / v0.2.0 对账。
           after: { ...targetSnapshot(tool.name, args, current), unconfirmed: true },
           status: 'unknown',
@@ -639,8 +641,9 @@ export class Agent {
         timestamp: new Date().toISOString(),
         rawInstruction,
         toolCall: { name: tool.name, args },
-        before: snapshot(current),
-        after: snapshot(current),
+        // ★ v0.5.1 null 安全微修：同上，failed 分支 before/after 都改走 buildSnapshot 钩子兜底。
+        before: tool.buildSnapshot?.(current) ?? snapshot(current),
+        after: tool.buildSnapshot?.(current) ?? snapshot(current),
         status: 'failed',
         error: msg,
         ...(gate ? { risk: gate.effectiveRisk, decision: gate.decision } : {}),
@@ -706,7 +709,12 @@ function targetSnapshot(
   toolName: string,
   args: any,
   current: Product,
-): { price: number; stock: number } {
+): Record<string, unknown> {
+  // ★ v0.5.1 null 安全微修：无 current 可依附的工具（如 create，loadCurrent 恒供 undefined）
+  //   不猜字段，用可区分的 pending 标记（呼应 buildSnapshot 的 {entity:'none'} 范式，NF-1.2 同构）。
+  if (current === undefined || current === null) {
+    return { entity: 'pending-create' };
+  }
   if (toolName === 'update_price') {
     return { price: Number(args.newPrice), stock: current.stock };
   }
