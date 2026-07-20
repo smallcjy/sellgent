@@ -109,6 +109,20 @@ function sanitizeCode(code: string): string {
 }
 
 /**
+ * 兜底脱敏平台业务错误文本（NF-3.1，任务 9 复检发现的缺口）：mutation userErrors[].message
+ * 是 Shopify 侧生成的自由文本，协议上不保证不含 token 形态子串（例如平台把请求上下文回显进
+ * 错误提示）。之前只对固定分类文案脱敏（classifyTopLevelErrors 的 message 是硬编码常量，
+ * 天然不带凭证），但 userErrors 分支直接回显平台原文——加一层模式脱敏兜底，绝不因为
+ * "大概率不会发生" 就不做（不变量 4 / fail-closed，原则 1）。只识别 Shopify token 形态
+ * （shpat_ / shpca_ / shpss_ 前缀）+ 通用长随机串，命中替换为占位符，不改变其余文本可读性。
+ */
+function redactTokenLike(message: string): string {
+  return message
+    .replace(/shp(?:at|ca|ss)_[A-Za-z0-9_-]{6,}/gi, '[redacted]') // Shopify token 前缀形态（前缀锚定；body 允许下划线，覆盖真实 token 与测试夹具两种形态）
+    .replace(/\b[A-Za-z0-9]{32,}\b/g, '[redacted]'); // 兜底：无前缀但形态明显的长随机串（真实 token 是 32 位十六进制）
+}
+
+/**
  * 读路径：HTTP / 顶层 errors 分类 → { product } 或抛分类错误（供 withRetry 判退避）。
  * 网络层抛错由 get 的 withRetry 外层处理（这里只处理已拿到响应的情形）。
  * 畸形 body / 空 product → null（安全态，不写不猜，NF-2.4）。
@@ -158,7 +172,7 @@ export function classifyShopifyWrite(status: number, body: string): WriteOutcome
   if (!payload) return { status: 'unknown', reason: 'Unrecognized mutation response; effect unknown' };
   if (Array.isArray(payload.userErrors) && payload.userErrors.length > 0) {
     const reason = safeMessage(new Error(payload.userErrors[0]?.message ?? 'business rejection'));
-    return { status: 'failed', reason: `Shopify rejected the write: ${reason}` }; // 业务拒绝（NF-2.3）
+    return { status: 'failed', reason: `Shopify rejected the write: ${redactTokenLike(reason)}` }; // 业务拒绝（NF-2.3）
   }
   if (hasExpectedField(payload)) return { status: 'executed' }; // userErrors 空 + 期望字段 → 真实生效
   return { status: 'unknown', reason: 'Mutation returned no errors but no expected field; effect unknown' };

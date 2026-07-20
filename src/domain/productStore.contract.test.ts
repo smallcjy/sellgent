@@ -280,3 +280,80 @@ test('[shopify] 加厚：限定 id 寻址投影 price 到目标 variant（gate �
   assert.equal(p?.price, 88); // 目标 variant 价（非默认首个）
   assert.equal(p?.stock, 2);
 });
+
+/**
+ * v0.5.1 契约扩展（任务 8）：create 双实现同组断言——成功后 get(newId) 可读、失败无残留实体、
+ * isReversible(create) 恒 false。两实现同时通过 = create 契约无平台渗漏（同上方既有维度写法）。
+ */
+
+/** productSet 成功响应（含新建商品 gid）。 */
+function productSetOk(newGid = 'gid://shopify/Product/999'): string {
+  return JSON.stringify({ data: { productSet: { product: { id: newGid }, userErrors: [] } } });
+}
+
+const PRODUCT_SET_REJECT = JSON.stringify({
+  data: { productSet: { product: null, userErrors: [{ code: 'INVALID', field: ['title'], message: 'Title taken' }] } },
+});
+
+/** create 场景脚本化 fetch：先响应 productSet，随后的 get 回读返回新建商品。 */
+function scriptedCreateFetch(): FetchFn {
+  return (async (_url: string, init: RequestInit) => {
+    const body = String(init.body ?? '');
+    if (body.includes('productSet')) return { status: 200, text: async () => productSetOk() } as Response;
+    return { status: 200, text: async () => productResponse({ id: '999', title: 'New Product' }) } as Response;
+  }) as unknown as FetchFn;
+}
+
+function draft(): { title: string; variants: { price: number }[] } {
+  return { title: 'New Product', variants: [{ price: 15 }] };
+}
+
+test('[mock] 维度8 create：成功 → get(newId) 可读', async () => {
+  const store = await makeMock();
+  const created = await store.create(draft() as any);
+  assert.equal(typeof created.id, 'string');
+  const readBack = await store.get(created.id);
+  assert.ok(readBack);
+  assert.equal(readBack!.title, 'New Product');
+});
+
+test('[shopify] 维度8 create：成功 → get(newId) 可读（回读真实平台值）', async () => {
+  const store = new ShopifyAdapter(shopifyOpts(scriptedCreateFetch()));
+  const created = await store.create(draft() as any);
+  assert.equal(created.id, '999'); // 朴素 id，不暴露 GID
+  const readBack = await store.get(created.id);
+  assert.ok(readBack);
+  assert.equal(readBack!.title, 'New Product');
+});
+
+test('[mock] 维度8 create：失败（failOnCreate）→ 无残留实体', async () => {
+  const store = (await makeMock()) as MockProductStore;
+  const before = (await store.list()).length;
+  store.failOnCreate = true;
+  await assert.rejects(() => store.create(draft() as any), (e: unknown) => e instanceof Error);
+  assert.equal((await store.list()).length, before); // 无残留
+});
+
+test('[shopify] 维度8 create：失败（userErrors）→ 无残留实体（未产生 id，无回读）', async () => {
+  const fetchFn = (async (_url: string, init: RequestInit) => {
+    const body = String(init.body ?? '');
+    if (body.includes('productSet')) return { status: 200, text: async () => PRODUCT_SET_REJECT } as Response;
+    return { status: 200, text: async () => JSON.stringify({ data: { product: null } }) } as Response;
+  }) as unknown as FetchFn;
+  const store = new ShopifyAdapter(shopifyOpts(fetchFn));
+  await assert.rejects(
+    () => store.create(draft() as any),
+    (e: unknown) => e instanceof Error && !(e instanceof UnknownWriteError),
+  );
+});
+
+for (const name of ['mock', 'shopify'] as const) {
+  test(`[${name}] 维度8 create：isReversible(create) 恒 false（双重防线之一，NF-1.3）`, async () => {
+    const store: ProductStore =
+      name === 'mock' ? await makeMock() : new ShopifyAdapter(shopifyOpts(scriptedCreateFetch()));
+    assert.equal(
+      store.isReversible!({ toolCall: { name: 'create_product', args: {} } } as any),
+      false,
+    );
+  });
+}

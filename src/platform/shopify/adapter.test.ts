@@ -823,3 +823,21 @@ test('isReversible：create_product 条目恒不可逆，其余条目恒可逆�
   assert.equal(adapter.isReversible({ toolCall: { name: 'create_product', args: {} } } as any), false);
   assert.equal(adapter.isReversible({ toolCall: { name: 'set_price', args: {} } } as any), true);
 });
+
+test('create token 不泄露：userErrors 失败 message 与 GraphQL body 均不含 token（NF-3.1，任务 9）', async () => {
+  const reject = JSON.stringify({
+    data: {
+      productSet: {
+        product: null,
+        userErrors: [{ code: 'TAKEN', field: ['title'], message: `Title taken, retry with ${TOKEN}` }],
+      },
+    },
+  });
+  const { fetchFn, calls } = recordingFetch([{ status: 200, body: reject }]);
+  const adapter = new ShopifyAdapter(makeOpts(fetchFn));
+  await assert.rejects(
+    () => adapter.create(draft()),
+    (e: Error) => !e.message.includes(TOKEN),
+  );
+  assert.ok(!calls[0].body.includes(TOKEN)); // token 绝不进 GraphQL body（mutateCreate 同 mutate 路径）
+});
