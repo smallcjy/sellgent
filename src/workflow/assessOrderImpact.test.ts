@@ -126,6 +126,9 @@ function stubProductStore(products: Record<string, Product>): ProductStore {
     async list() {
       throw new Error('should never be called');
     },
+    async create() {
+      throw new Error('should never be called');
+    },
   };
 }
 

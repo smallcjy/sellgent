@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { Product, Variant, LocationStock } from '../domain/product.js';
+import type { Product, ProductDraft, Variant, LocationStock } from '../domain/product.js';
 import type { ProductStore } from '../domain/productStore.js';
 import { parseQualifiedId, resolveWriteRef } from '../platform/shopify/gid.js';
 import { getBaseDir } from '../env/baseDir.js';
@@ -103,6 +103,11 @@ export class MockProductStore implements ProductStore {
     }
     location.available = next;
     return this.get(id) as Promise<Product>;
+  }
+
+  /** 占位实现（CP1 类型先行）：真实三态模拟留 CP4（任务 5）。 */
+  async create(_draft: ProductDraft): Promise<Product> {
+    throw new Error('MockProductStore.create not yet implemented (CP4)');
   }
 }
 

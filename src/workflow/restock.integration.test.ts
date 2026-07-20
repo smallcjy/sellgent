@@ -326,6 +326,7 @@ test('V-14 失败三态：store 业务错误的写记 failed（不吞、不误�
     adjustStock: (id, delta) => base.adjustStock(id, delta),
     reset: () => base.reset(),
     list: (o) => base.list(o),
+    create: (draft) => base.create(draft),
   };
 
   const { agent, store, readLog, cleanup } = await setup({

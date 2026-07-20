@@ -285,6 +285,11 @@ export class ShopifyAdapter implements ProductStore {
     return true; // 本版默认可逆；真实不可逆操作（如已归档商品）留 v0.3.0 按语义核实
   }
 
+  /** 占位实现（CP1 类型先行）：真实 productSet 三态实现留 CP5（任务 6）。 */
+  async create(): Promise<Product> {
+    throw new Error('ShopifyAdapter.create not yet implemented (CP5)');
+  }
+
   /**
    * 读 query（经 withRetry，读幂等安全）：返回原始 product 节点或 null（安全态）。
    * 网络层抛错 → throwRetryableNetwork（退避）；顶层鉴权 / 语法错 → 立即失败（不重试）。

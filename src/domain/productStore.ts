@@ -1,4 +1,4 @@
-import type { Product } from './product.js';
+import type { Product, ProductDraft } from './product.js';
 import type { OperationLogEntry } from '../logging/operationLog.js';
 
 /**
@@ -23,6 +23,14 @@ import type { OperationLogEntry } from '../logging/operationLog.js';
  * 新增方法，不破坏已有实现；③ 任何扩展须有新异构平台实现支撑（防单平台经验渗漏）。
  * 不承诺：具体实现（ShopifyAdapter / MockProductStore）内部 API、Config 参数名、
  * CLI 进度文案、任何 src/platform/shopify/ 内部结构。
+ *
+ * **变更记录 @v0.5.1**：执行变更规则第二条，新增 `create` 方法（商品域第一个「创造」而非
+ * 「修改」的写方法）。已有 7 个方法签名 git diff 为零；`isReversible` 签名不变，但其**实现体**
+ * 对 create 类 `OperationLogEntry` 新增判定分支（返回 `false`）——这是为新增语义补全判定，
+ * 不是修改既有条目的既有行为（`AskUserQuestion` 已拍板，见实现计划 §10-2）。`create` 引入的
+ * 写安全语义重定义（无 before 用可区分标记、默认不可回滚、三态重解 unknown 绝不自动重发）
+ * 详见 `ProductDraft`（`product.ts`）与 `create` 方法自身 JSDoc。本版契约**扩展但不重新冻结**，
+ * 重新冻结留 v0.6.4（路线收口段）。
  */
 export interface ProductStore {
   /** 按 ID 查询商品；不存在返回 null（由上层转为失败安全反馈）。 */
@@ -62,4 +70,26 @@ export interface ProductStore {
    * ShopifyAdapter 的改价 / 改库存默认可逆；真实不可逆操作（已发货等）留冒烟期按语义核实。
    */
   isReversible?(entry: OperationLogEntry): boolean;
+
+  /**
+   * 创建商品（v0.5.1 新增方法，本域第一个「创造」而非「修改」的写操作）。
+   *
+   * 与已有 6 个写/读方法的关键差异——「无 before」：调用前不存在任何可读的 `current`
+   * 实体（`create_product` 工具的 `loadCurrent` 恒返回 `undefined`），这不是异常，是
+   * 创造场景的正常前提。三态语义相应重新解释：
+   * - **executed**：平台成功建出商品，返回含平台分配 `id` 的完整 `Product`（与其他写
+   *   方法的 executed 语义同构：返回更新后 Product）。
+   * - **failed**：平台业务拒绝（如 userErrors：非法属性组合、重复 SKU 等）或入参未通过
+   *   前置确定性校验，抛 `Error`；**不产生任何残留实体**（不是"部分创建"）。
+   * - **unknown**：超时 / 网络断，抛 `UnknownWriteError`。与其他写方法的 unknown 语义
+   *   有一处加重：调用方**绝不能自动重发**——重发创建请求的风险是「重复建品」，比价格
+   *   / 库存重发（至多把值再设成同一个数）更重（NF-1.4）。
+   *
+   * 可逆性：`isReversible` 对 create 类条目恒返回 `false`——撤销一次创建等价于删除已
+   * 发布实体，是另一个独立高危写操作，不能由回滚机制隐式代为执行（NF-1.3）。
+   *
+   * 入参校验：实现应在发出任何平台请求前完成确定性校验（标题非空、价格非负等），
+   * 校验失败直接抛 `Error`（failed），不产生网络调用、不可能落入 unknown（NF-2.2）。
+   */
+  create(draft: ProductDraft): Promise<Product>;
 }

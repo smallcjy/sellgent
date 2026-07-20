@@ -43,3 +43,47 @@ export interface LocationStock {
   /** 该 location 可用库存（available 语义，§1.1） */
   available: number;
 }
+
+/**
+ * 创建商品的草稿（v0.5.1 新增，`ProductStore.create` 入参，实现计划 §1 / §4.1）。
+ *
+ * 纯领域字段，无任何平台符号（不变量：契约无平台渗漏，同 `Product`/`Variant` 的 NF-2.3 纪律）——
+ * 平台侧字段名翻译（如 `weightKg`→`WeightInput`、`hsCode`→`harmonizedSystemCode`）归适配器。
+ * 字段集判据："发布前创造型确认门要审的字段" + "v0.5.2+ 确定性下游工具（算价 / 配物流）要读的字段"，
+ * 不追求覆盖平台商品属性全集（复杂生命周期字段留 #53 剩余，未加厚）。
+ *
+ * 海关字段（`hsCode` / `countryOfOrigin`）只存不算——跨境「算」侧纪律（#56）从本版起守住，
+ * 适配器只原样透传、不做归类判断 / 校验 / 计算。
+ */
+export interface ProductDraft {
+  /** 商品标题（必填，zod/校验层拒空） */
+  title: string;
+  /** 商品描述（可空） */
+  description?: string;
+  /** 商品类目（可空，平台无关领域字符串） */
+  productType?: string;
+  /** 标签列表（可空） */
+  tags?: string[];
+  /** 商品选项名（如 ["Color","Size"]，可空——单 variant 商品不需要） */
+  options?: string[];
+  /** 商品图片引用（只存 URL 引用，不做获取 / 上传 / 处理，#63 未定） */
+  images?: string[];
+  /** 待建 variant 列表（至少一个） */
+  variants: DraftVariant[];
+}
+
+/** `ProductDraft` 的单个 variant（创建时用，无 id——id 由平台建成后分配）。 */
+export interface DraftVariant {
+  /** SKU 码（可空，同 `Variant.sku` 语义） */
+  sku?: string;
+  /** 该 variant 价格（必填，非负） */
+  price: number;
+  /** 该 variant 重量，单位 kg（可空；适配器翻译为 `WeightInput{unit:KILOGRAMS,value}`） */
+  weightKg?: number;
+  /** 海关编码（可空，只透传存储，不做归类判断，#56 纪律） */
+  hsCode?: string;
+  /** 原产地国家代码（可空，只透传存储，不校验 alpha-2 合法性，平台自身校验，#56 纪律） */
+  countryOfOrigin?: string;
+  /** 各 location 初始库存（可空——省略即不预设库存，由平台默认处理） */
+  inventory?: { locationId: string; quantity: number }[];
+}

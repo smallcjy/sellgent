@@ -40,6 +40,9 @@ function stubProductStore(): ProductStore {
     async list() {
       throw new Error('should never be called');
     },
+    async create() {
+      throw new Error('should never be called');
+    },
   };
 }
 

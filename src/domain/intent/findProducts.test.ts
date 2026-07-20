@@ -42,6 +42,10 @@ function stubStore(): { store: ProductStore; writeCalls: () => number; listCalls
       throw new Error('should never be called');
     },
     async reset() {},
+    async create() {
+      writes++;
+      throw new Error('should never be called');
+    },
   };
   return { store, writeCalls: () => writes, listCalls: () => lists };
 }
