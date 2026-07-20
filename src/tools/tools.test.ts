@@ -12,6 +12,7 @@ import { listProductsTool } from './listProducts.js';
 import { queryOrderTool } from './queryOrder.js';
 import { listOrdersTool } from './listOrders.js';
 import { fulfillOrderTool } from './fulfillOrder.js';
+import { createProductTool } from './createProduct.js';
 import type { Order } from '../domain/order.js';
 import type { OrderStore } from '../domain/orderStore.js';
 
@@ -31,9 +32,9 @@ function orderBundle(order: OrderStore): StoreBundle {
   return { product: {} as ProductStore, order };
 }
 
-test('注册表含十三工具且 kind 正确', () => {
+test('注册表含十四工具且 kind 正确', () => {
   const reg = buildRegistry(0.3);
-  assert.equal(reg.list().length, 13);
+  assert.equal(reg.list().length, 14);
   assert.equal(reg.get('query_product')!.kind, 'read');
   assert.equal(reg.get('update_price')!.kind, 'write');
   assert.equal(reg.get('update_stock')!.kind, 'write');
@@ -42,6 +43,7 @@ test('注册表含十三工具且 kind 正确', () => {
   assert.equal(reg.get('query_order')!.kind, 'read'); // v0.3.2：订单查询
   assert.equal(reg.get('list_orders')!.kind, 'read'); // v0.3.2：列订单
   assert.equal(reg.get('fulfill_order')!.kind, 'write'); // v0.3.2：履约（MOAT 守护）
+  assert.equal(reg.get('create_product')!.kind, 'write'); // v0.5.1：创建商品（MOAT 守护）
   assert.equal(reg.get('find_orders')!.kind, 'read'); // v0.3.2：订单领域筛选，零写能力
   assert.equal(reg.get('get_workflow_template')!.kind, 'read'); // v0.3.3：模板查表，零写能力
   assert.equal(reg.get('compute_response_price')!.kind, 'read'); // v0.3.3：封顶算术，零写能力
@@ -56,7 +58,7 @@ test('toOpenAITools 不暴露实现细节', () => {
   assert.ok(!/mock/i.test(json), '工具 schema 不应含 Mock/ERP 字样');
   assert.ok(!/cursor|throttle|"cost"/i.test(json), '工具 schema 不应含分页 / 限流脏细节（不变量 2）');
   assert.ok(!/gid:\/\/|FulfillmentOrder|displayFulfillmentStatus/i.test(json), '订单工具 schema 不应含平台符号（NF-2.3）');
-  assert.equal(tools.length, 13);
+  assert.equal(tools.length, 14);
   assert.equal(tools[0].type, 'function');
 });
 
@@ -267,4 +269,85 @@ test('fulfill_order handler 省略 unitId → 履约整单', async () => {
   const store = stubOrderStore();
   await fulfillOrderTool.handler({ orderId: '1001' }, orderBundle(store));
   assert.deepEqual(store.calls.fulfill, ['1001', undefined]);
+});
+
+// ── create_product（v0.5.1，MOAT 守护）──
+
+test('create_product 是写工具且 baseRisk 恒 high', () => {
+  assert.equal(createProductTool.kind, 'write');
+  assert.equal(createProductTool.baseRisk, 'high');
+});
+
+test('create_product schema：title 必填非空、variants 至少一个、price 非负', () => {
+  assert.equal(
+    createProductTool.argsSchema.safeParse({ title: 'T', variants: [{ price: 10 }] }).success,
+    true,
+  );
+  assert.equal(createProductTool.argsSchema.safeParse({ title: '', variants: [{ price: 10 }] }).success, false);
+  assert.equal(createProductTool.argsSchema.safeParse({ title: 'T', variants: [] }).success, false);
+  assert.equal(
+    createProductTool.argsSchema.safeParse({ title: 'T', variants: [{ price: -1 }] }).success,
+    false,
+  );
+  assert.equal(createProductTool.argsSchema.safeParse({ variants: [{ price: 10 }] }).success, false);
+});
+
+test('create_product loadCurrent 恒 undefined（裁决管线 fail-closed 偏严，必人工确认）', async () => {
+  assert.equal(
+    await createProductTool.loadCurrent!({ title: 'T', variants: [{ price: 10 }] }, bundle(await freshStore())),
+    undefined,
+  );
+});
+
+test('create_product buildPreview 呈现「新建 + 不可逆」目标语义', () => {
+  const p = createProductTool.buildPreview!(
+    { title: 'New Widget', variants: [{ price: 10 }, { price: 12 }] },
+    undefined,
+  );
+  assert.equal(p.action, 'Create product');
+  assert.equal(p.productId, '(new)');
+  assert.equal(p.productTitle, 'New Widget');
+  assert.match(p.targetValue, /IRREVERSIBLE/);
+  assert.match(p.targetValue, /2 variant/);
+});
+
+test('create_product buildSnapshot(undefined) 严格等于 {entity:"none"} 且 !== null（NF-1.2，无 before 可区分）', () => {
+  const snap = createProductTool.buildSnapshot!(undefined);
+  assert.deepEqual(snap, { entity: 'none' });
+  assert.notEqual(snap, null);
+});
+
+test('create_product buildSnapshot(product) 含关键字段（NF-4.1）', () => {
+  const snap = createProductTool.buildSnapshot!({ id: 'NEW1', title: 'New Widget', price: 10, stock: 0 });
+  assert.deepEqual(snap, { id: 'NEW1', title: 'New Widget', price: 10 });
+});
+
+test('create_product handler 以 draft 调用 stores.product.create', async () => {
+  const calls: unknown[] = [];
+  const store: ProductStore = {
+    async get() {
+      return null;
+    },
+    async list() {
+      return [];
+    },
+    async setPrice() {
+      throw new Error('should never be called');
+    },
+    async setStock() {
+      throw new Error('should never be called');
+    },
+    async adjustStock() {
+      throw new Error('should never be called');
+    },
+    async reset() {},
+    async create(draft) {
+      calls.push(draft);
+      return { id: 'NEW1', title: draft.title, price: draft.variants[0].price, stock: 0 };
+    },
+  };
+  const draft = { title: 'New Widget', variants: [{ price: 10 }] };
+  const created = (await createProductTool.handler(draft, bundle(store))) as { id: string };
+  assert.equal(created.id, 'NEW1');
+  assert.deepEqual(calls, [draft]);
 });

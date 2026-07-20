@@ -8,6 +8,7 @@ import { findOrdersTool } from '../domain/intent/orderIntent.js';
 import { queryOrderTool } from './queryOrder.js';
 import { listOrdersTool } from './listOrders.js';
 import { fulfillOrderTool } from './fulfillOrder.js';
+import { createProductTool } from './createProduct.js';
 import { getWorkflowTemplateTool } from '../workflow/getWorkflowTemplate.js';
 import { makeComputeResponsePriceTool } from '../workflow/computeResponsePrice.js';
 import { assessStockImpactTool } from '../workflow/assessStockImpact.js';
@@ -30,6 +31,7 @@ export function buildRegistry(responsePriceDropCapPct: number): ToolRegistry {
   registry.register(queryOrderTool); // v0.3.2：单笔订单查询（kind:read）
   registry.register(listOrdersTool); // v0.3.2：列订单 + 状态 / 时间过滤（kind:read）
   registry.register(fulfillOrderTool); // v0.3.2：履约订单（kind:write，baseRisk:high，MOAT 守护）
+  registry.register(createProductTool); // v0.5.1：创建商品（kind:write，baseRisk:high，MOAT 守护）
   registry.register(findOrdersTool); // v0.3.2：领域筛选订单 + 履约候选规划（kind:read，零写能力）
   registry.register(getWorkflowTemplateTool); // v0.3.3：模板查表（kind:read，零写能力）
   registry.register(makeComputeResponsePriceTool(responsePriceDropCapPct)); // v0.3.3：封顶算术（kind:read）
