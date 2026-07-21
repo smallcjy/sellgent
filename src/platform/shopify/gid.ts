@@ -157,38 +157,124 @@ export const PRODUCT_SET_MUTATION = `
   }`;
 
 /**
+ * 店铺 location 列表 query（v0.5.3，修复创建阻塞 bug）—— 为「创建时给 variant 预设库存」
+ * 确定性解析真实 location id（原则 2：平台 GID 绝不让 LLM 杜撰）。
+ *
+ * 协议事实（2026-04 官方文档核实，见 platform_api_reference.md）：
+ *   - `locations(first, includeInactive=false)` 是标准游标连接，暴露 `nodes { id name isActive isPrimary }`；
+ *   - `Shop` 对象在此 API 版本**没有** `primaryLocation` 字段（已核，不可依赖）；
+ *   - `Location.isPrimary` 在 2026-04 仍存在（标注 deprecated 但未移除），是识别默认 location 的唯一直连信号；
+ *     故解析优先取 `isPrimary` 且 `isActive` 的，退而取首个 `isActive`，再退首个（缺字段安全降级，NF-2.4）。
+ * 只取少量字段 + `first:20` 控 cost（绝大多数店 location 数远小于此；超大集不在本版范围）。
+ */
+export const LOCATIONS_QUERY = `
+  query {
+    locations(first: 20, includeInactive: false) {
+      nodes { id name isActive isPrimary }
+    }
+  }`;
+
+/**
+ * 从 `locations` query 响应解析店铺默认 location 的 GID（确定性纯函数，LLM 不碰）。
+ *
+ * 择优顺序（NF-2.4 安全降级，绝不杜撰）：isPrimary+isActive → 首个 isActive → 首个 → undefined。
+ * 返回原始 GID（`gid://shopify/Location/<n>`）；无任何 location → undefined（上层据此抛明确错，不猜）。
+ */
+export function extractDefaultLocationId(connection: unknown): string | undefined {
+  const nodes = (connection as any)?.nodes;
+  if (!Array.isArray(nodes) || nodes.length === 0) return undefined;
+  const valid = nodes.filter((n: any) => typeof n?.id === 'string');
+  if (valid.length === 0) return undefined;
+  const primary = valid.find((n: any) => n.isPrimary === true && n.isActive !== false);
+  if (primary) return primary.id;
+  const active = valid.find((n: any) => n.isActive !== false);
+  return (active ?? valid[0]).id;
+}
+
+/**
  * 领域 `ProductDraft` → 平台 `ProductSetInput`（确定性纯映射，LLM 不碰，§1.1 核实的字段对照）。
  *
- * 字段翻译对照（§1.1）：
+ * 字段翻译对照（§1.1，v0.5.2 补多 variant 支持）：
  *   title/descriptionHtml/productType/tags → 同名（description→descriptionHtml）
- *   options（string[]）→ productOptions[{name, values:[{name:'Default'}]}]（本版单值占位，
- *     多值选项留后续版本；本版 create 主打「一步建出商品骨架」，非完整选项矩阵，#53 剩余）
+ *   options（string[]）→ productOptions[{name, values}]；values 取各 variant 在该选项轴上
+ *     实际用到的取值集合（单 variant / 未提供 optionValues 时退回 'Default' 占位，v0.5.1
+ *     已验证路径不变）
  *   images（string[]）→ files[{originalSource}]（只透传引用，不上传/处理，#63 未定）
  *   variants[].sku/price → 顶层同名；weightKg → inventoryItem.measurement.weight
  *     {unit:KILOGRAMS, value}；hsCode → inventoryItem.harmonizedSystemCode；
  *     countryOfOrigin → inventoryItem.countryCodeOfOrigin（后两者只透传存储，不校验/归类，#56）；
  *     inventory[] → inventoryQuantities[{locationId, name:'available', quantity}]（沿用既有
- *     库存语义 available，GID 转换同 setStock 路径）
+ *     库存语义 available，GID 转换同 setStock 路径）；optionValues[{optionName,value}] →
+ *     ProductVariantSetInput.optionValues[{optionName,name}]（>1 variant 时 Shopify 必填，
+ *     领域层 validateDraft 已校验齐备性，此处只做字段名翻译）
  */
-export function draftToProductSetInput(draft: ProductDraft): Record<string, unknown> {
+/**
+ * Shopify 对「无自定义选项」商品的隐式默认选项（真实 schema 核实，2026-07-21，见 platform_api_reference.md）。
+ *
+ * `ProductVariantSetInput.optionValues` 是 `[VariantOptionValueInput!]!`——**每个 variant 必带、非空**
+ * （v0.5.3 前只在 >1 variant 时生成，单 variant 漏发 → 平台 INVALID_VARIABLE 在类型层直接拒绝，
+ * 早于任何业务校验；这正是 v0.5.1「单 variant 已验证」实为只过了 mock、从未真跑通 Shopify 的根因）。
+ * 无自定义选项时 Shopify 的标准形态是单一选项 `Title` 取值 `Default Title`——productOptions 声明它、
+ * 每个 variant 的 optionValues 引用它，两处用同一常量保持一致（否则报「引用了未声明的选项值」）。
+ */
+const DEFAULT_OPTION_NAME = 'Title';
+const DEFAULT_OPTION_VALUE = 'Default Title';
+
+export function draftToProductSetInput(
+  draft: ProductDraft,
+  defaultLocationId?: string, // v0.5.3：inventory[].locationId 缺省时用的店铺默认 location（适配器解析后传入）
+): Record<string, unknown> {
   const input: Record<string, unknown> = {
     title: draft.title,
   };
   if (draft.description !== undefined) input.descriptionHtml = draft.description;
   if (draft.productType !== undefined) input.productType = draft.productType;
   if (draft.tags !== undefined) input.tags = draft.tags;
-  if (draft.options !== undefined) {
-    input.productOptions = draft.options.map((name) => ({ name, values: [{ name: 'Default' }] }));
-  }
+  // 选项轴模型（v0.5.3 修复 INVALID_VARIABLE）：无自定义选项时退回 Shopify 隐式默认单选项
+  // Title=Default Title——绝不再出现「有 variant 但无选项轴」这种被平台类型层拒绝的形态。
+  // 有自定义选项：用它们（validateDraft 已保证 >1 variant 时每个 variant 覆盖每个 optionName）。
+  const hasCustomOptions = draft.options !== undefined && draft.options.length > 0;
+  const optionNames = hasCustomOptions ? draft.options! : [DEFAULT_OPTION_NAME];
+  // productOptions 声明的 values 须覆盖 variants[].optionValues 引用到的每一个值（否则平台报
+  // 「引用了未声明的选项值」）。某选项轴无任何 variant 提供取值时退回默认取值占位（与 variant
+  // 侧同一常量，保持一致）。
+  input.productOptions = optionNames.map((name) => {
+    const values = new Set<string>();
+    for (const v of draft.variants) {
+      const ov = v.optionValues?.find((o) => o.optionName === name);
+      if (ov) values.add(ov.value);
+    }
+    return {
+      name,
+      values: values.size > 0 ? [...values].map((value) => ({ name: value })) : [{ name: DEFAULT_OPTION_VALUE }],
+    };
+  });
   if (draft.images !== undefined) {
     input.files = draft.images.map((originalSource) => ({ originalSource }));
   }
-  input.variants = draft.variants.map(draftVariantToProductVariantSetInput);
+  input.variants = draft.variants.map((v) => draftVariantToProductVariantSetInput(v, defaultLocationId, optionNames));
   return input;
 }
 
-/** 单个 variant 翻译（§1.1 `ProductVariantSetInput` / `InventoryItemInput` 字段对照）。 */
-function draftVariantToProductVariantSetInput(v: DraftVariant): Record<string, unknown> {
+/**
+ * 单个 variant 翻译（§1.1 `ProductVariantSetInput` / `InventoryItemInput` 字段对照）。
+ *
+ * `defaultLocationId`（v0.5.3）：适配器解析出的店铺默认 location 朴素 id，用作 inventory 项
+ * 缺 locationId 时的兜底——绝不再让上层杜撰 location（原则 2）。某项显式带了 locationId 才用它，
+ * 否则一律回退默认 location；两者皆无（连默认都解析不到）→ 跳过该 inventory 项，绝不发出
+ * 带非法 location 的写（宁可不预设库存，也不让 INVALID_VARIABLE 整体拒绝，NF-2.4）。
+ *
+ * `optionNames`（v0.5.3 修复 INVALID_VARIABLE）：本商品的选项轴集合（自定义选项，或无自定义时的
+ * `['Title']`）。`optionValues` 是 Shopify 侧 **每个 variant 必带非空** 字段——此处对每个选项轴
+ * 都生成一条：该 variant 显式提供了取值则用它，否则退回默认取值占位（与 productOptions 侧同一
+ * 常量）。绝不再出现「variant 无 optionValues」的被类型层拒绝形态（这是 v0.5.1 单 variant 只过
+ * mock 从未真跑通的根因）。
+ */
+function draftVariantToProductVariantSetInput(
+  v: DraftVariant,
+  defaultLocationId: string | undefined,
+  optionNames: string[],
+): Record<string, unknown> {
   const out: Record<string, unknown> = { price: String(v.price) }; // Money 走 decimal 字符串（沿用 priceVars 约定）
   if (v.sku !== undefined) out.sku = v.sku;
   const inventoryItem: Record<string, unknown> = {};
@@ -199,12 +285,23 @@ function draftVariantToProductVariantSetInput(v: DraftVariant): Record<string, u
   if (v.countryOfOrigin !== undefined) inventoryItem.countryCodeOfOrigin = v.countryOfOrigin; // 只透传，不校验（#56）
   if (Object.keys(inventoryItem).length > 0) out.inventoryItem = inventoryItem;
   if (v.inventory !== undefined) {
-    out.inventoryQuantities = v.inventory.map((inv) => ({
-      locationId: toGid(inv.locationId, 'Location'),
-      name: 'available',
-      quantity: inv.quantity,
-    }));
+    const quantities = v.inventory
+      .map((inv) => {
+        const loc = inv.locationId ?? defaultLocationId; // 缺省回退店铺默认 location（v0.5.3）
+        if (loc === undefined) return null; // 连默认都无 → 跳过（绝不发非法 location，NF-2.4）
+        return { locationId: toGid(loc, 'Location'), name: 'available', quantity: inv.quantity };
+      })
+      .filter((q): q is { locationId: string; name: string; quantity: number } => q !== null);
+    if (quantities.length > 0) out.inventoryQuantities = quantities;
   }
+  // `ProductVariantSetInput.optionValues` 是 [VariantOptionValueInput!]!——每个 variant 对每个
+  // 选项轴都必须有一条（v0.5.3：单 variant 无自定义选项时对 Title 轴填 Default Title；多 variant
+  // 由 validateDraft 保证已覆盖每个 optionName）。字段名翻译：领域 optionName/value → 平台
+  // optionName/name（Shopify 的 name 指「取值」，optionName 指「选项名」，翻译层归一避免混淆，不变量 4）。
+  out.optionValues = optionNames.map((optionName) => {
+    const ov = v.optionValues?.find((o) => o.optionName === optionName);
+    return { optionName, name: ov ? ov.value : DEFAULT_OPTION_VALUE };
+  });
   return out;
 }
 

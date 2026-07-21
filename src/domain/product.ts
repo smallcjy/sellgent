@@ -84,6 +84,26 @@ export interface DraftVariant {
   hsCode?: string;
   /** 原产地国家代码（可空，只透传存储，不校验 alpha-2 合法性，平台自身校验，#56 纪律） */
   countryOfOrigin?: string;
-  /** 各 location 初始库存（可空——省略即不预设库存，由平台默认处理） */
-  inventory?: { locationId: string; quantity: number }[];
+  /**
+   * 各 location 初始库存（可空——省略即不预设库存，由平台默认处理）。
+   *
+   * `locationId` 可空（v0.5.3 修复创建阻塞 bug）：创建场景下调用方（LLM 经工具）**无从得知**
+   * 店铺真实 location id（Shopify location 是数字 GID，如 gid://shopify/Location/31），若让 LLM
+   * 猜一个（曾出现 "MAIN" 占位）→ 平台以 INVALID_VARIABLE 整体拒绝（违反原则 2「大脑不做手」：
+   * 平台 GID 是绝不能让 LLM 杜撰的符号）。故 locationId 缺省时由适配器确定性解析店铺默认 location
+   * 填入（`resolveDefaultLocationId`）；仅在调用方明确知道某个真实 location id 时才显式提供。
+   */
+  inventory?: { locationId?: string; quantity: number }[];
+  /**
+   * 该 variant 在各选项轴上的取值（v0.5.2 补，修复多 variant create 阻塞 bug）。
+   *
+   * 当 `ProductDraft.variants.length > 1` 时必填、且须覆盖 `ProductDraft.options` 的每个选项名
+   * ——多个 variant 天然需要一个区分轴（如 Color=Red / Color=Blue），这是电商领域的通用约束
+   * （不止 Shopify；后续接入的平台大概率也有等价的「SKU 属性」概念），故在领域层
+   * `validateDraft` 校验、不是平台特有校验。单 variant / 无自定义选项场景可省略
+   * （建单一默认 variant，此路径 v0.5.1 已验证可用，字节不变）。
+   * 字段名用领域语义（optionName + value），不直接照搬 Shopify `VariantOptionValueInput`
+   * 的 `name` 字段（那边 `name` 指的是取值本身，容易和 optionName 混淆，翻译层做归一，不变量 4）。
+   */
+  optionValues?: { optionName: string; value: string }[];
 }

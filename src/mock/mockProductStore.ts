@@ -141,7 +141,10 @@ export class MockProductStore implements ProductStore {
       sku: v.sku,
       price: v.price,
       locations: (v.inventory ?? [{ locationId: 'default', quantity: 0 }]).map((inv) => ({
-        locationId: inv.locationId,
+        // v0.5.3：inventory[].locationId 现为可空（创建时 LLM 无从得知真实 location id，
+        // 交由适配器确定性解析）。Mock 无真实平台 location，缺省填 'default'——与 Shopify
+        // 适配器「解析默认 location」语义对应的内存等价物（双实现行为一致，§2.1 第三条）。
+        locationId: inv.locationId ?? 'default',
         available: inv.quantity,
       })),
     }));
@@ -173,6 +176,24 @@ function validateDraft(draft: ProductDraft): void {
   for (const v of draft.variants) {
     if (typeof v.price !== 'number' || v.price < 0) {
       throw new Error('ProductDraft variant price must be a non-negative number');
+    }
+  }
+  // v0.5.2 补（阻塞 bug 修）：多 variant 天然需要一个区分轴——这是电商领域通用约束
+  // （Shopify VariantOptionValueInput 必填只是它在协议层的投影，不是平台特有校验），
+  // 故在领域层前置校验，早于任何网络调用（NF-2.2）：明确拒绝 + 指出缺失哪个 option，
+  // 绝不让「缺区分轴」的 draft 走到平台层才收到一句语义不清的 "syntax/field" 报错。
+  if (draft.variants.length > 1) {
+    const optionNames = draft.options ?? [];
+    if (optionNames.length === 0) {
+      throw new Error('ProductDraft.options must be provided when creating more than one variant');
+    }
+    for (const [i, v] of draft.variants.entries()) {
+      const covered = new Set((v.optionValues ?? []).map((ov) => ov.optionName));
+      for (const name of optionNames) {
+        if (!covered.has(name)) {
+          throw new Error(`ProductDraft variant[${i}] is missing optionValues for option "${name}"`);
+        }
+      }
     }
   }
 }

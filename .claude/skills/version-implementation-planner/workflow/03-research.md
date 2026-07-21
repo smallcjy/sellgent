@@ -43,14 +43,18 @@
 
 参考仓库挖不出电商平台的分页/限流/字段，但**平台官方 API 文档是确定的协议事实源**。这一步的目的，是把「这版接口对不对」的地基钉死在动笔期，而不是堆一句「Shopify 文档事实基线」就把可查的字段名推给冒烟臆断。教训来自 v0.2.2：`LIST_QUERY` 的 `nodes`/`pageInfo`、`extensions.cost.throttleStatus` 字段名、`restoreRate` 单位本是 2026-04 官方文档逐字可查的，却一度被整包列为「冒烟核实」——这类协议形态事实应当动笔期就核。
 
+> ⚠️ **核字段时必须核到 required / nullable（`!` 标记），不止字段名。** 教训来自 v0.5.1→v0.5.3：`platform_api_reference.md` 记了 `ProductVariantSetInput` 有 `optionValues` 字段，却漏了它是 `[VariantOptionValueInput!]!`（**每个 variant 必带非空**）。代码只在多 variant 时生成它，单 variant 漏发 → 平台 `INVALID_VARIABLE` 在**类型层**直接拒绝，早于任何业务校验、早于 userErrors。`INVALID_VARIABLE` / `argument … is required` 这类错误的头号成因就是「漏发一个 required input 字段」或「required 字段只在部分分支产出」。核 mutation 输入对象时，**逐字段记下其 required/nullable**，并回答一句：「这个 required 字段在我代码的**每一条分支**（含单元素 / 空集合 / 无自定义配置的默认场景）都产出了吗？」——required 字段的默认场景兜底（如无自定义选项时退回平台隐式默认 `Title`/`Default Title`）属确定性翻译代码的职责，不能靠调用方或 LLM 补。
+
 先把本版要写进代码的接口事实**按可核实性二分**：
 
 | 类别 | 例子 | 处置 |
 |---|---|---|
-| **协议形态事实**（公开文档可确定） | 连接是 `nodes` 还是 `edges{node}`、分页参数名、`pageInfo`/响应体字段名与嵌套、错误体形状、字段单位（点/秒、Money decimal）、mutation 输入字段名 | **动笔期用 `api-doc-browser` 核实**，逐条落到选型表 / 专设「§X.1 接口事实复核」小节，注明文档 URL + 核对日期；同步回填 `platform_api_reference.md`。**不进开放问题、不进冒烟清单。** |
+| **协议形态事实**（公开文档可确定） | 连接是 `nodes` 还是 `edges{node}`、分页参数名、`pageInfo`/响应体字段名与嵌套、错误体形状、字段单位（点/秒、Money decimal）、mutation 输入字段名**及其 required/nullable（`!` 标记）** | **动笔期用 `api-doc-browser` 核实**，逐条落到选型表 / 专设「§X.1 接口事实复核」小节，注明文档 URL + 核对日期 + **每个写入字段的 required/nullable**；同步回填 `platform_api_reference.md`。**不进开放问题、不进冒烟清单。** |
 | **数值 / 运行时行为事实**（须真实凭证或真实数据才能定） | page size 真实上限、cost 实际数值、限流真实触发与恢复、特定 store 的 location 语义、文档未给示例的错误体精确 JSON | 留冒烟，进 §10 风险 / 开放问题，标「冒烟期 dev store 凭证核实后固化」。代码侧用 Config 可调初值 + 缺字段安全降级兜住。 |
 
 执行：调用 `api-doc-browser`，传入平台官方 API 文档 URL（入口见 `platform_api_reference.md` 速查表）+ 具体要核的字段清单。把结论写成实现计划的「接口事实复核」小节（一张表：事实 / 计划处假设 / 文档核对结果 ✅⚠️ / 影响落点），并回填 `doc/specs/notes/platform_api_reference.md`（注明版本 / 日期 / 文档 URL）。选型表里凡标「平台文档事实基线」的行，理由列补「§X.1 已核」锚点。**文档查不到的（如某错误体无示例 JSON），才降级为冒烟项，并在小节里点明"文档未给示例"。**
+
+> 🔒 **回填 `platform_api_reference.md` 时，冒烟状态一律 fail-closed 措辞（`CLAUDE.md` 原则 1）。** 文档核实（本步）只证明了「文档说字段长这样」，**不等于**「真跑通了平台」——真实性要等实现期的强制第二闸门（真跑 `smoke.test.ts` + 录制 fixture）。因此本步回填时，凡涉及尚未真实跑通的接口，只能写「**smoke 待跑（test 未建 / 未跑）**」，**绝不能写「已做 env-gated 真实验证」「已跑通冒烟」这类完成态措辞**——哪怕你已经把 smoke test 的骨架写进了实现计划。教训来自 v0.5.1→v0.5.3：`platform_api_reference.md` 曾写「已在 smoke.test.ts 做 env-gated 真实验证（SHOPIFY_SMOKE_CREATE=1）」，但那个 test **既不存在也从未跑过**——这句假的完成态让 create 路径在「mock 全绿」的假象下带病发布了两轮。判据：**一个接口在 `platform_api_reference.md` 里被记成「已冒烟验证」，当且仅当对应 `smoke.test.ts` 既存在、又有一次真实凭证跑通的记录**；两个条件缺一，措辞就必须停在「待跑」。
 
 ---
 

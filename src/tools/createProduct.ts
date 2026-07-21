@@ -28,8 +28,15 @@ const argsSchema = z.object({
         weightKg: z.number().nonnegative().optional(),
         hsCode: z.string().optional(),
         countryOfOrigin: z.string().optional(),
-        inventory: z
-          .array(z.object({ locationId: z.string().min(1), quantity: z.number().int() }))
+        // v0.5.3（修复创建阻塞 bug）：只暴露 `initialQuantity`，绝不让 LLM 提供 locationId——
+        // 店铺真实 location id 是平台 GID（如 gid://shopify/Location/31），LLM 无从得知、
+        // 曾杜撰 "MAIN" 占位导致平台 INVALID_VARIABLE 整体拒绝（违反原则 2「大脑不做手」）。
+        // 缺省库存 location 由适配器确定性解析（默认 location），LLM 只填数量。
+        initialQuantity: z.number().int().nonnegative().optional(),
+        // v0.5.2 补（多 variant create 阻塞 bug 修）：>1 个 variant 时必须提供，且须覆盖顶层
+        // options 的每个选项名——领域层 validateDraft 做真正校验，这里只是让该字段可从工具调用抵达。
+        optionValues: z
+          .array(z.object({ optionName: z.string().min(1), value: z.string().min(1) }))
           .optional(),
       }),
     )
@@ -78,18 +85,28 @@ export const createProductTool: Tool<Args> = {
               type: 'string',
               description: 'Optional country-of-origin code (stored as-is)',
             },
-            inventory: {
+            initialQuantity: {
+              type: 'integer',
+              minimum: 0,
+              description:
+                'Optional initial available stock for this variant at the store default location. '
+                + 'Do NOT specify a location — the store\'s default location is resolved automatically.',
+            },
+            optionValues: {
               type: 'array',
               items: {
                 type: 'object',
                 properties: {
-                  locationId: { type: 'string' },
-                  quantity: { type: 'integer' },
+                  optionName: { type: 'string' },
+                  value: { type: 'string' },
                 },
-                required: ['locationId', 'quantity'],
+                required: ['optionName', 'value'],
                 additionalProperties: false,
               },
-              description: 'Optional initial inventory per location',
+              description:
+                'Required when creating more than one variant: this variant\'s value for each '
+                + 'option name declared in the top-level "options" array (e.g. Color=Red). '
+                + 'Not needed for a single-variant product.',
             },
           },
           required: ['price'],
@@ -120,6 +137,19 @@ export const createProductTool: Tool<Args> = {
       ? { entity: 'none' } // 写前：本来就没有此实体（非 null 哨兵）
       : { id: (v as Product).id, title: (v as Product).title, price: (v as Product).price },
   async handler(args, stores) {
-    return stores.product.create(args as ProductDraft);
+    // 确定性映射工具入参 → 领域 ProductDraft（LLM 不碰平台符号，原则 2）：唯一的形态转换是
+    // `initialQuantity` → `inventory:[{quantity}]`（无 locationId——由适配器解析店铺默认
+    // location，见 DraftVariant.inventory 注释 / v0.5.3 修复）。省略 → 不预设库存，字段不生成。
+    // 其余字段原样透传（用 spread 保持「只带已提供键」语义，绝不引入 undefined 键污染 draft）。
+    const draft: ProductDraft = {
+      ...args,
+      variants: args.variants.map((v) => {
+        const { initialQuantity, ...rest } = v;
+        return initialQuantity !== undefined
+          ? { ...rest, inventory: [{ quantity: initialQuantity }] }
+          : rest;
+      }),
+    };
+    return stores.product.create(draft);
   },
 };

@@ -18,10 +18,12 @@ import {
   listVars,
   draftToProductSetInput,
   extractCreatedProductId,
+  extractDefaultLocationId,
   PRODUCT_QUERY,
   PRICE_MUTATION,
   STOCK_MUTATION,
   PRODUCT_SET_MUTATION,
+  LOCATIONS_QUERY,
   LIST_QUERY,
 } from './gid.js';
 import {
@@ -300,7 +302,13 @@ export class ShopifyAdapter implements ProductStore {
    */
   async create(draft: ProductDraft): Promise<Product> {
     validateDraft(draft); // 前置校验先于网络（NF-2.2）：非法 draft 直接 failed，不发请求
-    const input = draftToProductSetInput(draft); // 确定性翻译（gid.ts 纯函数）
+    // v0.5.3（修复创建阻塞 bug）：若 draft 要预设库存但没给 location，先确定性解析店铺默认
+    // location（原则 2：平台 GID 绝不让 LLM 杜撰）。不需要库存时不发这次读，零多余往返。
+    const needsLocation = draft.variants.some(
+      (v) => v.inventory?.some((inv) => inv.locationId === undefined),
+    );
+    const defaultLocationId = needsLocation ? await this.resolveDefaultLocationId() : undefined;
+    const input = draftToProductSetInput(draft, defaultLocationId); // 确定性翻译（gid.ts 纯函数）
     const node = await this.mutateCreate(PRODUCT_SET_MUTATION, { input, synchronous: true });
     const gid = extractCreatedProductId(node);
     if (!gid) throw new UnknownWriteError('productSet returned no product id; effect unknown'); // 不猜 id（NF-2.4）
@@ -308,6 +316,37 @@ export class ShopifyAdapter implements ProductStore {
     const created = await this.get(id); // 回读真实平台值作 executed 的 Product（同 setPrice 回读）
     if (!created) throw new Error(`Product not found after create: ${id}`);
     return created;
+  }
+
+  /**
+   * 解析店铺默认 location 的朴素 id（v0.5.3，修复创建阻塞 bug）—— 只读 query，经 withRetry
+   * （读幂等安全，同 queryProduct）。创建时 draft 要预设库存但没给 location 才调用（原则 2：
+   * 平台 location GID 由确定性代码解析，绝不让 LLM 杜撰）。择优 isPrimary→isActive→首个
+   * （extractDefaultLocationId）；一个都解析不到 → 抛明确错（绝不猜一个 location 硬发写，NF-2.4）。
+   * 返回朴素 id（fromGid）供翻译层再 toGid，与既有 setStock location 路径同形。
+   */
+  private async resolveDefaultLocationId(): Promise<string> {
+    const gid = await withRetry(async () => {
+      let res;
+      try {
+        res = await gqlPost(
+          this.url,
+          { query: LOCATIONS_QUERY },
+          { token: this.accessToken, timeoutMs: this.opts.timeoutMs, fetchFn: this.opts.fetchFn },
+        );
+      } catch (err) {
+        throwRetryableNetwork(err); // 网络层 → 可重试退避（脱敏，不透底层错误）
+      }
+      // 复用既有读分类器（rootField='locations'）：5xx→retryable、顶层 auth/invalid/THROTTLED
+      // 各自抛分类错误，畸形 body → null。与 queryProductOnce 同一错误纪律，无需另造分支。
+      const { product: connection } = classifyShopifyRead(res!.status, res!.body, 'locations');
+      return extractDefaultLocationId(connection); // 缺字段 / null → undefined（下面抛明确错）
+    }, this.opts.retry);
+    if (!gid) {
+      // 店铺无任何可用 location（罕见 / 权限缺失）→ 明确失败，绝不猜一个 location 硬发创建（NF-2.4）。
+      throw new Error('Could not resolve a store location for initial inventory; omit initial stock or check location access');
+    }
+    return fromGid(gid); // 朴素 id，翻译层再 toGid（对外不暴露 GID，不变量 4）
   }
 
   /**
@@ -471,6 +510,24 @@ function validateDraft(draft: ProductDraft): void {
   for (const v of draft.variants) {
     if (typeof v.price !== 'number' || v.price < 0) {
       throw new Error('ProductDraft variant price must be a non-negative number');
+    }
+  }
+  // v0.5.2 补（阻塞 bug 修）：多 variant 天然需要一个区分轴——这是电商领域通用约束
+  // （Shopify VariantOptionValueInput 必填只是它在协议层的投影，不是平台特有校验），
+  // 故在领域层前置校验，早于任何网络调用（NF-2.2）：明确拒绝 + 指出缺失哪个 option，
+  // 绝不让「缺区分轴」的 draft 走到平台层才收到一句语义不清的 "syntax/field" 报错。
+  if (draft.variants.length > 1) {
+    const optionNames = draft.options ?? [];
+    if (optionNames.length === 0) {
+      throw new Error('ProductDraft.options must be provided when creating more than one variant');
+    }
+    for (const [i, v] of draft.variants.entries()) {
+      const covered = new Set((v.optionValues ?? []).map((ov) => ov.optionName));
+      for (const name of optionNames) {
+        if (!covered.has(name)) {
+          throw new Error(`ProductDraft variant[${i}] is missing optionValues for option "${name}"`);
+        }
+      }
     }
   }
 }

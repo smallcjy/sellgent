@@ -14,8 +14,11 @@ import {
   LIST_QUERY,
   PRODUCT_QUERY,
   STOCK_MUTATION,
+  LOCATIONS_QUERY,
+  draftToProductSetInput,
+  extractDefaultLocationId,
 } from './gid.js';
-import type { Variant } from '../../domain/product.js';
+import type { Variant, ProductDraft } from '../../domain/product.js';
 
 /**
  * GID 转换 + variables 翻译纯函数对拍（v0.2.1，§4.5）。确定性，无网络。
@@ -305,4 +308,129 @@ test('PRODUCT_QUERY：含 sku + 参数化 variant / location 页大小', () => {
 test('STOCK_MUTATION：含 @idempotent(key:) 指令 + $idempotencyKey 变量（真实协议强制要求，见 platform_api_reference.md）', () => {
   assert.match(STOCK_MUTATION, /\$idempotencyKey:\s*String!/);
   assert.match(STOCK_MUTATION, /@idempotent\(key:\s*\$idempotencyKey\)/);
+});
+
+/**
+ * v0.5.2 补（多 variant create 阻塞 bug 修）：draftToProductSetInput 多 variant 翻译对拍。
+ * 覆盖真实阻塞场景——2 个 variant、1 个区分轴（Color）——确认 productOptions.values 与
+ * 每个 variant 的 optionValues 都被正确翻译（此前二者均是缺口：values 硬编码 'Default'，
+ * variant 完全不带 optionValues，导致真实 Shopify 拒绝："Invalid GraphQL request"）。
+ */
+
+function multiVariantDraft(): ProductDraft {
+  return {
+    title: 'Two Color Tee',
+    options: ['Color'],
+    variants: [
+      { sku: 'TEE-RED', price: 19.99, optionValues: [{ optionName: 'Color', value: 'Red' }] },
+      { sku: 'TEE-BLUE', price: 19.99, optionValues: [{ optionName: 'Color', value: 'Blue' }] },
+    ],
+  };
+}
+
+test('draftToProductSetInput：多 variant → productOptions.values 取真实用到的取值集合（不是硬编码 Default）', () => {
+  const input = draftToProductSetInput(multiVariantDraft()) as any;
+  assert.deepEqual(input.productOptions, [{ name: 'Color', values: [{ name: 'Red' }, { name: 'Blue' }] }]);
+});
+
+test('draftToProductSetInput：多 variant → 每个 variant 都带 optionValues[{optionName,name}]（Shopify 必填字段，此前完全缺失是阻塞根因）', () => {
+  const input = draftToProductSetInput(multiVariantDraft()) as any;
+  assert.equal(input.variants.length, 2);
+  assert.deepEqual(input.variants[0].optionValues, [{ optionName: 'Color', name: 'Red' }]);
+  assert.deepEqual(input.variants[1].optionValues, [{ optionName: 'Color', name: 'Blue' }]);
+});
+
+test('draftToProductSetInput：无自定义选项的单 variant → 退回 Shopify 隐式默认选项 Title=Default Title，且 variant 必带 optionValues（v0.5.3 修复 INVALID_VARIABLE 根因）', () => {
+  // 真实根因：ProductVariantSetInput.optionValues 是 [VariantOptionValueInput!]!（每个 variant 必带非空）。
+  // v0.5.2 只在 >1 variant 时生成 optionValues，单 variant 漏发 → 平台类型层直接拒 INVALID_VARIABLE，
+  // 早于任何业务校验（这正是 v0.5.1「单 variant 已验证」实为只过 mock、从未真跑通 Shopify 的原因）。
+  const input = draftToProductSetInput({
+    title: 'Single',
+    variants: [{ sku: 'X', price: 9.99 }],
+  }) as any;
+  // 无自定义选项 → 退回隐式默认选项轴 Title，取值 Default Title。
+  assert.deepEqual(input.productOptions, [{ name: 'Title', values: [{ name: 'Default Title' }] }]);
+  // variant 必带 optionValues，对默认选项轴填 Default Title（绝不再缺失）。
+  assert.deepEqual(input.variants[0].optionValues, [{ optionName: 'Title', name: 'Default Title' }]);
+});
+
+test('draftToProductSetInput：声明了自定义选项但单 variant 未给取值 → productOptions 与 variant.optionValues 都退回 Default Title 占位且一致', () => {
+  const input = draftToProductSetInput({
+    title: 'Single',
+    options: ['Color'],
+    variants: [{ sku: 'X', price: 9.99 }],
+  }) as any;
+  assert.deepEqual(input.productOptions, [{ name: 'Color', values: [{ name: 'Default Title' }] }]);
+  assert.deepEqual(input.variants[0].optionValues, [{ optionName: 'Color', name: 'Default Title' }]);
+});
+
+/**
+ * v0.5.3（修复创建阻塞 bug）：location 解析 + inventory location 兜底翻译对拍。
+ * 真实根因——LLM 无从得知店铺真实 location id（曾杜撰 "MAIN" → INVALID_VARIABLE 整体拒绝）；
+ * 修复后 locationId 缺省由适配器解析的默认 location 填入（原则 2：平台 GID 不让 LLM 杜撰）。
+ */
+
+test('LOCATIONS_QUERY：查 locations 连接 nodes（含 isPrimary / isActive 用于择优）', () => {
+  assert.match(LOCATIONS_QUERY, /locations\(first:\s*20,\s*includeInactive:\s*false\)/);
+  assert.match(LOCATIONS_QUERY, /nodes\s*\{\s*id\s+name\s+isActive\s+isPrimary\s*\}/);
+});
+
+test('extractDefaultLocationId：优先取 isPrimary + isActive 的 location', () => {
+  const conn = {
+    nodes: [
+      { id: 'gid://shopify/Location/10', name: 'WH', isActive: true, isPrimary: false },
+      { id: 'gid://shopify/Location/11', name: 'Main', isActive: true, isPrimary: true },
+    ],
+  };
+  assert.equal(extractDefaultLocationId(conn), 'gid://shopify/Location/11');
+});
+
+test('extractDefaultLocationId：无 isPrimary → 退首个 isActive', () => {
+  const conn = {
+    nodes: [
+      { id: 'gid://shopify/Location/10', name: 'Inactive', isActive: false, isPrimary: false },
+      { id: 'gid://shopify/Location/11', name: 'Active', isActive: true, isPrimary: false },
+    ],
+  };
+  assert.equal(extractDefaultLocationId(conn), 'gid://shopify/Location/11');
+});
+
+test('extractDefaultLocationId：全非 active → 退首个（不杜撰）', () => {
+  const conn = { nodes: [{ id: 'gid://shopify/Location/10', isActive: false, isPrimary: false }] };
+  assert.equal(extractDefaultLocationId(conn), 'gid://shopify/Location/10');
+});
+
+test('extractDefaultLocationId：空 / 缺字段 / 无 id → undefined（安全降级，NF-2.4）', () => {
+  assert.equal(extractDefaultLocationId(undefined), undefined);
+  assert.equal(extractDefaultLocationId(null), undefined);
+  assert.equal(extractDefaultLocationId({ nodes: [] }), undefined);
+  assert.equal(extractDefaultLocationId({ nodes: [{ name: 'no id' }] }), undefined);
+});
+
+test('draftToProductSetInput：inventory 缺 locationId → 用传入的默认 location（不再让上层杜撰）', () => {
+  const input = draftToProductSetInput(
+    { title: 'P', variants: [{ sku: 'S', price: 9.99, inventory: [{ quantity: 100 }] }] },
+    '31', // 适配器解析出的默认 location 朴素 id
+  ) as any;
+  assert.deepEqual(input.variants[0].inventoryQuantities, [
+    { locationId: 'gid://shopify/Location/31', name: 'available', quantity: 100 },
+  ]);
+});
+
+test('draftToProductSetInput：inventory 显式带 locationId → 用显式值，不覆盖为默认', () => {
+  const input = draftToProductSetInput(
+    { title: 'P', variants: [{ sku: 'S', price: 9.99, inventory: [{ locationId: '99', quantity: 5 }] }] },
+    '31',
+  ) as any;
+  assert.deepEqual(input.variants[0].inventoryQuantities, [
+    { locationId: 'gid://shopify/Location/99', name: 'available', quantity: 5 },
+  ]);
+});
+
+test('draftToProductSetInput：inventory 缺 locationId 且无默认可用 → 跳过该项（绝不发非法 location）', () => {
+  const input = draftToProductSetInput(
+    { title: 'P', variants: [{ sku: 'S', price: 9.99, inventory: [{ quantity: 100 }] }] },
+    undefined, // 连默认都解析不到
+  ) as any;
+  assert.equal(input.variants[0].inventoryQuantities, undefined); // 宁可不预设库存
 });

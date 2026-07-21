@@ -357,3 +357,73 @@ for (const name of ['mock', 'shopify'] as const) {
     );
   });
 }
+
+/**
+ * v0.5.2 补（多 variant create 阻塞 bug 修，§ 契约测覆盖）—— 补上真实触发线上阻塞的场景：
+ * 2 个 variant + 1 个区分轴（Color=Red/Blue）。此前唯一的 create 契约测（上方 `draft()`）只用
+ * 单 variant，多 variant 路径零覆盖——这正是"mock 测试全绿但真实使用被拦"的根因（见 v0.5.2
+ * 修复记录）。双实现同时通过 = 多 variant create 契约无平台渗漏，且补上此前的覆盖空白。
+ */
+
+function multiVariantDraft(): { title: string; options: string[]; variants: { sku: string; price: number; optionValues?: { optionName: string; value: string }[] }[] } {
+  return {
+    title: 'Two Color Tee',
+    options: ['Color'],
+    variants: [
+      { sku: 'TEE-RED', price: 19.99, optionValues: [{ optionName: 'Color', value: 'Red' }] },
+      { sku: 'TEE-BLUE', price: 19.99, optionValues: [{ optionName: 'Color', value: 'Blue' }] },
+    ],
+  };
+}
+
+test('[mock] 维度8 create：多 variant + optionValues 齐备 → 成功建 2 个 variant（真实阻塞场景回归）', async () => {
+  const store = (await makeMock()) as MockProductStore;
+  const created = await store.create(multiVariantDraft() as any);
+  assert.equal(typeof created.id, 'string');
+  const readBack = await store.get(created.id);
+  assert.ok(readBack);
+  assert.equal(readBack!.variants?.length, 2);
+});
+
+test('[shopify] 维度8 create：多 variant + optionValues 齐备 → 成功建（真实阻塞场景回归）', async () => {
+  const store = new ShopifyAdapter(shopifyOpts(scriptedCreateFetch()));
+  const created = await store.create(multiVariantDraft() as any);
+  assert.equal(created.id, '999');
+  const readBack = await store.get(created.id);
+  assert.ok(readBack);
+});
+
+for (const name of ['mock', 'shopify'] as const) {
+  test(`[${name}] 维度8 create：多 variant 缺 optionValues → 前置拒绝，明确指出缺哪个 option（NF-2.2，绝不放行到平台层收到语义不清的协议错）`, async () => {
+    const store: ProductStore =
+      name === 'mock' ? await makeMock() : new ShopifyAdapter(shopifyOpts(scriptedCreateFetch()));
+    const badDraft = {
+      title: 'Two Color Tee',
+      options: ['Color'],
+      variants: [
+        { sku: 'TEE-RED', price: 19.99, optionValues: [{ optionName: 'Color', value: 'Red' }] },
+        { sku: 'TEE-BLUE', price: 19.99 }, // 缺 optionValues
+      ],
+    };
+    await assert.rejects(
+      () => store.create(badDraft as any),
+      /missing optionValues for option "Color"/,
+    );
+  });
+
+  test(`[${name}] 维度8 create：多 variant 完全无 options → 前置拒绝（NF-2.2）`, async () => {
+    const store: ProductStore =
+      name === 'mock' ? await makeMock() : new ShopifyAdapter(shopifyOpts(scriptedCreateFetch()));
+    const badDraft = {
+      title: 'Two Color Tee',
+      variants: [
+        { sku: 'TEE-RED', price: 19.99 },
+        { sku: 'TEE-BLUE', price: 19.99 },
+      ],
+    };
+    await assert.rejects(
+      () => store.create(badDraft as any),
+      /ProductDraft.options must be provided when creating more than one variant/,
+    );
+  });
+}

@@ -777,6 +777,58 @@ test('create：成功 → productSet 无 userErrors → 回读新 Product（exec
   assert.equal(calls.length, 2);
 });
 
+function locationsOk(): string {
+  return JSON.stringify({
+    data: {
+      locations: {
+        nodes: [
+          { id: 'gid://shopify/Location/31', name: 'Main', isActive: true, isPrimary: true },
+          { id: 'gid://shopify/Location/32', name: 'WH', isActive: true, isPrimary: false },
+        ],
+      },
+    },
+  });
+}
+
+test('create with initial inventory (no locationId)：先解析店铺默认 location → 注入 productSet（绝不让 LLM 杜撰 location，原则 2 / v0.5.3）', async () => {
+  const { fetchFn, calls } = recordingFetch([
+    { status: 200, body: locationsOk() }, // resolveDefaultLocationId
+    { status: 200, body: productSetOk() }, // mutateCreate
+    { status: 200, body: productResponse({ price: '15', title: 'New Product' }) }, // 回读
+  ]);
+  const adapter = new ShopifyAdapter(makeOpts(fetchFn));
+  const p = await adapter.create(draft({ variants: [{ sku: 'NEW-SKU', price: 15, inventory: [{ quantity: 100 }] }] }));
+  assert.equal(p.id, '99');
+  assert.equal(calls.length, 3); // locations 读 + productSet 写 + 回读
+  assert.ok(calls[0].body.includes('locations')); // 第一发是 location 解析
+  // productSet 请求体带的是真实解析出的 primary location（31），绝不是杜撰的占位（如 "MAIN"）
+  assert.ok(calls[1].body.includes('gid://shopify/Location/31'));
+  assert.ok(!calls[1].body.includes('Location/MAIN'));
+});
+
+test('create with initial inventory：店铺无任何 location → 明确失败，绝不猜一个 location 硬发写（NF-2.4）', async () => {
+  const { fetchFn, calls } = recordingFetch([
+    { status: 200, body: JSON.stringify({ data: { locations: { nodes: [] } } }) }, // 空 location
+  ]);
+  const adapter = new ShopifyAdapter(makeOpts(fetchFn));
+  await assert.rejects(
+    () => adapter.create(draft({ variants: [{ sku: 'NEW-SKU', price: 15, inventory: [{ quantity: 100 }] }] })),
+    /Could not resolve a store location/,
+  );
+  assert.equal(calls.length, 1); // 解析失败即止，绝不发 productSet
+});
+
+test('create 无库存预设 → 不发 location 解析读（零多余往返，v0.5.3）', async () => {
+  const { fetchFn, calls } = recordingFetch([
+    { status: 200, body: productSetOk() },
+    { status: 200, body: productResponse({ price: '15', title: 'New Product' }) },
+  ]);
+  const adapter = new ShopifyAdapter(makeOpts(fetchFn));
+  await adapter.create(draft()); // 无 inventory
+  assert.equal(calls.length, 2); // 只有 productSet + 回读，无 locations 读
+  assert.ok(!calls[0].body.includes('locations'));
+});
+
 test('create：userErrors 非空 → failed，未产生实体（仅 1 次调用，无回读）', async () => {
   const reject = JSON.stringify({
     data: {

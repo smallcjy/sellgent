@@ -244,3 +244,52 @@ test(
     console.error('[smoke-timeout] write timed out → UnknownWriteError (effect unknown, not retried)');
   },
 );
+
+/**
+ * 真实创建 + location 解析冒烟（v0.5.3，修复创建阻塞 bug 的强制第二闸门）——**受额外显式 opt-in
+ * 保护**（创建真实商品有副作用：会在 dev store 建出一个 draft 实体，需手动到后台删除）。
+ *
+ * 这条冒烟正是本次 bug 暴露出的空白补丁：v0.5.1/5.2 只对 create 做了 mock 测试，从未用真实凭证
+ * 跑通「带初始库存的创建」——`inventoryQuantities[].locationId` 必须是真实数字 location GID 这一
+ * 协议事实（LLM 杜撰 "MAIN" → INVALID_VARIABLE 整体拒绝）正因缺一次真实网络验证才潜伏到线上。
+ * 本测试端到端核实：`LOCATIONS_QUERY` 真实可达 + `extractDefaultLocationId` 解析出真实 location +
+ * `productSet` 带该 location 的 inventoryQuantities 真实建成（executed）。
+ *
+ * 仅当 SHOPIFY_SHOP / SHOPIFY_ACCESS_TOKEN 齐全且 SHOPIFY_SMOKE_CREATE=1 时跑。默认不跑（避免每次
+ * 冒烟都在 dev store 建垃圾商品）。建成后打印新商品 id，测试者须自行到 Shopify 后台删除该测试商品。
+ *
+ * 用法（PowerShell，仅本地手动、明确知晓会建出真实 draft 商品时才设）：
+ *   $env:SHOPIFY_SHOP="..."; $env:SHOPIFY_ACCESS_TOKEN="..."; $env:SHOPIFY_SMOKE_CREATE="1"; npm test
+ */
+const createSmokeOn = hasCreds && process.env.SHOPIFY_SMOKE_CREATE === '1';
+
+test(
+  'smoke：真实创建带初始库存 → 先解析店铺默认 location 再 productSet（v0.5.3 bug 修复第二闸门）',
+  {
+    skip: createSmokeOn
+      ? false
+      : 'set SHOPIFY_SHOP/SHOPIFY_ACCESS_TOKEN + SHOPIFY_SMOKE_CREATE=1 to run real product-create smoke (creates a real draft product you must delete afterwards)',
+  },
+  async () => {
+    const adapter = makeAdapter();
+    // 单 variant + 初始库存但【不给 locationId】——正是线上失败的场景：适配器须先跑 LOCATIONS_QUERY
+    // 解析真实 location，绝不让上层杜撰（原则 2）。若解析 / 创建任一失败，测试即暴露协议漂移。
+    const uniqueSku = `SMOKE-CREATE-${Date.now()}`;
+    const created = await adapter.create({
+      title: `agent-smoke-create ${uniqueSku}`,
+      description: 'v0.5.3 smoke: created by automation; delete after verifying.',
+      productType: 'test',
+      tags: ['test', 'automation', 'smoke'],
+      variants: [{ sku: uniqueSku, price: 9.99, weightKg: 0.5, inventory: [{ quantity: 3 }] }],
+    });
+    assert.equal(typeof created.id, 'string');
+    assert.ok(created.id.length > 0);
+    assert.equal(created.title, `agent-smoke-create ${uniqueSku}`);
+    // 回读到的库存应落在解析出的默认 location（executed + 真实回读）。
+    console.error(
+      '[smoke-create] created product id=%s stock=%d — DELETE this test product in Shopify admin',
+      created.id,
+      created.stock,
+    );
+  },
+);
