@@ -28,15 +28,22 @@ export class ReconcilingOperationLog extends OperationLog {
 
   override async append(entry: OperationLogEntry): Promise<void> {
     await super.append(entry); // 先落盘（append-only 不变）
-    // 写命中 unknown：转排入待对账队列（只读队列操作，绝不发写，不变量 1）。
-    if (entry.status === 'unknown' && this.adapter) {
-      const id = extractProductId(entry.toolCall?.args);
-      const before = extractSnapshot(entry.before);
-      const attemptedAfter = extractSnapshot(entry.after);
-      if (id && before && attemptedAfter) {
-        this.adapter.enqueueReconcile({ id, before, attemptedAfter, unknownAt: entry.timestamp });
-      }
+    if (entry.status !== 'unknown' || !this.adapter) return;
+    // 写命中 unknown 且能自动对账（改价 / 改库存：有 productId 可回读 + price/stock 快照）→ 排队。
+    //   只读队列操作，绝不发写（不变量 1 / NF-1.2）；下次读同 id 时由适配器消化。
+    const id = extractProductId(entry.toolCall?.args);
+    const before = extractSnapshot(entry.before);
+    const attemptedAfter = extractSnapshot(entry.after);
+    if (id && before && attemptedAfter) {
+      this.adapter.enqueueReconcile({ id, before, attemptedAfter, unknownAt: entry.timestamp });
+      return;
     }
+    // ★ bug 修（绝不静默丢弃）：无自动对账锚点的 unknown——典型是 create（工具 args 是 ProductDraft，
+    //   无 productId 可回读；写前快照是 {entity:'none'} 而非 price/stock）——排不进对账队列。旧代码
+    //   在此静默 fall-through，使该「永不自愈」的 unknown 与「下次读即自愈」的改价 unknown 不可区分。
+    //   现改为经对账通路补一条 reconciledStatus:'unknown' 留痕（= 已识别、结论仍未知、需人工核对），
+    //   守「安全降级必须可区分」。真正的 create 对账锚点机制（幂等键 / SKU 回查）留后续版本（护城河档）。
+    await this.appendReconcile({ reconciledOf: entry.timestamp, status: 'unknown' });
   }
 
   /** 供适配器对账收敛后追加 reconciliation 条目（append-only 留痕，§4.4）。 */
