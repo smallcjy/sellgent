@@ -22,7 +22,7 @@ import type { TraceSink } from './trace/types.js';
 import { createKernel } from './kernel/kernel.js';
 import { Cli } from './cli/cli.js';
 
-/** Entry point: load config, build the store implementations, wire up createKernel, hand off to the CLI. */
+/** 入口: 加载 config, 构建 store 实现, createKernel, 启动 CLI. */
 async function main(): Promise<void> {
   let config;
   try {
@@ -33,15 +33,13 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
-  // Build the CLI/UI channel first: store construction (e.g. Shopify pagination progress
-  // callbacks) shares this same UI with the kernel.
+  // 构建 CLI/UI 线: store construction
   const cli = new Cli(config.ctrlCExitWindowMs, config.session.inputHistoryFile);
   const ui = cli.buildUI();
 
-  // Pick the store implementation based on config.platform.
   const makeMock = async (): Promise<ProductStore> => {
     const mock = new MockProductStore();
-    await mock.load(); // Mock needs seed data loaded on startup; real platforms don't.
+    await mock.load();
     return mock;
   };
 
@@ -52,8 +50,6 @@ async function main(): Promise<void> {
   switch (config.platform) {
     case 'shopify': {
       if (config.shopify.shop !== '' && config.shopify.accessToken !== '') {
-        // ReconcilingOperationLog intercepts "unknown outcome" appends and queues them on the
-        // adapter for later reconciliation instead of just logging them as-is.
         const reconcilingLog = new ReconcilingOperationLog(config.logFile);
         log = reconcilingLog;
         const adapter = new ShopifyAdapter({
@@ -65,10 +61,7 @@ async function main(): Promise<void> {
           retry: config.shopify.retry,
           rateLimit: config.shopify.rateLimit,
           pagination: config.shopify.pagination,
-          // Progress info is scrubbed before it reaches the UI: only page/backoff/renewal/reconcile
-          // state, never cursor/cost/token.
           onProgress: (info) => ui.onNotice(progressText(info)),
-          // On auth failure at runtime, re-fetch a token via client_credentials.
           renewToken: async () => {
             const result = await fetchShopifyToken({
               shop: config.shopify.shop,
@@ -83,13 +76,10 @@ async function main(): Promise<void> {
             );
             return result.accessToken;
           },
-          // Once a reconciliation settles, append it to the log (append-only).
           appendReconcile: (info) => reconcilingLog.appendReconcile(info),
         });
-        reconcilingLog.attachAdapter(adapter); // wire it up: unknown-outcome appends queue on this adapter for reconciliation
+        reconcilingLog.attachAdapter(adapter); 
         store = adapter;
-        // Credentials present, so use the real order adapter: reads go through the real
-        // query (cursor pagination + cost throttling), fulfillment through the real mutation.
         orderStore = new ShopifyOrderAdapter({
           shop: config.shopify.shop,
           accessToken: config.shopify.accessToken,
@@ -97,16 +87,12 @@ async function main(): Promise<void> {
           timeoutMs: config.shopify.timeoutMs,
           writeTimeoutMs: config.shopify.writeTimeoutMs,
           retry: config.shopify.retry,
-          // Order adapter only needs the read-side throttle fields (page cost estimate + backoff cap) plus a page size.
           rateLimit: {
             estimatedListPageCost: config.shopify.rateLimit.estimatedListPageCost,
             maxBackoffMs: config.shopify.rateLimit.maxBackoffMs,
           },
           pagination: { defaultPageSize: config.order.defaultPageSize },
           onProgress: (info) => ui.onNotice(orderProgressText(info)),
-          // Token renewal for the order line: on auth failure, refetch via the same
-          // client_credentials flow. Injected from the same source as the product line, but each
-          // keeps its own in-memory accessToken copy.
           renewToken: async () => {
             const result = await fetchShopifyToken({
               shop: config.shopify.shop,
@@ -120,13 +106,13 @@ async function main(): Promise<void> {
               (Date.now() + result.expiresIn * 1000).toString(),
             );
             process.env.SHOPIFY_ACCESS_TOKEN = result.accessToken;
-            return result.accessToken; // new token only goes into adapter memory + env, never logged
+            return result.accessToken; 
           },
         });
         storeLabel = 'real(shopify)';
       } else {
         store = await makeMock();
-        orderStore = new MockOrderStore(); // no credentials, so fall back to mock same as the product line
+        orderStore = new MockOrderStore(); 
         log = new OperationLog(config.logFile);
         storeLabel = 'mock(shopify creds missing)';
       }
@@ -139,16 +125,12 @@ async function main(): Promise<void> {
       storeLabel = 'mock';
     }
   }
-  // Log which store we're running against, for ops visibility — never log credentials/tokens.
   console.error(`Platform store: ${storeLabel}`);
 
   const sessionStore = new JsonlSessionStore(config.session.sessionFile);
 
-  // Start of this process's "undo session": how many executed writes already exist in the audit log at startup.
   const sessionStartIndex = (await log.executedWrites()).length;
 
-  // Pick the policy instance from config; Agent and RollbackService share the same
-  // policy + thresholds so rollback writes get graded the same way as forward writes.
   const policy =
     config.gate.policy === 'lenient'
       ? makeLenientPolicy()
@@ -166,14 +148,10 @@ async function main(): Promise<void> {
     ? new MemoryTraceSink()
     : new NoopTraceSink();
 
-  // Single assembly point: all the scattered `new`s funnel through createKernel.
   const kernel = createKernel(
     {
       llm: new OpenAiClient({ ...config.llm, retry: config.retry }),
       registry: buildRegistry(config.workflow.responsePriceDropCapPct),
-      // Domain-agnostic seam: the execution-layer dependency bundle. Product/order lines each use
-      // whichever implementation was picked above (real or mock — missing credentials fall back
-      // to mock for both lines together).
       stores: { product: store, order: orderStore },
       log,
       ask: cli.ask,
@@ -191,13 +169,9 @@ async function main(): Promise<void> {
     sessionStartIndex,
   );
 
-  await cli.start(kernel); // CLI only holds the kernel now, not Agent/RollbackService/store directly
+  await cli.start(kernel); 
 }
 
-/**
- * Turns adapter progress info into a scrubbed English message for the UI.
- * Only surfaces page/backoff/renewal/reconcile state — never cursor/cost/token/raw error codes.
- */
 function progressText(info: ProgressInfo): string {
   switch (info.kind) {
     case 'throttled':
@@ -214,10 +188,6 @@ function progressText(info: ProgressInfo): string {
   }
 }
 
-/**
- * Turns order adapter progress info into a scrubbed English message for the UI.
- * Only surfaces page/backoff state — never cursor/cost/token/raw error codes.
- */
 function orderProgressText(info: OrderProgressInfo): string {
   switch (info.kind) {
     case 'throttled':
