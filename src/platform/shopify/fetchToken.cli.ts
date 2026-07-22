@@ -1,11 +1,11 @@
 /**
- * Shopify token 获取 CLI（v0.2.1 辅助）—— 跑 `npm run shopify:token`，用 app 的
+ * Shopify token 获取 CLI —— 跑 `npm run shopify:token`，用 app 的
  * client_id / client_secret 换 Admin API access token，免手工 curl。
  *
  * 读环境变量（沿用 dotenv/config，与 loadConfig 同源）：
  *   SHOPIFY_SHOP           必填  <shop>.myshopify.com
  *   SHOPIFY_CLIENT_ID      必填  app 的 client_id（Partner Dashboard → app → API credentials）
- *   SHOPIFY_CLIENT_SECRET  必填  app 的 client_secret（同上；绝不日志化，NF-3.1）
+ *   SHOPIFY_CLIENT_SECRET  必填  app 的 client_secret（同上；绝不日志化）
  *   SHOPIFY_TIMEOUT_MS     可选  默认 10000
  *
  * 输出：access_token / scope / expires_in 打到 stdout，并对常用 scope 做齐全提示。

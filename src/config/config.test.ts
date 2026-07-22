@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import { loadConfig, checkConfig, checkShopifyConfig } from './config.js';
 
 /**
- * 配置收口测试（v0.1.0，实现计划 §4.6）：
- * - trace 段：默认值 / 非法值回退（验收 9 配套）。
- * - 硬门打不穿的结构性证明：穷举 Config 可配位无「禁用硬门 / 关闭确认」字段（NF-7.4 / 不变量 5）。
+ * 配置测试：
+ * - trace 段：默认值 / 非法值回退。
+ * - 硬门打不穿的结构性证明：穷举 Config 可配位无「禁用硬门 / 关闭确认」字段。
  *
  * 注：loadConfig 需 LLM_API_KEY / LLM_BASE_URL / LLM_MODEL；测试前注入再清理。
  */
@@ -28,7 +28,7 @@ function withEnv(
       else process.env[k] = v;
     }
   };
-  // v0.4.1：checkConfig 相关测试须 await 异步 fn 完成后才恢复 env（否则 restore 会在
+  // checkConfig 相关测试须 await 异步 fn 完成后才恢复 env（否则 restore 会在
   // 断言/续期逻辑跑完前就把 env 改回去，误判为「未生效」）。同步调用方行为不变。
   let result: void | Promise<void>;
   try {
@@ -69,7 +69,7 @@ test('trace.enabled 可经 TRACE_ENABLED 开启', () => {
   });
 });
 
-test('trace.enabled 非法值回退默认 false（NF-2.x）', () => {
+test('trace.enabled 非法值回退默认 false', () => {
   withEnv({ ...BASE, TRACE_ENABLED: 'maybe' }, () => {
     assert.equal(loadConfig().trace.enabled, false);
   });
@@ -96,13 +96,13 @@ test('debug.enabled 兼容遗留别名 SHOPIFY_DEBUG（任一为真即开）', (
   });
 });
 
-test('debug.enabled 非法值回退默认 false（NF-2.x）', () => {
+test('debug.enabled 非法值回退默认 false', () => {
   withEnv({ ...BASE, DEBUG_ENABLED: 'maybe', SHOPIFY_DEBUG: undefined }, () => {
     assert.equal(loadConfig().debug.enabled, false);
   });
 });
 
-test('硬门打不穿：Config 无任何「禁用硬门 / 关闭确认 / 跳过分级」字段（NF-7.4 / 不变量 5）', () => {
+test('硬门打不穿：Config 无任何「禁用硬门 / 关闭确认 / 跳过分级」字段', () => {
   withEnv({ ...BASE }, () => {
     const config = loadConfig();
     const serialized = JSON.stringify(config).toLowerCase();
@@ -138,7 +138,7 @@ test('硬门打不穿：Config 无任何「禁用硬门 / 关闭确认 / 跳过�
   });
 });
 
-// ── v0.2.1 平台二选一 + Shopify 配置段（实现计划 §4.6 / 验收 7 / NF-7.4）──
+// ── 平台二选一 + Shopify 配置段 ──
 
 test('platform 默认 mock（PLATFORM 缺省 → mock）', () => {
   withEnv({ ...BASE, PLATFORM: undefined }, () => {
@@ -152,7 +152,7 @@ test('platform 可经 PLATFORM 选 shopify', () => {
   });
 });
 
-test('platform 非法值安全回退 mock（NF-2.6）', () => {
+test('platform 非法值安全回退 mock', () => {
   withEnv({ ...BASE, PLATFORM: 'aliexpress' }, () => {
     assert.equal(loadConfig().platform, 'mock');
   });
@@ -175,7 +175,7 @@ test('shopify：凭证缺失不退出，各字段取默认值（区别于 LLM re
       const s = loadConfig().shopify;
       assert.equal(s.shop, '');
       assert.equal(s.accessToken, '');
-      assert.equal(s.apiVersion, '2026-04'); // 2026 版默认（§10-4）
+      assert.equal(s.apiVersion, '2026-04');
       assert.equal(s.timeoutMs, 10000);
       assert.equal(s.writeTimeoutMs, 8000);
       assert.deepEqual(s.retry, { maxRetries: 2, baseDelayMs: 500, maxDelayMs: 8000 });
@@ -204,7 +204,7 @@ test('shopify：凭证 / 版本可经环境变量注入', () => {
   );
 });
 
-test('shopify 段无任何禁用硬门字段（NF-7.4 / 不变量结构守护）', () => {
+test('shopify 段无任何禁用硬门字段', () => {
   withEnv(
     { ...BASE, SHOPIFY_SHOP: 'demo.myshopify.com', SHOPIFY_ACCESS_TOKEN: 'shpat_xyz' },
     () => {
@@ -241,7 +241,7 @@ test('shopify 段无任何禁用硬门字段（NF-7.4 / 不变量结构守护）
   );
 });
 
-test('shopify：rateLimit / pagination 默认值（v0.2.2，§4.7）', () => {
+test('shopify：rateLimit / pagination 默认值', () => {
   withEnv(
     {
       ...BASE,
@@ -281,7 +281,7 @@ test('shopify：rateLimit / pagination 可经环境变量注入；非法值回�
   );
 });
 
-// ── v0.3.2 订单线运行参数（实现计划 §4.6 / NF-7.4）──
+// ── 订单线运行参数 ──
 
 test('order：默认值（ORDER_* 缺省 → pageSize 50 / window 30 天）', () => {
   withEnv(
@@ -305,7 +305,7 @@ test('order：可经环境变量注入；非法值回退默认', () => {
   );
 });
 
-test('order 段无任何禁用硬门 / 履约免确认字段（NF-7.4 / 不变量结构守护）', () => {
+test('order 段无任何禁用硬门 / 履约免确认字段', () => {
   withEnv({ ...BASE }, () => {
     const o = loadConfig().order;
     // 订单段只含只读分页 / 筛选窗——穷举键名，无任何门控削弱 / 履约免确认开关。
@@ -324,8 +324,7 @@ test('order 段无任何禁用硬门 / 履约免确认字段（NF-7.4 / 不变�
   });
 });
 
-// ── v0.4.1 checkConfig 三个复合缺陷修复（实现计划 §4.3 / NF-x.1~x.3，V-08/09/10）──
-// 注：fetchShopifyToken 未暴露 fetchFn 注入点给 checkShopifyConfig 的调用路径，
+// fetchShopifyToken 未暴露 fetchFn 注入点给 checkShopifyConfig 的调用路径，
 // 故这里桩 global.fetch（checkShopifyConfig → fetchShopifyToken 内部 opts.fetchFn ?? fetch）。
 
 function stubGlobalFetch(handler: () => { access_token: string; expires_in: number }): () => void {
@@ -343,7 +342,7 @@ function stubGlobalFetch(handler: () => { access_token: string; expires_in: numb
   };
 }
 
-test('V-08/09：checkConfig(config) 原地更新 main() 持有的同一个 config.shopify（NF-x.1 / NF-x.2）', async () => {
+test('checkConfig(config) 原地更新 main() 持有的同一个 config.shopify', async () => {
   const restore = stubGlobalFetch(() => ({ access_token: 'shpat_renewed_abc', expires_in: 7200 }));
   try {
     await withEnv(
@@ -359,10 +358,10 @@ test('V-08/09：checkConfig(config) 原地更新 main() 持有的同一个 confi
         const config = loadConfig();
         const before = config.shopify.accessToken;
         assert.equal(before, '');
-        const returned = checkConfig(config); // 未 await 前应是 Promise（V-08 时序断言的一部分）
+        const returned = checkConfig(config); // 未 await 前应是 Promise
         assert.ok(typeof (returned as Promise<void>).then === 'function');
         await returned;
-        // ★V-09：续期结果写回 main() 实际持有的同一个 config 对象（不是另一份 loadConfig() 副本）。
+        // 续期结果写回 main() 实际持有的同一个 config 对象，不是另一份 loadConfig() 副本。
         assert.equal(config.shopify.accessToken, 'shpat_renewed_abc');
         assert.ok(config.shopify.accessTokenTimeoutTimestampMs > Date.now());
       },
@@ -372,7 +371,7 @@ test('V-08/09：checkConfig(config) 原地更新 main() 持有的同一个 confi
   }
 });
 
-test('V-10：续期成功后 process.env.SHOPIFY_ACCESS_TOKEN(_TIMEOUT_TIMESTAMP_MS) 被同步更新（NF-x.3）', async () => {
+test('续期成功后 process.env.SHOPIFY_ACCESS_TOKEN(_TIMEOUT_TIMESTAMP_MS) 被同步更新', async () => {
   const restore = stubGlobalFetch(() => ({ access_token: 'shpat_env_synced', expires_in: 1800 }));
   try {
     await withEnv(
@@ -387,10 +386,10 @@ test('V-10：续期成功后 process.env.SHOPIFY_ACCESS_TOKEN(_TIMEOUT_TIMESTAMP
       async () => {
         const config = loadConfig();
         await checkConfig(config);
-        // ★V-10：process.env 立即反映新值，不必等待进程重启 / 下次 loadConfig()。
+        // process.env 立即反映新值，不必等待进程重启 / 下次 loadConfig()。
         assert.equal(process.env.SHOPIFY_ACCESS_TOKEN, 'shpat_env_synced');
         assert.ok(Number(process.env.SHOPIFY_ACCESS_TOKEN_TIMEOUT_TIMESTAMP_MS) > Date.now());
-        // 同进程内再次 loadConfig() 也应读到新值（缺陷2/3 联合复检）。
+        // 同进程内再次 loadConfig() 也应读到新值。
         const reloaded = loadConfig();
         assert.equal(reloaded.shopify.accessToken, 'shpat_env_synced');
       },
@@ -427,7 +426,7 @@ test('checkConfig：token 未过期且非空 → 不触发续期（不误发请�
   }
 });
 
-test('checkConfig：续期失败（网络断）→ 抛错，供 main() catch → exit（NF-3.1）', async () => {
+test('checkConfig：续期失败（网络断）→ 抛错，供 main() catch → exit', async () => {
   const original = globalThis.fetch;
   globalThis.fetch = (async () => {
     throw new Error('simulated network failure');
@@ -452,7 +451,7 @@ test('checkConfig：续期失败（网络断）→ 抛错，供 main() catch →
   }
 });
 
-test('checkShopifyConfig：续期失败不日志化凭证（NF-4.1 复检，错误 message 不含 secret）', async () => {
+test('checkShopifyConfig：续期失败不日志化凭证（错误 message 不含 secret）', async () => {
   const original = globalThis.fetch;
   globalThis.fetch = (async () => {
     throw new Error('simulated network failure');

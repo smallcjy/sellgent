@@ -167,13 +167,13 @@ test('gateDecision：非硬门低风险 + auto_approve 策略 → 保持 auto_ap
   assert.equal(g.decision, 'auto_approve');
 });
 
-test('gateDecision：策略抛异常 → 兜底 double_confirm（NF-2.1）', () => {
+test('gateDecision：策略抛异常 → 兜底 double_confirm', () => {
   const boom: Policy = { decide: () => { throw new Error('policy boom'); } };
   const g = gateDecision(updatePriceTool, { productId: 'SKU1', newPrice: 110 }, product, boom, TH);
   assert.equal(g.decision, 'double_confirm');
 });
 
-test('gateDecision：策略返回非法 Decision → 兜底 double_confirm（NF-2.1）', () => {
+test('gateDecision：策略返回非法 Decision → 兜底 double_confirm', () => {
   const bad: Policy = { decide: () => 'whatever' as unknown as Decision };
   const g = gateDecision(updatePriceTool, { productId: 'SKU1', newPrice: 110 }, product, bad, TH);
   assert.equal(g.decision, 'double_confirm');

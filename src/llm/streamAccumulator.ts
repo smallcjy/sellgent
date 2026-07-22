@@ -14,12 +14,12 @@ interface ToolCallAcc {
 }
 
 /**
- * 消费 openai 流式 chunk，组装成一次完整 LlmResponse（本版最关键不变量）。
+ * 消费 openai 流式 chunk，组装成一次完整 LlmResponse。
  *
- * 铁律（三样本一致，调研点 4）：
+ * 关键点：
  * - 文字 delta 边到边经 onTextDelta 推给 UI（即时可见）；
  * - tool_call 的 arguments 分片按 index 累积，流结束后才组装 —— 绝不在参数
- *   未收齐时交给循环，守住门控前提（NF-1.2）。
+ *   未收齐时交给循环，避免门控看到不完整的调用参数。
  *
  * 不在此 JSON.parse：保留 rawArguments，交给循环既有的 zod 校验路径处理
  * （坏 JSON 走「回写错误、不执行」分支，职责单一）。

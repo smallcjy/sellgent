@@ -7,11 +7,11 @@ import { getBaseDir } from '../env/baseDir.js';
 import { isDebugEnabled } from '../logging/debug.js';
 
 // .env 显式以运行时基准目录为准（SEA 打包后为 exe 所在目录，开发态为 cwd）——
-// 不再用隐式的 'dotenv/config'（其相对路径解析基于 cwd，双击 exe 时不可靠，打包构建 §资源路径）。
+// 不再用隐式的 'dotenv/config'（其相对路径解析基于 cwd，双击 exe 时不可靠）。
 dotenv.config({ path: join(getBaseDir(), '.env') });
 
 /**
- * 全局配置：凭证与运行参数全部经环境变量注入（NF-3.1）。
+ * 全局配置：凭证与运行参数全部经环境变量注入。
  * 代码不绑定具体 LLM 厂商——切换厂商只需改 .env 的 base_url / model。
  */
 export interface Config {
@@ -22,36 +22,36 @@ export interface Config {
     /** 单次 LLM 请求超时（毫秒）。 */
     timeoutMs: number;
   };
-  /** 重试参数（v0.0.2 新增韧性层）。 */
+  /** 重试参数。 */
   retry: RetryConfig;
-  /** 会话状态 / 上下文管理参数（v0.0.4）。 */
+  /** 会话状态 / 上下文管理参数。 */
   session: SessionConfig;
   maxRounds: number;
   logFile: string;
-  /** Ctrl+C 双击退出窗口（毫秒，v0.0.5）。空闲态窗口内再次 Ctrl+C 视为安全退出。 */
+  /** Ctrl+C 双击退出窗口（毫秒）。空闲态窗口内再次 Ctrl+C 视为安全退出。 */
   ctrlCExitWindowMs: number;
-  /** 管控契约层配置（v0.0.6，实现计划 §4.7）。硬门无禁用开关（NF-7.2）。 */
+  /** 管控契约层配置。硬门无禁用开关。 */
   gate: GateConfig;
-  /** 只读 trace 旁路配置（v0.1.0，实现计划 §4.6）。 */
+  /** 只读 trace 旁路配置。 */
   trace: TraceConfig;
   /** Debug 诊断日志开关（DEBUG_ENABLED，默认 false）。控制排障 / debug 日志是否输出。 */
   debug: DebugConfig;
   /** 平台二选一（PLATFORM 环境变量选 mock / shopify，默认 mock）。 */
   platform: PlatformChoice;
-  /** Shopify 接入配置（v0.2.1，§4.6）。凭证缺失回退 Mock。 */
+  /** Shopify 接入配置。凭证缺失回退 Mock。 */
   shopify: ShopifyConfig;
-  /** 订单线运行参数（v0.3.2，§4.6）。只含读侧分页 / 默认筛选窗——绝不含门控削弱开关（NF-7.4）。 */
+  /** 订单线运行参数。只含读侧分页 / 默认筛选窗——绝不含门控削弱开关。 */
   order: OrderConfig;
-  /** 工作流模板层配置（v0.3.3，§4.3）。只含 compute_response_price 的默认封顶跌幅比例。 */
+  /** 工作流模板层配置。只含 compute_response_price 的默认封顶跌幅比例。 */
   workflow: WorkflowConfig;
 }
 
 /**
- * 工作流模板层配置（v0.3.3，NF-2.2 / 不变量 3）。
+ * 工作流模板层配置。
  *
  * responsePriceDropCapPct 是 compute_response_price 的**软建议**封顶跌幅比例，与 gate 的
  * priceDropGatePct（硬门红线）语义不同、物理独立——两条独立生效的红线，谁更严按谁。
- * 本字段绝不影响 gate / 确认门（NF-7.4）：即便这里配得再宽松，gate 硬门仍独立判定实际跌幅。
+ * 本字段绝不影响 gate / 确认门：即便这里配得再宽松，gate 硬门仍独立判定实际跌幅。
  */
 export interface WorkflowConfig {
   /** compute_response_price 默认封顶跌幅比例（WORKFLOW_RESPONSE_PRICE_DROP_CAP_PCT，默认 0.3）。 */
@@ -59,11 +59,11 @@ export interface WorkflowConfig {
 }
 
 /**
- * 订单线配置（v0.3.2，NF-7.4）。
+ * 订单线配置。
  *
  * 只含**只读**侧的初值：列订单游标分页页大小、默认筛选时间窗（天）——都是安全的运行参数。
  * 绝不含任何「关闭确认门 / 跳过 gate / 履约免确认」开关：履约是内核红线（fulfill_order
- * baseRisk 恒 high + 硬门后置改写），Config 物理上引用不到它（NF-7.4 / 不变量 2）。
+ * baseRisk 恒 high + 硬门后置改写），Config 物理上引用不到它。
  */
 export interface OrderConfig {
   /** 列订单 query 的分页页大小初值（下推适配器；缺省偏保守）。 */
@@ -75,48 +75,45 @@ export interface OrderConfig {
   defaultFilterWindowDays: number;
 }
 
-/**
- * 平台选择（§10-3 定档）。单一枚举语义无歧义。非法 / 缺失值安全回退 'mock'（NF-2.6）。
- */
+/** 平台选择。非法 / 缺失值安全回退 'mock'。 */
 export type PlatformChoice = 'mock' | 'shopify';
 
 /**
- * Shopify 接入配置（v0.2.1，NF-2.6 / NF-7.4）。
+ * Shopify 接入配置。
  *
  * 凭证缺失不退出（区别于 LLM required），由装配层据「platform + 凭证齐全」
  * 决定，缺失安全回退 Mock，保证 CI / 无凭证环境全链路可跑。本段只含连接 / 退避参数——
- * 绝不含任何「关闭确认门 / 跳过 gate / 写免确认」开关（NF-7.4，硬门是内核红线，
- * Config 物理上引用不到）。
+ * 绝不含任何「关闭确认门 / 跳过 gate / 写免确认」开关：硬门是内核红线，Config 物理上引用不到。
  */
 export interface ShopifyConfig {
   shop: string; // <shop>.myshopify.com（缺失 → 装配回退 Mock）
   client_id: string;
   client_secret: string;
-  accessToken: string; // 缺失 → 回退 Mock；绝不日志化（不变量 4 / NF-3.1）
+  accessToken: string; // 缺失 → 回退 Mock；绝不日志化
   accessTokenTimeoutTimestampMs: number; // accessToken 过期时间戳（毫秒）
-  apiVersion: string; // 默认 '2026-04'（§10-4 冒烟确认稳定版）
+  apiVersion: string; // 默认 '2026-04'
   timeoutMs: number;
   /** 写超时（可独立于读；写不重试，超时即 unknown，宜短）。 */
   writeTimeoutMs: number;
   retry: RetryConfig; // 只用于读路径退避
   /**
-   * 只读批量 cost 限流参数（v0.2.2，§4.7 / NF-7.4）。只含 cost 预估 / 并发上限 / 退避上限——
-   * 绝不含「关闭确认 / 跳过 gate / 写免确认」开关（硬门是内核红线，Config 物理引用不到）。
-   * cost 退避 / 动态并发只施只读路径（不变量 1）。
+   * 只读批量 cost 限流参数：cost 预估 / 并发上限 / 退避上限——
+   * 绝不含「关闭确认 / 跳过 gate / 写免确认」开关，硬门是内核红线，Config 引用不到。
+   * cost 退避 / 动态并发只施只读路径。
    */
   rateLimit: { estimatedListPageCost: number; maxReadConcurrency: number; maxBackoffMs: number };
   /**
-   * 游标分页参数（v0.2.2，§4.7）。defaultPageSize 为 list query 的 first 初值。
-   * v0.3.1 加：variantsFirst / levelsFirst 为 variant / location 拉取页大小初值（§1.1 可调，
-   * 缺省偏小保守；超大集分页拉全留运行时冒烟）。
+   * 游标分页参数。defaultPageSize 为 list query 的 first 初值；
+   * variantsFirst / levelsFirst 为 variant / location 拉取页大小初值（缺省偏小保守；
+   * 超大集分页拉全留运行时冒烟验证）。
    */
   pagination: { defaultPageSize: number; variantsFirst: number; levelsFirst: number };
 }
 
 /**
- * 只读 trace 旁路配置（v0.1.0，NF-7.4 / 不变量 5）。
- * 注意：本段只有「trace 是否开启」一个开关——绝不含任何「禁用硬门 / 关闭确认 / 跳过分级」
- * 字段。硬门覆盖项是内核常量，Config 物理上引用不到它（硬门在统一配置体系下仍打不穿）。
+ * 只读 trace 旁路配置。
+ * 本段只有「trace 是否开启」一个开关——绝不含任何「禁用硬门 / 关闭确认 / 跳过分级」
+ * 字段。硬门覆盖项是内核常量，Config 物理上引用不到它。
  */
 export interface TraceConfig {
   /** trace 是否开启（TRACE_ENABLED，默认 false：生产零开销优先）。关闭时注入 NoopTraceSink。 */
@@ -124,7 +121,7 @@ export interface TraceConfig {
 }
 
 /**
- * Debug 诊断日志配置。只含「是否输出诊断日志」一个开关——绝不含任何门控削弱字段（NF-7.4）。
+ * Debug 诊断日志配置。只含「是否输出诊断日志」一个开关——绝不含任何门控削弱字段。
  * 注意：debug 输出的实际 gating 由 src/logging/debug.ts 直接读 process.env 完成（供无 Config
  * 句柄的深层适配器调用点直接用）；这里的 enabled 只作 Config 层的可见镜像与启动期呈现，
  * 语义与 debugLog 的判定一致（DEBUG_ENABLED，遗留别名 SHOPIFY_DEBUG）。
@@ -135,8 +132,8 @@ export interface DebugConfig {
 }
 
 /**
- * 管控契约层配置（v0.0.6，NF-7.1 / NF-7.2）。全经环境变量注入。
- * 注意：这里没有「disableHardGate」之类字段——硬门是内核红线，Config 物理上引用不到它。
+ * 管控契约层配置。全经环境变量注入。
+ * 这里没有「disableHardGate」之类字段——硬门是内核红线，Config 物理上引用不到它。
  * 可配的只有「一般风险规则阈值 / 硬门红线数值」，红线本身不可关。
  */
 export interface GateConfig {
@@ -154,7 +151,7 @@ export interface GateConfig {
   policy: 'default' | 'lenient';
 }
 
-/** 会话状态层配置（v0.0.4，实现计划 §4.6）。预算 = 窗口 − 输出安全余量。 */
+/** 会话状态层配置。预算 = 窗口 − 输出安全余量。 */
 export interface SessionConfig {
   /** 上下文窗口 token 数。 */
   contextWindowTokens: number;
@@ -167,9 +164,8 @@ export interface SessionConfig {
   /** 会话落盘文件路径。 */
   sessionFile: string;
   /**
-   * P1 跨重启输入历史文件路径（v0.4.1，NF-4.2）。只存用户敲的原始指令文本，
-   * 独立于会话历史 / 审计日志；强制 .gitignore（不做内容脱敏扫描，见需求 §2.3）。
-   * 缺省 'sessions/.input_history'。
+   * 跨重启输入历史文件路径。只存用户敲的原始指令文本，独立于会话历史 / 审计日志；
+   * 强制 .gitignore（不做内容脱敏扫描）。缺省 'sessions/.input_history'。
    */
   inputHistoryFile: string;
 }
@@ -200,7 +196,7 @@ function boolEnv(name: string, fallback: boolean): boolean {
   return v === 'true' || v === '1' || v === 'yes';
 }
 
-/** 平台选择解析：仅 'shopify' 有效，其余（含缺失 / 非法）安全回退 'mock'（NF-2.6）。 */
+/** 平台选择解析：仅 'shopify' 有效，其余（含缺失 / 非法）安全回退 'mock'。 */
 function parsePlatform(raw: string | undefined): PlatformChoice {
   return raw === 'shopify' ? raw : 'mock';
 }
@@ -238,8 +234,7 @@ export function loadConfig(): Config {
       lowAutoApprove: boolEnv('GATE_LOW_AUTO_APPROVE', false),
       policy: process.env.GATE_POLICY === 'lenient' ? 'lenient' : 'default',
     },
-    // 本版唯一新增配置位：trace 开关。沿用 boolEnv 缺省回退（非法值回退默认，NF-2.x）。
-    // 绝不在此（或别处）新增任何「禁用硬门 / 关闭确认 / 跳过分级」字段（NF-7.4 / 不变量 5）。
+    // 绝不在此（或别处）新增任何「禁用硬门 / 关闭确认 / 跳过分级」字段。
     trace: {
       enabled: boolEnv('TRACE_ENABLED', false),
     },
@@ -248,28 +243,28 @@ export function loadConfig(): Config {
     debug: {
       enabled: isDebugEnabled(),
     },
-    // 平台二选一：PLATFORM 选 mock / shopify（非法 / 缺失安全回退 mock，NF-2.6）。
+    // 平台二选一：PLATFORM 选 mock / shopify（非法 / 缺失安全回退 mock）。
     platform: parsePlatform(process.env.PLATFORM),
-    // v0.2.1 Shopify 接入：凭证缺失不 required()（装配层判齐全回退 Mock）。
-    // 绝不在此（或别处）新增任何「禁用硬门 / 关闭确认 / 跳过分级」字段（NF-7.4 / 不变量结构守护）。
+    // Shopify 接入：凭证缺失不 required()（装配层判齐全回退 Mock）。
+    // 绝不在此（或别处）新增任何「禁用硬门 / 关闭确认 / 跳过分级」字段。
     shopify: {
       shop: process.env.SHOPIFY_SHOP ?? '',
       client_id: process.env.SHOPIFY_CLIENT_ID ?? '',
       client_secret: process.env.SHOPIFY_CLIENT_SECRET ?? '',
-      accessToken: process.env.SHOPIFY_ACCESS_TOKEN ?? '', // 缺失回退 Mock；绝不日志化（不变量 4）
+      accessToken: process.env.SHOPIFY_ACCESS_TOKEN ?? '', // 缺失回退 Mock；绝不日志化
       accessTokenTimeoutTimestampMs: numberEnv('SHOPIFY_ACCESS_TOKEN_TIMEOUT_TIMESTAMP_MS', 0),
       apiVersion: process.env.SHOPIFY_API_VERSION ?? '2026-04',
       timeoutMs: numberEnv('SHOPIFY_TIMEOUT_MS', 10000),
-      // 写超时默认短于读（写不重试，超时即 unknown，早暴露更安全，§4.6）。
+      // 写超时默认短于读（写不重试，超时即 unknown，早暴露更安全）。
       writeTimeoutMs: numberEnv('SHOPIFY_WRITE_TIMEOUT_MS', 8000),
       retry: {
         maxRetries: numberEnv('SHOPIFY_RETRY_MAX_RETRIES', 2),
         baseDelayMs: numberEnv('SHOPIFY_RETRY_BASE_DELAY_MS', 500),
         maxDelayMs: numberEnv('SHOPIFY_RETRY_MAX_DELAY_MS', 8000),
       },
-      // v0.2.2 只读批量限流 / 分页（§6 定档缺省值，缺失安全回退）。初值偏保守：
+      // 只读批量限流 / 分页缺省值，缺失安全回退。初值偏保守：
       // 并发 3 避免撞限流、单页 cost 估高、退避上限 30s 防死等、page size 50。
-      // 绝不在此（或别处）新增任何「禁用硬门 / 关闭确认 / 写免确认」字段（NF-7.4）。
+      // 绝不在此（或别处）新增任何「禁用硬门 / 关闭确认 / 写免确认」字段。
       rateLimit: {
         estimatedListPageCost: numberEnv('SHOPIFY_RATE_LIMIT_ESTIMATED_LIST_PAGE_COST', 50),
         maxReadConcurrency: numberEnv('SHOPIFY_RATE_LIMIT_MAX_READ_CONCURRENCY', 3),
@@ -277,19 +272,19 @@ export function loadConfig(): Config {
       },
       pagination: {
         defaultPageSize: numberEnv('SHOPIFY_PAGE_SIZE', 50),
-        // v0.3.1：variant / location 拉取页大小初值（缺省偏小，可调；超大集分页拉全留冒烟，§1.1）。
+        // variant / location 拉取页大小初值（缺省偏小，可调；超大集分页拉全留冒烟验证）。
         variantsFirst: numberEnv('SHOPIFY_VARIANTS_PAGE_SIZE', 50),
         levelsFirst: numberEnv('SHOPIFY_LOCATIONS_PAGE_SIZE', 20),
       },
     },
-    // v0.3.2 订单线运行参数：只读分页页大小 + 默认筛选时间窗。缺省偏保守，非法值回退默认（NF-2.x）。
-    // 绝不在此（或别处）新增任何「禁用硬门 / 关闭确认 / 履约免确认」字段（NF-7.4 / 不变量 2）。
+    // 订单线运行参数：只读分页页大小 + 默认筛选时间窗。缺省偏保守，非法值回退默认。
+    // 绝不在此（或别处）新增任何「禁用硬门 / 关闭确认 / 履约免确认」字段。
     order: {
       defaultPageSize: numberEnv('ORDER_PAGE_SIZE', 50),
       defaultFilterWindowDays: numberEnv('ORDER_DEFAULT_FILTER_WINDOW_DAYS', 30),
     },
-    // v0.3.3 工作流模板层：compute_response_price 默认封顶跌幅比例（软建议，与 gate 硬门物理独立）。
-    // 绝不在此（或别处）新增任何「禁用硬门 / 关闭确认 / 跳过分级」字段（NF-7.4 / 不变量 3/4）。
+    // 工作流模板层：compute_response_price 默认封顶跌幅比例（软建议，与 gate 硬门物理独立）。
+    // 绝不在此（或别处）新增任何「禁用硬门 / 关闭确认 / 跳过分级」字段。
     workflow: {
       responsePriceDropCapPct: numberEnv('WORKFLOW_RESPONSE_PRICE_DROP_CAP_PCT', 0.3),
     },
@@ -297,11 +292,11 @@ export function loadConfig(): Config {
 }
 
 /**
- * 启动期配置自愈（v0.4.1，实现计划 §4.3 / NF-x.1~x.3，修复三个复合缺陷）：
- * ① 改 async 且要求被 caller await（不再 fire-and-forget）；
- * ② 直接接收并原地更新 main() 持有的同一个 config 对象（不再内部另开 loadConfig() 产生摸不到的副本）；
- * ③ 续期成功后由 checkShopifyConfig 同步 process.env（同进程内后续 loadConfig() 也能读到新值）。
- * 续期失败时错误向上抛出，由 main() 的 try/catch 统一兜 process.exit(1)（NF-3.1，不允许带无效 token 静默启动）。
+ * 启动期配置自愈：token 缺失或过期时自动续期。
+ * 是 async 函数，调用方必须 await（不能 fire-and-forget）；直接原地更新传入的 config
+ * 对象（不会另开一份 loadConfig() 副本），续期成功后同步写回 process.env，保证同进程内
+ * 后续 loadConfig() 也能读到新值。续期失败时错误向上抛出，由调用方 catch 后退出进程，
+ * 不允许带着无效 token 静默启动。
  */
 export async function checkConfig(config: Config): Promise<void> {
   await checkShopifyConfig(config.shopify);
@@ -325,14 +320,14 @@ export async function checkShopifyConfig(cfg: ShopifyConfig): Promise<void> {
       'SHOPIFY_ACCESS_TOKEN_TIMEOUT_TIMESTAMP_MS',
       cfg.accessTokenTimeoutTimestampMs.toString(),
     );
-    // ★缺陷3修复：同步进程内 env——同进程内后续任何 loadConfig() / 直接读 process.env
-    // 的调用点都能立即看到新 token，不必等待进程重启。
+    // 同步进程内 env，让同进程内后续任何 loadConfig() / 直接读 process.env 的调用点
+    // 立即看到新 token，不必等待进程重启。
     process.env.SHOPIFY_ACCESS_TOKEN = cfg.accessToken;
     process.env.SHOPIFY_ACCESS_TOKEN_TIMEOUT_TIMESTAMP_MS = cfg.accessTokenTimeoutTimestampMs.toString();
   }
 }
 
-/** 上下文 token 预算 = max(0, 窗口 − 输出安全余量)（实现计划 §4.6）。 */
+/** 上下文 token 预算 = max(0, 窗口 − 输出安全余量)。 */
 export function contextBudget(session: SessionConfig): number {
   return Math.max(0, session.contextWindowTokens - session.outputReserveTokens);
 }

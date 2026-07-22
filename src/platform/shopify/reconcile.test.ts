@@ -4,7 +4,7 @@ import { reconcile, samePrice, sameStock } from './reconcile.js';
 import type { Product } from '../../domain/product.js';
 
 /**
- * unknown 态对账纯函数测（v0.3.0，§4.4 / 验收 V-14 ~ V-16）。
+ * unknown 态对账纯函数测。
  * 覆盖：三态收敛（after→executed / before→failed / 第三方→unknown / null→unknown）+ price 整数比对边界。
  */
 

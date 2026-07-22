@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import { UnknownWriteError, type WriteOutcome } from './writeOutcome.js';
 
 /**
- * 平台中性三态类型轻量测（§4.1）。主要行为由各平台错误测覆盖；
- * 此处只钉死两条不变量：UnknownWriteError 是真 Error 子类（instanceof 判定可用,
- * 不变量 3 记录点依赖它）、WriteOutcome 三态形状不漂移。
+ * 平台中性三态类型轻量测。主要行为由各平台错误测覆盖；
+ * 此处只钉死两点：UnknownWriteError 是真 Error 子类（instanceof 判定可用，
+ * 记录点依赖它）、WriteOutcome 三态形状不漂移。
  */
 
 test('UnknownWriteError 是 Error 子类（performWrite / applyRollback 据 instanceof 记 unknown）', () => {

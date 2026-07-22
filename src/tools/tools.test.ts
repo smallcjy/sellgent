@@ -22,7 +22,7 @@ async function freshStore(): Promise<MockProductStore> {
   return store;
 }
 
-/** v0.3.2：handler 现收执行层依赖包（stores），商品线包一层即可。 */
+/** handler 收执行层依赖包（stores），商品线包一层即可。 */
 function bundle(product: ProductStore): StoreBundle {
   return { product, order: new MockOrderStore() };
 }
@@ -38,17 +38,17 @@ test('注册表含十四工具且 kind 正确', () => {
   assert.equal(reg.get('query_product')!.kind, 'read');
   assert.equal(reg.get('update_price')!.kind, 'write');
   assert.equal(reg.get('update_stock')!.kind, 'write');
-  assert.equal(reg.get('list_products')!.kind, 'read'); // v0.2.2：批量读，与写防护物理隔离
-  assert.equal(reg.get('find_products')!.kind, 'read'); // v0.3.1：领域筛选，零写能力
-  assert.equal(reg.get('query_order')!.kind, 'read'); // v0.3.2：订单查询
-  assert.equal(reg.get('list_orders')!.kind, 'read'); // v0.3.2：列订单
-  assert.equal(reg.get('fulfill_order')!.kind, 'write'); // v0.3.2：履约（MOAT 守护）
-  assert.equal(reg.get('create_product')!.kind, 'write'); // v0.5.1：创建商品（MOAT 守护）
-  assert.equal(reg.get('find_orders')!.kind, 'read'); // v0.3.2：订单领域筛选，零写能力
-  assert.equal(reg.get('get_workflow_template')!.kind, 'read'); // v0.3.3：模板查表，零写能力
-  assert.equal(reg.get('compute_response_price')!.kind, 'read'); // v0.3.3：封顶算术，零写能力
-  assert.equal(reg.get('assess_stock_impact')!.kind, 'read'); // v0.3.3：商品域内库存快照，零写能力
-  assert.equal(reg.get('assess_order_impact')!.kind, 'read'); // v0.4.0：跨域受影响未履约订单清单，零写能力
+  assert.equal(reg.get('list_products')!.kind, 'read'); // 批量读，与写防护物理隔离
+  assert.equal(reg.get('find_products')!.kind, 'read'); // 领域筛选，零写能力
+  assert.equal(reg.get('query_order')!.kind, 'read'); // 订单查询
+  assert.equal(reg.get('list_orders')!.kind, 'read'); // 列订单
+  assert.equal(reg.get('fulfill_order')!.kind, 'write'); // 履约
+  assert.equal(reg.get('create_product')!.kind, 'write'); // 创建商品
+  assert.equal(reg.get('find_orders')!.kind, 'read'); // 订单领域筛选，零写能力
+  assert.equal(reg.get('get_workflow_template')!.kind, 'read'); // 模板查表，零写能力
+  assert.equal(reg.get('compute_response_price')!.kind, 'read'); // 封顶算术，零写能力
+  assert.equal(reg.get('assess_stock_impact')!.kind, 'read'); // 商品域内库存快照，零写能力
+  assert.equal(reg.get('assess_order_impact')!.kind, 'read'); // 跨域受影响未履约订单清单，零写能力
 });
 
 test('toOpenAITools 不暴露实现细节', () => {
@@ -56,8 +56,8 @@ test('toOpenAITools 不暴露实现细节', () => {
   const tools = reg.toOpenAITools();
   const json = JSON.stringify(tools);
   assert.ok(!/mock/i.test(json), '工具 schema 不应含 Mock/ERP 字样');
-  assert.ok(!/cursor|throttle|"cost"/i.test(json), '工具 schema 不应含分页 / 限流脏细节（不变量 2）');
-  assert.ok(!/gid:\/\/|FulfillmentOrder|displayFulfillmentStatus/i.test(json), '订单工具 schema 不应含平台符号（NF-2.3）');
+  assert.ok(!/cursor|throttle|"cost"/i.test(json), '工具 schema 不应含分页 / 限流脏细节');
+  assert.ok(!/gid:\/\/|FulfillmentOrder|displayFulfillmentStatus/i.test(json), '订单工具 schema 不应含平台符号');
   assert.equal(tools.length, 14);
   assert.equal(tools[0].type, 'function');
 });
@@ -159,7 +159,7 @@ test('update_stock delta handler 增减', async () => {
   assert.equal(p.stock, 95);
 });
 
-// ── v0.3.2 订单工具 ──────────────────────────────────────────────────
+// ── 订单工具 ──────────────────────────────────────────────────
 
 /** 记录调用的最小 OrderStore 桩（只实现被调方法）。 */
 function stubOrderStore(over: Partial<OrderStore> = {}): OrderStore & {
@@ -271,7 +271,7 @@ test('fulfill_order handler 省略 unitId → 履约整单', async () => {
   assert.deepEqual(store.calls.fulfill, ['1001', undefined]);
 });
 
-// ── create_product（v0.5.1，MOAT 守护）──
+// ── create_product ──
 
 test('create_product 是写工具且 baseRisk 恒 high', () => {
   assert.equal(createProductTool.kind, 'write');
@@ -311,13 +311,13 @@ test('create_product buildPreview 呈现「新建 + 不可逆」目标语义', (
   assert.match(p.targetValue, /2 variant/);
 });
 
-test('create_product buildSnapshot(undefined) 严格等于 {entity:"none"} 且 !== null（NF-1.2，无 before 可区分）', () => {
+test('create_product buildSnapshot(undefined) 严格等于 {entity:"none"} 且 !== null（无 before 可区分）', () => {
   const snap = createProductTool.buildSnapshot!(undefined);
   assert.deepEqual(snap, { entity: 'none' });
   assert.notEqual(snap, null);
 });
 
-test('create_product buildSnapshot(product) 含关键字段（NF-4.1）', () => {
+test('create_product buildSnapshot(product) 含关键字段', () => {
   const snap = createProductTool.buildSnapshot!({ id: 'NEW1', title: 'New Widget', price: 10, stock: 0 });
   assert.deepEqual(snap, { id: 'NEW1', title: 'New Widget', price: 10 });
 });

@@ -41,7 +41,7 @@ test('其余输入一律取消', async () => {
   assert.equal(await confirmOperation(preview, async () => 'yep'), false);
 });
 
-// ── v0.0.3 批量确认原语 ──
+// ── 批量确认原语 ──
 
 const previews: OperationPreview[] = [
   {
@@ -62,7 +62,7 @@ const previews: OperationPreview[] = [
   },
 ];
 
-test('批量汇总：逐项含操作类型、商品 ID+标题、旧值→新值（NF-1.1 完整披露）', () => {
+test('批量汇总：逐项含操作类型、商品 ID+标题、旧值→新值（完整披露）', () => {
   const text = renderBatchSummary(previews);
   // 项数披露
   assert.match(text, /2 pending write operations/);
@@ -92,7 +92,7 @@ test('三态选择：review 关键字归 review_each', async () => {
   assert.equal(await askBatchChoice(previews, async () => 'review each'), 'review_each');
 });
 
-test('三态选择：空 / 乱输入一律归 cancel（默认安全方向 NF-1.4）', async () => {
+test('三态选择：空 / 乱输入一律归 cancel（默认安全方向）', async () => {
   assert.equal(await askBatchChoice(previews, async () => 'c'), 'cancel');
   assert.equal(await askBatchChoice(previews, async () => ''), 'cancel');
   assert.equal(await askBatchChoice(previews, async () => 'yes'), 'cancel');
@@ -100,7 +100,7 @@ test('三态选择：空 / 乱输入一律归 cancel（默认安全方向 NF-1.4
   assert.equal(await askBatchChoice(previews, async () => 'whatever'), 'cancel');
 });
 
-// ── v0.0.6 分级确认扩展 ──
+// ── 分级确认扩展 ──
 
 test('confirmStrong：仅全词 yes 返回 true', async () => {
   assert.equal(await confirmStrong(preview, async () => 'yes'), true);

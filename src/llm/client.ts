@@ -18,14 +18,11 @@ export interface LlmResponse {
 }
 
 /**
- * 一次 chat 的可选回调 —— 让流式文字与重试进度对用户可见（NF-4.1）。
- * 全部可选：不传则行为与一次性返回完整响应等价（向后兼容，循环零侵入 NF-6.3）。
+ * 一次 chat 的可选回调 —— 让流式文字与重试进度对用户可见。
+ * 全部可选：不传则行为与一次性返回完整响应等价。
  */
 export interface ChatOptions {
-  /**
-   * 取消信号（v0.0.5，向后兼容：不传 = 现有行为）。
-   * 透传给 SDK 请求级取消 + withRetry 每次 attempt 前检查（实现计划 §4.2，NF-6.3）。
-   */
+  /** 取消信号；透传给 SDK 请求级取消 + withRetry 每次 attempt 前检查。 */
   signal?: AbortSignal;
   /** 流式文字 delta，边到边推给 UI。 */
   onTextDelta?: (delta: string) => void;
@@ -54,12 +51,12 @@ export interface OpenAiClientOptions {
 }
 
 /**
- * 基于 openai SDK 的实现（NF-3.1，凭证经配置注入）。
+ * 基于 openai SDK 的实现（凭证经配置注入）。
  *
- * 韧性全部收在客户端内（§2.0）：内部串起
+ * 韧性全部收在客户端内：内部串起
  *   重试循环（withRetry）→ 原生超时 → 流式累积器（consumeStream）。
- * 对循环封装为一次 `chat` 调用，返回值仍是收齐的完整 LlmResponse（NF-6.3）。
- * 重试只包裹 LLM 请求，绝不包裹工具执行（NF-1.1）。
+ * 对循环封装为一次 `chat` 调用，返回值仍是收齐的完整 LlmResponse。
+ * 重试只包裹 LLM 请求，绝不包裹工具执行。
  */
 export class OpenAiClient implements LlmClient {
   private client: OpenAI;
@@ -83,7 +80,7 @@ export class OpenAiClient implements LlmClient {
             tool_choice: 'auto',
             stream: true, // 流式开
           },
-          { timeout: this.opts.timeoutMs, signal: opts?.signal }, // SDK 原生超时 + 请求级取消（§4.2）
+          { timeout: this.opts.timeoutMs, signal: opts?.signal }, // SDK 原生超时 + 请求级取消
         );
 
         const response = await consumeStream(stream, opts?.onTextDelta);
@@ -100,7 +97,7 @@ export class OpenAiClient implements LlmClient {
       },
       this.opts.retry,
       opts?.onRetry,
-      opts?.signal, // 取消不重试：withRetry 每次 attempt 前查 aborted（§4.2，NF-2.2）
+      opts?.signal, // 取消不重试：withRetry 每次 attempt 前查 aborted
     );
   }
 }

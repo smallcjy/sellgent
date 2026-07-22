@@ -21,7 +21,7 @@ import {
 import type { Variant, ProductDraft } from '../../domain/product.js';
 
 /**
- * GID 转换 + variables 翻译纯函数对拍（v0.2.1，§4.5）。确定性，无网络。
+ * GID 转换 + variables 翻译纯函数对拍。确定性，无网络。
  */
 
 test('toGid：朴素 id → gid；已是 gid 原样（幂等）', () => {
@@ -115,7 +115,7 @@ test('listVars：first + after 对拍；after 缺省 / null → null（首页）
     variantsFirst: 1,
     levelsFirst: 1,
   });
-  // v0.3.1：variant / location 页大小可注入。
+  // variant / location 页大小可注入。
   assert.deepEqual(listVars(50, null, 10, 5), {
     first: 50,
     after: null,
@@ -125,11 +125,11 @@ test('listVars：first + after 对拍；after 缺省 / null → null（首页）
 });
 
 test('LIST_QUERY：含游标分页参数 + pageInfo + nodes（字段对齐单商品 query）', () => {
-  // 协议形态事实（§1.1）：products 连接用 nodes、游标参数 first/after、pageInfo{hasNextPage,endCursor}。
+  // products 连接用 nodes、游标参数 first/after、pageInfo{hasNextPage,endCursor}。
   assert.match(LIST_QUERY, /products\(first:\s*\$first,\s*after:\s*\$after\)/);
   assert.match(LIST_QUERY, /pageInfo\s*\{\s*hasNextPage\s+endCursor\s*\}/);
   assert.match(LIST_QUERY, /nodes\s*\{/);
-  // v0.3.1 加厚：variant / location 页大小参数化 + sku 字段。
+  // variant / location 页大小参数化 + sku 字段。
   assert.match(LIST_QUERY, /variants\(first:\s*\$variantsFirst\)/);
   assert.match(LIST_QUERY, /inventoryLevels\(first:\s*\$levelsFirst\)/);
   assert.match(LIST_QUERY, /sku/);
@@ -138,8 +138,7 @@ test('LIST_QUERY：含游标分页参数 + pageInfo + nodes（字段对齐单商
 });
 
 /**
- * v0.3.1 加厚纯函数对拍：限定 id 解析 / 写目标定位 / 多 variant·location 解析。
- * 确定性，无网络，可穷举（§4.2 / §4.4 / V-08）。
+ * 纯函数对拍：限定 id 解析 / 写目标定位 / 多 variant·location 解析。确定性，无网络，可穷举。
  */
 
 test('parseQualifiedId：裸 id → 仅 productId（向后兼容）', () => {
@@ -311,8 +310,8 @@ test('STOCK_MUTATION：含 @idempotent(key:) 指令 + $idempotencyKey 变量（�
 });
 
 /**
- * v0.5.2 补（多 variant create 阻塞 bug 修）：draftToProductSetInput 多 variant 翻译对拍。
- * 覆盖真实阻塞场景——2 个 variant、1 个区分轴（Color）——确认 productOptions.values 与
+ * draftToProductSetInput 多 variant 翻译对拍。
+ * 覆盖场景——2 个 variant、1 个区分轴（Color）——确认 productOptions.values 与
  * 每个 variant 的 optionValues 都被正确翻译（此前二者均是缺口：values 硬编码 'Default'，
  * variant 完全不带 optionValues，导致真实 Shopify 拒绝："Invalid GraphQL request"）。
  */
@@ -341,9 +340,9 @@ test('draftToProductSetInput：多 variant → 每个 variant 都带 optionValue
 });
 
 test('draftToProductSetInput：无自定义选项的单 variant → 退回 Shopify 隐式默认选项 Title=Default Title，且 variant 必带 optionValues（v0.5.3 修复 INVALID_VARIABLE 根因）', () => {
-  // 真实根因：ProductVariantSetInput.optionValues 是 [VariantOptionValueInput!]!（每个 variant 必带非空）。
-  // v0.5.2 只在 >1 variant 时生成 optionValues，单 variant 漏发 → 平台类型层直接拒 INVALID_VARIABLE，
-  // 早于任何业务校验（这正是 v0.5.1「单 variant 已验证」实为只过 mock、从未真跑通 Shopify 的原因）。
+  // 根因：ProductVariantSetInput.optionValues 是 [VariantOptionValueInput!]!（每个 variant 必带非空）。
+  // 早期实现只在 >1 variant 时生成 optionValues，单 variant 漏发 → 平台类型层直接拒 INVALID_VARIABLE，
+  // 早于任何业务校验（单 variant 场景之前只过了 mock 测试，从未真跑通过 Shopify）。
   const input = draftToProductSetInput({
     title: 'Single',
     variants: [{ sku: 'X', price: 9.99 }],
@@ -365,9 +364,9 @@ test('draftToProductSetInput：声明了自定义选项但单 variant 未给取�
 });
 
 /**
- * v0.5.3（修复创建阻塞 bug）：location 解析 + inventory location 兜底翻译对拍。
+ * location 解析 + inventory location 兜底翻译对拍。
  * 真实根因——LLM 无从得知店铺真实 location id（曾杜撰 "MAIN" → INVALID_VARIABLE 整体拒绝）；
- * 修复后 locationId 缺省由适配器解析的默认 location 填入（原则 2：平台 GID 不让 LLM 杜撰）。
+ * 修复后 locationId 缺省由适配器解析的默认 location 填入（平台 GID 不让 LLM 杜撰）。
  */
 
 test('LOCATIONS_QUERY：查 locations 连接 nodes（含 isPrimary / isActive 用于择优）', () => {

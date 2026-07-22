@@ -17,13 +17,13 @@ import { MockProductStore } from '../../mock/mockProductStore.js';
 import type { AgentUI } from '../../agent/loop.js';
 
 /**
- * 订单 / 履约回归基线（v0.3.2 CP12，§3 R-O01~R-O04 / 验收 V-17）。
+ * 订单 / 履约回归基线。
  *
  * 用提交在仓库里的 fixture（`__fixtures__/orders.json`，GID 固定占位，订单 body 天然不含 token）
  * 经 stub fetch 注入 ShopifyOrderAdapter，覆盖履约全链路 / 履约不可逆回滚拒绝 / 列表过滤下推 /
  * 分页中途失败四个场景。无任何凭证、无真实网络 → CI 全绿。
  *
- * 与 orderAdapter.test.ts 的区别：那份用内联桩字面量覆盖 CP4 单元行为矩阵；这份只消费落盘 fixture
+ * 与 orderAdapter.test.ts 的区别：那份用内联桩字面量覆盖单元行为矩阵；这份只消费落盘 fixture
  * 文件，是「回归基线」——fixture 内容变化即测试失败，逼着改动被显式审阅（同商品线 regression.test.ts）。
  */
 

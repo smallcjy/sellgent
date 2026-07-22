@@ -1,11 +1,11 @@
 /**
- * v0.3.3 「竞品降价响应」SOP 端到端集成测（实现计划 §6 任务 7 / §7 验收 V-07/V-08/V-10）。
+ * 「竞品降价响应」SOP 端到端集成测。
  *
- * 本文件只新增测试，不改任何生产代码——gate.ts 尤其字节冻结。测试的价值恰恰在于证明：
+ * 本文件只新增测试，不改任何生产代码——gate.ts 尤其不能动。测试的价值恰恰在于证明：
  * 模板层 compute_response_price 只是一个「软建议」封顶算法（默认 30% 跌幅封顶），而
  * gate.ts 的硬门（priceDropGatePct 默认 0.7 = 70%）是独立生效、不可被模板打穿的内核红线——
  * 即使脚本化 LLM 实际对 update_price 发的参数偏离了模板建议价，即使策略配置得再宽松
- * （YOLO 全 auto_approve），硬门后置改写仍强制人工二次确认（不变量 2）。
+ * （YOLO 全 auto_approve），硬门后置改写仍强制人工二次确认。
  *
  * 写法沿用 src/agent/gate.integration.test.ts 的标准集成测试范式：StubLlm 脚本吐 tool_calls、
  * Mock store 注入、脚本化 ask 函数、经真实 Agent/Kernel 跑（不直接单测 gateDecision）。
@@ -204,7 +204,7 @@ test('V-07 全链路 happy path：模板查表→筛选→算价→改价→库�
   await cleanup();
 });
 
-// ── V-10（★核心不变量）：模板软封顶打不穿 gate.ts 硬门 ──
+// ── 模板软封顶打不穿 gate.ts 硬门 ──
 
 test('V-10★ 建议价看似安全(30%封顶内)，但实际发给 update_price 的跌幅(80%)超硬门(70%)——YOLO 全auto_approve策略下仍强制二次确认，第二道未过则零变更', async () => {
   // compute_response_price(100, 60) 按默认 30% 封顶 → floor=70，建议价=max(60,70)=70（跌 30%，模板软红线内，
@@ -231,7 +231,7 @@ test('V-10★ 建议价看似安全(30%封顶内)，但实际发给 update_price
   const priceLog = logs.find((l) => l.toolCall.name === 'update_price')!;
   assert.equal(priceLog.status, 'cancelled');
   assert.equal(priceLog.risk, 'high'); // 定级：跌幅80% > 一般高危阈值50% → high
-  assert.equal(priceLog.decision, 'double_confirm'); // ★ 核心断言：策略的 auto_approve 被硬门后置强制改写
+  assert.equal(priceLog.decision, 'double_confirm'); // 策略给的 auto_approve 被硬门后置强制改写
   assert.equal(orderCalls.length, 0); // 域隔离在此偏离场景下同样成立
   await cleanup();
 });

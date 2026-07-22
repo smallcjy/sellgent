@@ -57,11 +57,7 @@ test('状态机：多单元履约其一 → partial；再履约其余 → fulfil
 
 test('状态机：多单元只履约首个 → partial（仍有未履约单元）', async () => {
   const store = new MockOrderStore();
-  // 构造：新增一个双未履约单元的场景经默认 unitId 只推首个 → partial
-  // 用 #1003 反例：默认首个单元(fu-1003-1)已 fulfilled，故用 unitId 指定
-  // 这里改用 #1001 不适用（单单元），改直接验 partial 语义：
-  // #1003 首个已 fulfilled，履约第二个才全 fulfilled。为验 partial，需一个双未履约订单——
-  // 用 fulfillOrder 指定 fu-1003-2 前，先确认整单为 partial。
+  // #1003 首个单元(fu-1003-1)已 fulfilled、第二个未履约，整单应为 partial
   const before = await store.getOrder('1003');
   assert.equal(before!.status, 'partial');
 });
@@ -92,7 +88,7 @@ test('fulfillOrder 无匹配单元 → 抛错', async () => {
   await assert.rejects(() => store.fulfillOrder('1001', 'nope'), /No fulfillment unit/);
 });
 
-test('isReversible：fulfill_order 恒 false（不变量 1）', async () => {
+test('isReversible：fulfill_order 恒 false', async () => {
   const store = new MockOrderStore();
   assert.equal(store.isReversible(entry('fulfill_order')), false);
 });

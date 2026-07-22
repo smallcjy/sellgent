@@ -22,7 +22,7 @@ test('默认策略 lowAutoApprove=true：low → auto_approve', () => {
   assert.equal(p.decide(ctx('low')), 'auto_approve');
 });
 
-test('默认策略：medium → confirm（等价 v0.0.1 单 y/N）', () => {
+test('默认策略：medium → confirm（单次 y/N）', () => {
   assert.equal(makeDefaultPolicy(false).decide(ctx('medium')), 'confirm');
   assert.equal(makeDefaultPolicy(true).decide(ctx('medium')), 'confirm');
 });

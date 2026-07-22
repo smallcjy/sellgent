@@ -8,7 +8,7 @@ import { UnknownWriteError } from '../platform/writeOutcome.js';
 import type { Clock } from '../platform/shopify/costThrottle.js';
 
 /**
- * ProductStore 契约测（v0.3.0，§4.6 / 验收 V-10 ~ V-13）—— **@contractFrozen 守护**。
+ * ProductStore 契约测 —— **@contractFrozen 守护**。
  *
  * 对同一组结构性断言跑两种异构实现：MockProductStore（内存）与 ShopifyAdapter（GraphQL stub）。
  * 两实现同时通过 = 证明契约六维度（方法集 / 参数 / 返回 / 错误语义 / 三态 / 可逆性）无平台渗漏。
@@ -218,8 +218,8 @@ test('[shopify] list：不传 ids 游标分页拉全量', async () => {
 });
 
 /**
- * v0.3.1 加厚契约断言：get 返回 variants（平台无关领域语义）+ 限定 id 寻址投影 price/stock 到
- * 目标 variant@location（双实现一致，不变量 2 / 5 / V-06 / V-08）。
+ * 加厚契约断言：get 返回 variants（平台无关领域语义）+ 限定 id 寻址投影 price/stock 到
+ * 目标 variant@location（双实现一致）。
  */
 
 test('[mock] 加厚：get 返回 variants（平台无关字段）', async () => {
@@ -359,10 +359,10 @@ for (const name of ['mock', 'shopify'] as const) {
 }
 
 /**
- * v0.5.2 补（多 variant create 阻塞 bug 修，§ 契约测覆盖）—— 补上真实触发线上阻塞的场景：
- * 2 个 variant + 1 个区分轴（Color=Red/Blue）。此前唯一的 create 契约测（上方 `draft()`）只用
- * 单 variant，多 variant 路径零覆盖——这正是"mock 测试全绿但真实使用被拦"的根因（见 v0.5.2
- * 修复记录）。双实现同时通过 = 多 variant create 契约无平台渗漏，且补上此前的覆盖空白。
+ * 补上真实触发过线上阻塞的场景：2 个 variant + 1 个区分轴（Color=Red/Blue）。此前唯一的
+ * create 契约测（上方 `draft()`）只用单 variant，多 variant 路径零覆盖——这正是
+ * "mock 测试全绿但真实使用被拦"的根因。双实现同时通过 = 多 variant create 契约无平台渗漏，
+ * 且补上此前的覆盖空白。
  */
 
 function multiVariantDraft(): { title: string; options: string[]; variants: { sku: string; price: number; optionValues?: { optionName: string; value: string }[] }[] } {

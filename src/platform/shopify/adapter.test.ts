@@ -7,7 +7,7 @@ import type { Clock } from './costThrottle.js';
 import { PartialFetchError } from './errors.js';
 
 /**
- * ShopifyAdapter 集成测（v0.2.1，验收 1 / 2 / 5 / 8 / 16）：注入 stub fetch，无真实网络。
+ * ShopifyAdapter 集成测试：注入 stub fetch，无真实网络。
  * 覆盖：get 映射 / null、setPrice → executed + 回读 after、超时 → UnknownWriteError 且不重试（计数=1）、
  * userErrors → failed、isReversible、token 不泄露。
  */
@@ -82,7 +82,7 @@ test('get：成功路径映射为 Product', async () => {
   const { fetchFn } = recordingFetch([{ status: 200, body: productResponse({ price: '99.5', stock: 12 }) }]);
   const adapter = new ShopifyAdapter(makeOpts(fetchFn));
   const p = await adapter.get('1');
-  // v0.0.1 向后兼容字段不变；v0.3.1 加厚后多带 variants（默认 variant@location 投影出 price/stock）。
+  // 向后兼容字段不变；加厚后多带 variants（默认 variant@location 投影出 price/stock）。
   assert.equal(p?.id, '1');
   assert.equal(p?.title, 'T-Shirt');
   assert.equal(p?.price, 99.5);
@@ -140,7 +140,7 @@ test('setPrice：mutation 超时 → UnknownWriteError 且不重试（mutation �
   }) as unknown as FetchFn;
   const adapter = new ShopifyAdapter(makeOpts(fetchFn));
   await assert.rejects(() => adapter.setPrice('1', 20.5), (e: Error) => e instanceof UnknownWriteError);
-  assert.equal(mutationCalls, 1); // 绝不自动重发（不变量 4）
+  assert.equal(mutationCalls, 1); // 绝不自动重发
 });
 
 test('setPrice：userErrors 非空 → failed（普通 Error，不是 Unknown）', async () => {
@@ -247,7 +247,7 @@ test('token 入头不入 body（NF-3.1）', async () => {
   assert.ok(!calls[0].body.includes(TOKEN)); // token 绝不进 GraphQL body
 });
 
-// ── v0.2.2：list 游标分页 + cost 限流 + 动态并发 + 写防护复验 ──────────────
+// ── list 游标分页 + cost 限流 + 动态并发 + 写防护复验 ──────────────
 
 /** fake clock：不真 sleep（cost 退避 / 节流单测用）。 */
 const fakeClock: Clock = { now: () => 0, sleep: async () => {} };
@@ -458,7 +458,7 @@ test('写防护复验：写命中 THROTTLED → failed 且不经节流器（计�
   assert.equal(calls.length, 2); // requireRef + mutation 各一次，mutation 绝不退避重试
 });
 
-// ── v0.3.0：token 续期重读 + unknown 对账消化（§4.2 / §4.4）──────────────
+// ── token 续期重读 + unknown 对账消化 ──────────────
 
 const ACCESS_DENIED_BODY = JSON.stringify({
   errors: [{ message: 'access denied', extensions: { code: 'ACCESS_DENIED' } }],
@@ -550,7 +550,7 @@ test('unknown 对账消化：写 unknown 排队 → 下次 get 返回 after 值 
   assert.equal(p!.price, 19.99);
   assert.equal(appended.length, 1);
   assert.deepEqual(appended[0], { reconciledOf: 'ts-unknown-1', status: 'executed' });
-  assert.equal(writeCalls, 0); // ★对账只读，绝不发写（验收 V-19）
+  assert.equal(writeCalls, 0); // 对账只读，绝不发写
   reconcileSetSpy();
 });
 
@@ -604,7 +604,7 @@ test('unknown 对账消化：消化一次即出队（再读不重复对账）', 
 });
 
 /**
- * 探针：包裹 setPrice/setStock/adjustStock，断言对账路径绝不触发它们（验收 V-19 / NF-1.2）。
+ * 探针：包裹 setPrice/setStock/adjustStock，断言对账路径绝不触发它们。
  * 返回还原函数。
  */
 function spyWrites(adapter: ShopifyAdapter, onWrite: () => void): () => void {
@@ -644,7 +644,7 @@ test('分页网络重试：超出上限仍抛 PartialFetchError（行为等价 v
 });
 
 /**
- * v0.3.1 加厚：多 variant / 多 location get + 限定 id 改价 / 改库存 + 找不到目标明确失败（V-08~V-10）。
+ * 多 variant / 多 location get + 限定 id 改价 / 改库存 + 找不到目标明确失败。
  * 写路径三态 / mutate / 回读字节冻结，本组只验「写目标定位粒度」。
  */
 
@@ -749,7 +749,7 @@ test('限定 id 找不到 location → 明确失败（NF-2.4）', async () => {
   await assert.rejects(() => adapter.setStock('1::variant=SKU-A@location=L999', 1), /No location found/);
 });
 
-// ── v0.5.1：create（productSet 三态 + isReversible + 前置校验，任务 6）──────────────
+// ── create（productSet 三态 + isReversible + 前置校验）──────────────
 
 function draft(
   over: Partial<import('../../domain/product.js').ProductDraft> = {},
@@ -866,7 +866,7 @@ test('create：非法 draft（空标题）→ 前置校验拒绝，零网络调�
   const { calls, fetchFn } = recordingFetch([{ status: 200, body: productResponse() }]);
   const adapter = new ShopifyAdapter(makeOpts(fetchFn));
   await assert.rejects(() => adapter.create(draft({ title: '' })), /title must not be empty/);
-  assert.equal(calls.length, 0); // 前置校验先于网络（NF-2.2）
+  assert.equal(calls.length, 0); // 前置校验先于网络
 });
 
 test('isReversible：create_product 条目恒不可逆，其余条目恒可逆（v0.5.1 双重防线之一）', () => {

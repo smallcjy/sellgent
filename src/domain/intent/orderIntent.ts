@@ -4,15 +4,15 @@ import type { Order, OrderStatus } from '../order.js';
 import type { PlannedToolCall } from './types.js';
 
 /**
- * 订单领域意图层（v0.3.2，§4.5 / 不变量 8 / V-08）—— 复刻 v0.3.1 商品意图范式一比一。
+ * 订单领域意图层 —— 复刻商品意图层的范式（filter/plan/find_* 三件套）。
  *
- * 结构红线（不变量 8 / V-08）：本模块**物理上零写能力**——只 import 领域类型，绝不 import
- * OrderStore 写方法（fulfillOrder）、绝不持平台 client、绝不发请求（fetch / gqlPost）。
- * 履约的落地唯一经内核既有写通路（fulfill_order 写工具 → 确认门 → 适配器）。
+ * 本模块**物理上零写能力**——只 import 领域类型，绝不 import OrderStore 写方法
+ * （fulfillOrder）、绝不持平台 client、绝不发请求（fetch / gqlPost）。履约的落地唯一经
+ * 内核既有写通路（fulfill_order 写工具 → 确认门 → 适配器）。
  * 本层只产**候选**与**工具调用意图**（PlannedToolCall[]），交内核逐个过确认门。
  */
 
-/** 订单筛选条件（§4.5：状态 + 时间窗；不做通用筛选 DSL）。 */
+/** 订单筛选条件（状态 + 时间窗；不做通用筛选 DSL）。 */
 export interface OrderFilterSpec {
   /** 按履约状态筛。 */
   status?: OrderStatus;
@@ -39,8 +39,7 @@ export function filterOrders(orders: Order[], spec: OrderFilterSpec, now: Date =
 /**
  * 纯函数：把候选订单拆解成既有 fulfill_order 写工具的调用意图序列。
  *
- * 结构红线（不变量 8 / V-08）：★绝不调 OrderStore.fulfillOrder——只产「调用意图」，
- * 落地是内核写通路（确认门 → 适配器）的事。
+ * 绝不调 OrderStore.fulfillOrder——只产「调用意图」，落地是内核写通路（确认门 → 适配器）的事。
  */
 export function planFulfillment(candidates: Order[]): PlannedToolCall[] {
   return candidates.map((o) => ({ name: 'fulfill_order', args: { orderId: o.id } }));
@@ -56,9 +55,9 @@ const argsSchema = z.object({
 type Args = z.infer<typeof argsSchema>;
 
 /**
- * 只读领域工具 find_orders（v0.3.2，§4.5 / 不变量 8 / V-08）。
+ * 只读领域工具 find_orders。
  *
- * kind:'read' → 走 loop.ts 读批（executeRead），直接执行不确认，与写防护物理隔离（不变量 8）。
+ * kind:'read' → 走 loop.ts 读批（executeRead），直接执行不确认，与写防护物理隔离。
  * handler 只调 stores.order.listOrders（读）+ filterOrders（纯函数）——结构上无写能力。
  * 把候选（含 id）+ 可读建议描述回 LLM；LLM 据此逐个发既有 fulfill_order 写，逐个过确认门。
  * 本工具绝不调 store 写方法、绝不履约。
@@ -89,7 +88,7 @@ export const findOrdersTool: Tool<Args> = {
     // 只读拉全量（status 下推到平台；适配器内分页 / 限流，领域层不碰）。
     const all = await stores.order.listOrders({ status: args.status });
     const matched = filterOrders(all, args); // 确定性筛选纯函数（sinceDays 在此本地过滤）
-    // 返回候选 + 可读建议（LLM 据此发既有 fulfill_order 写；这里绝不调 store 写，不变量 8）。
+    // 返回候选 + 可读建议；LLM 据此发既有 fulfill_order 写，这里绝不调 store 写。
     return JSON.stringify({ count: matched.length, candidates: matched });
   },
 };

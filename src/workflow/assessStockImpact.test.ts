@@ -10,9 +10,9 @@ import type { OrderStore } from '../domain/orderStore.js';
 import type { StoreBundle } from '../tools/registry.js';
 
 /**
- * assess_stock_impact 只读工具对拍（v0.3.3 实现计划 checkpoint 4）。
+ * assess_stock_impact 只读工具对拍。
  * 注入桩 store，断言：kind:read、baseRisk:low、found:true/false 快照正确、
- * 且全程零访问 stores.order（结构红线：本工具只评估商品域库存，不涉订单）。
+ * 且全程零访问 stores.order（本工具只评估商品域库存，不涉订单）。
  */
 
 const SEED: Product[] = [

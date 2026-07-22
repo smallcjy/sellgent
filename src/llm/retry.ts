@@ -11,7 +11,7 @@ export interface RetryConfig {
   maxDelayMs: number;
 }
 
-/** 每次重试前回调给 UI 的进度信息（NF-4.1，用户能看到正在重试）。 */
+/** 每次重试前回调给 UI 的进度信息，让用户看到正在重试。 */
 export interface RetryInfo {
   /** 当前是第几次重试（从 1 计）。 */
   attempt: number;
@@ -25,7 +25,6 @@ export interface RetryInfo {
 
 /**
  * 退避延迟：指数 + ±25% jitter + 上限；Retry-After 头优先。
- * 仿 claude-code `withRetry.ts` 的退避形（三样本收敛的标准形）。
  * @param attempt 第几次重试（从 1 计）。
  */
 export function getRetryDelay(
@@ -45,14 +44,14 @@ function sleep(ms: number): Promise<void> {
 }
 
 /**
- * 包裹一次 LLM 请求做有界重试。onRetry 在每次重试前触发（进度可见，NF-4.1）。
+ * 包裹一次 LLM 请求做有界重试。onRetry 在每次重试前触发，让进度可见。
  *
- * 重要：fn 只能是 LLM 请求 —— 绝不在此包裹工具执行（NF-1.1）。重试耗尽或
- * 遇到不可重试错误即上抛，由上层 catch 安全终止本轮（失败安全延续 NF-1.3）。
+ * 重要：fn 只能是 LLM 请求 —— 绝不在此包裹工具执行。重试耗尽或
+ * 遇到不可重试错误即上抛，由上层 catch 安全终止本轮。
  *
- * 取消（v0.0.5，NF-2.2）：每次 attempt 前查 signal.aborted，命中即抛 AbortError 停重试
- * （仿 claude-code withRetry.ts:189）；fn 抛出的 AbortError 也不当可重试错误反复退避
- * （仿 withRetry.ts:377-382）。退避期间被取消，下一轮 attempt 开头查 aborted 即停。
+ * 取消：每次 attempt 前查 signal.aborted，命中即抛 AbortError 停止重试；
+ * fn 抛出的 AbortError 也不当可重试错误反复退避。退避期间被取消，
+ * 下一轮 attempt 开头查 aborted 即停。
  */
 export async function withRetry<T>(
   fn: () => Promise<T>,
@@ -61,7 +60,7 @@ export async function withRetry<T>(
   signal?: AbortSignal,
 ): Promise<T> {
   for (let attempt = 1; ; attempt++) {
-    // 取消不进重试：已 aborted 则不再发起新一次尝试（NF-2.2）。
+    // 取消不进重试：已 aborted 则不再发起新一次尝试。
     if (signal?.aborted) {
       throw new DOMException('Aborted', 'AbortError');
     }

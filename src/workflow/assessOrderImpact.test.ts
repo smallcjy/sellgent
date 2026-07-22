@@ -12,11 +12,11 @@ import type { StoreBundle } from '../tools/registry.js';
 import { PartialFetchError } from '../platform/shopify/errors.js';
 
 /**
- * assess_order_impact 只读跨域工具对拍（v0.4.0 实现计划 §4.1 / 任务 1-2）。
+ * assess_order_impact 只读跨域工具对拍。
  *
  * 断言：filterAffectedOrders 纯函数交叉过滤正确（含边界）；handler 只拉三态未履约并集、
- * 命中摘要正确；失败态（PartialFetchError 传播）与零命中态（affectedOrders:[]）可区分（V-02/V-03）；
- * 结构红线——源码无写方法、无平台 client（V-01）。零 LLM / 零网络。
+ * 命中摘要正确；失败态（PartialFetchError 传播）与零命中态（affectedOrders:[]）可区分；
+ * 源码无写方法、无平台 client。零 LLM / 零网络。
  */
 
 // ── 固定领域数据（裸 id，含空 SKU 行项以验边界） ──
@@ -235,7 +235,7 @@ test('assess_order_impact：argsSchema 校验', () => {
   assert.ok(!assessOrderImpactTool.argsSchema.safeParse({}).success); // 缺 productIds
 });
 
-test('assess_order_impact：结构红线——源码不含任何写方法调用、不持平台 client（V-01 / 不变量 1）', () => {
+test('assess_order_impact：结构红线——源码不含任何写方法调用、不持平台 client', () => {
   const __filename = fileURLToPath(import.meta.url);
   const selfDir = path.dirname(__filename);
   const implSource = fs.readFileSync(path.join(selfDir, 'assessOrderImpact.ts'), 'utf-8');

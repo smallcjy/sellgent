@@ -7,8 +7,8 @@ import type { ChatCompletionMessageParam } from 'openai/resources/chat/completio
 import { JsonlSessionStore } from './jsonlSessionStore.js';
 
 /**
- * v0.4.1 新增三方法（list/loadById/create）+ 旧单文件迁移单测（实现计划 §8 / V-04 / V-05 / NF-3.2）。
- * 既有 exists/load/append/archive 单测在 `src/agent/session.test.ts` 复检不回归（V-06）。
+ * list/loadById/create 三方法 + 旧单文件迁移单测。
+ * 既有 exists/load/append/archive 单测在 `src/agent/session.test.ts` 复检不回归。
  */
 
 function sys(content: string): ChatCompletionMessageParam {
@@ -26,7 +26,7 @@ async function tempDir(): Promise<{ dir: string; file: string }> {
   return { dir, file: join(dir, 'last.jsonl') };
 }
 
-// ── list() / loadById() / create()（V-04）─────────────────────────
+// ── list() / loadById() / create() ─────────────────────────
 
 test('create()：新建具名会话，list() 中可见该名字', async () => {
   const { dir, file } = await tempDir();
@@ -88,7 +88,7 @@ test('list()：多个会话按 lastActiveAt（mtime）倒序返回', async () =>
   await rm(dir, { recursive: true, force: true });
 });
 
-test('list()：个别会话文件损坏时跳过该条，不整体中断（NF-3.2）', async () => {
+test('list()：个别会话文件损坏时跳过该条，不整体中断', async () => {
   const { dir, file } = await tempDir();
   const store = new JsonlSessionStore(file);
   const good = await store.create('good session');
@@ -121,7 +121,7 @@ test('list()：目录不存在 → 返回空列表（不抛错，成功态空列
   await rm(dir, { recursive: true, force: true });
 });
 
-// ── 旧单文件迁移不丢历史（V-05 / NF-2.3，护城河）───────────────────
+// ── 旧单文件迁移不丢历史 ───────────────────
 
 test('迁移：注入非空旧 last.jsonl → list() 含迁移出的会话、loadById() 取出等价消息序列', async () => {
   const { dir, file } = await tempDir();
@@ -176,7 +176,7 @@ test('迁移：幂等——重复触发 migrateIfNeeded 不重复迁移（同一
   await rm(dir, { recursive: true, force: true });
 });
 
-// ── 既有四方法向后兼容复检（V-06，多会话场景下）────────────────────
+// ── 既有四方法向后兼容复检（多会话场景下）────────────────────
 
 test('向后兼容：未调用 create() 时，append/load/exists 仍操作旧单文件路径语义', async () => {
   const { dir, file } = await tempDir();

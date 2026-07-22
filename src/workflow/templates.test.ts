@@ -4,7 +4,7 @@ import { TEMPLATES } from './templates.js';
 import type { WorkflowTemplate } from './types.js';
 
 /**
- * 工作流模板数据表对拍（v0.3.x，对应验收 V-01）。
+ * 工作流模板数据表对拍。
  * 断言：内置模板字段齐全、steps 引用的 tool 都在既有工具白名单内、类型与数据物理解耦
  * （新增模板只需加数据，不用改 types.ts）。零 LLM / 零网络。
  */
@@ -42,7 +42,7 @@ test('每个模板 steps 引用的 tool 都在既有工具白名单内', () => {
   }
 });
 
-// 解耦断言（关键，对应验收 V-01）：往一个局部拷贝（不修改 TEMPLATES 本身）加一个占位模板，
+// 解耦断言：往一个局部拷贝（不修改 TEMPLATES 本身）加一个占位模板，
 // 证明类型形状可以直接实例化新模板、无需改动 types.ts。TypeScript 编译期通过即满足解耦要求。
 test('类型与数据解耦：新增模板无需改 types.ts（局部拷贝 + 占位模板）', () => {
   const placeholder: WorkflowTemplate = {

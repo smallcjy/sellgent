@@ -1,6 +1,5 @@
 /**
- * 回归 fixture 录制脚本（v0.3.0，§4.6 / 验收 V-20；写路径录制为测试流程优化新增）——
- * **受 env gate，绝不在 CI / 无凭证环境运行**。
+ * 回归 fixture 录制脚本 —— **受 env gate，绝不在 CI / 无凭证环境运行**。
  *
  * 从真实 dev store 刷新 __fixtures__/regression.json 里的成功路径 body：
  *   - 只读（SHOPIFY_RECORD=1 即可）：product_ok / list_page1。
@@ -10,7 +9,7 @@
  * 全程【强制脱敏】：access token、cursor、真实 GID 数字段一律替换为固定占位符。
  * 错误码 fixture（err_*）是手工构造的协议形态、不依赖真实店，录制不动它们。
  *
- * 安全（NF-3.1 / 不变量 4）：token 只进请求头、绝不写进 fixture；输出前正则强制扫描 shpat_ / shpss_ /
+ * 安全：token 只进请求头、绝不写进 fixture；输出前正则强制扫描 shpat_ / shpss_ /
  * cursor 残留，命中即中止并报错（绝不落盘带凭证的 fixture）。写路径额外要求独立 opt-in
  * （SHOPIFY_RECORD_WRITE=1），避免录制脚本意外对真实店发起写。
  *

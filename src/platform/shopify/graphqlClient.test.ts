@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { gqlPost, type FetchFn } from './graphqlClient.js';
 
 /**
- * 薄 GraphQL 客户端测（v0.2.1，验收 16）：注入 stub fetch，无真实网络。
+ * 薄 GraphQL 客户端测：注入 stub fetch，无真实网络。
  * 覆盖：JSON 编码正确、token 入头不入 body、状态码 / body 透传、超时 / 网络错上抛。
  */
 

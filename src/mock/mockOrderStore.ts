@@ -3,15 +3,15 @@ import type { OrderStore } from '../domain/orderStore.js';
 import type { OperationLogEntry } from '../logging/operationLog.js';
 
 /**
- * OrderStore 的 Mock 实现（执行层）—— 与 MockProductStore 并列的第二条平台适配边界的内存实现。
+ * OrderStore 的 Mock 实现（执行层）—— 与 MockProductStore 并列的内存实现。
  *
  * 启动时以内存种子加载（无外部依赖）；履约写只改内存副本，不触任何外部系统。
- * reset() 重新播种恢复初始值（NF-6.1）。返回一律 structuredClone，杜绝外部改动污染内存。
+ * reset() 重新播种恢复初始值。返回一律 structuredClone，杜绝外部改动污染内存。
  *
- * 履约状态机（§4.7）：目标单元 unfulfilled → fulfillOrder → fulfilled；
+ * 履约状态机：目标单元 unfulfilled → fulfillOrder → fulfilled；
  * 整单聚合态 = 全部单元 fulfilled ? 'fulfilled' : 'partial'。
  * 已 fulfilled / cancelled 的单元再履约 → 抛错（幂等拒绝，非静默成功）。
- * 履约恒不可逆（isReversible 对 fulfill_order 恒为 false，不变量 1；与 Shopify 实现一致）。
+ * 履约恒不可逆（isReversible 对 fulfill_order 恒为 false；与 Shopify 实现一致）。
  */
 export class MockOrderStore implements OrderStore {
   private orders = new Map<string, Order>();
@@ -52,11 +52,11 @@ export class MockOrderStore implements OrderStore {
 
   async fulfillOrder(orderId: string, unitId?: string): Promise<Order> {
     const order = this.orders.get(orderId);
-    if (!order) throw new Error(`Order not found: ${orderId}`); // failed（不变量 2）
+    if (!order) throw new Error(`Order not found: ${orderId}`);
 
     const units = order.fulfillmentUnits ?? [];
     const unit = unitId ? units.find((u) => u.id === unitId) : units[0];
-    if (!unit) throw new Error(`No fulfillment unit: ${orderId}`); // failed
+    if (!unit) throw new Error(`No fulfillment unit: ${orderId}`);
 
     // 幂等拒绝（非静默成功）：已履约 / 已取消再履约 → 抛错。
     if (unit.status === 'fulfilled' || unit.status === 'cancelled') {
@@ -65,11 +65,11 @@ export class MockOrderStore implements OrderStore {
 
     unit.status = 'fulfilled';
     order.status = units.every((u) => u.status === 'fulfilled') ? 'fulfilled' : 'partial';
-    return structuredClone(order); // executed
+    return structuredClone(order);
   }
 
   /**
-   * 履约条目恒不可逆（不变量 1；与 Shopify 实现一致）。其余写（如备注 / 改价）视为可逆。
+   * 履约条目恒不可逆（与 Shopify 实现一致）。其余写（如备注 / 改价）视为可逆。
    */
   isReversible(entry: OperationLogEntry): boolean {
     return entry.toolCall.name !== 'fulfill_order';

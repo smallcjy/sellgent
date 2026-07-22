@@ -6,9 +6,9 @@ import { fileURLToPath } from 'node:url';
 import { computeResponsePrice, makeComputeResponsePriceTool } from './computeResponsePrice.js';
 
 /**
- * compute_response_price 只读工具对拍（v0.3.3）。
+ * compute_response_price 只读工具对拍。
  * 纯函数 computeResponsePrice 穷举边界；工具规格断言 kind/baseRisk/默认 cap 覆盖；
- * 静态断言本文件源码不含任何写方法调用字样（结构红线：handler 连 stores 都拿不到）。
+ * 静态断言本文件源码不含任何写方法调用字样（handler 连 stores 都拿不到）。
  */
 
 test('computeResponsePrice：竞品价高于封顶价 → 返回竞品价', () => {

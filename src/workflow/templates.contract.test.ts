@@ -4,20 +4,19 @@ import { TEMPLATES } from './templates.js';
 import type { WorkflowTemplate, StepSpec, ParamSpec } from './types.js';
 
 /**
- * 工作流模板契约冻结守护（v0.4.0 实现计划 §4.3，对应验收 V-07 / V-09 / V-10）
- * —— **@contractFrozen v0.4.0 守护**，同构 src/domain/productStore.contract.test.ts 方法论。
+ * 工作流模板契约冻结守护，同构 productStore 的契约守护方法论。
  *
  * 冻结面 = WorkflowTemplate / StepSpec / ParamSpec 字段集合 + get_workflow_template 查表行为。
  * 三类断言覆盖三种「打破冻结」的方式：
  *   ① 类型断言——删字段 / 改字段类型导致编译期红；
  *   ② 新增占位模板不改机制——加新模板只加数据、不改 types.ts / handler；
- *   ③ 领域加厚兼容——给 Product / Order 加字段，已冻结模板 + 查表逻辑不改仍工作（本版冻结核心）。
+ *   ③ 领域加厚兼容——给 Product / Order 加字段，已冻结模板 + 查表逻辑不改仍工作。
  *
- * 占位模板不进正式 TEMPLATES（§10 定档）：作为本文件内局部实例 + 局部 Record 拷贝断言，
+ * 占位模板不进正式 TEMPLATES：作为本文件内局部实例 + 局部 Record 拷贝断言，
  * 避免污染真实模板列表。零 LLM / 零网络。
  */
 
-// ① 类型断言：字段集合被显式钉死——删字段 / 改字段类型会导致编译期红（V-07 的编译期基础）。
+// ① 类型断言：字段集合被显式钉死——删字段 / 改字段类型会导致编译期红。
 test('冻结类型断言：WorkflowTemplate / StepSpec / ParamSpec 字段集合固定', () => {
   // 用「显式构造字段齐全的实例」把字段集合钉在编译期：任何删字段会让此处编译失败。
   const _step: StepSpec = { purpose: 'p', tool: 'find_products' };
@@ -44,8 +43,8 @@ test('冻结类型断言：WorkflowTemplate / StepSpec / ParamSpec 字段集合�
   }
 });
 
-// ② 新增占位模板不改机制断言：占位模板作为局部实例 + 局部 Record 拷贝，不进正式 TEMPLATES（§10 定档）。
-//    证明「加新模板只加数据、不改 types.ts / get_workflow_template」——V-10。
+// ② 新增占位模板不改机制断言：占位模板作为局部实例 + 局部 Record 拷贝，不进正式 TEMPLATES。
+//    证明「加新模板只加数据、不改 types.ts / get_workflow_template」。
 test('新增占位模板不改机制：局部拷贝 + 占位模板无需改 types.ts', () => {
   const placeholder: WorkflowTemplate = {
     id: 'placeholder',
@@ -63,8 +62,8 @@ test('新增占位模板不改机制：局部拷贝 + 占位模板无需改 type
   assert.ok(!('placeholder' in TEMPLATES));
 });
 
-// ③ 领域加厚兼容断言（本版冻结核心，对应 V-09 / 路线 v0.4.0 退出标准）：
-//    给 Product / Order 模拟加一个新可选字段，已冻结的内置模板 + get_workflow_template 查表逻辑不改仍工作。
+// ③ 领域加厚兼容断言：给 Product / Order 模拟加一个新可选字段，已冻结的内置模板 +
+//    get_workflow_template 查表逻辑不改仍工作。
 test('领域加厚兼容：给 Product/Order 加模拟字段，模板与查表逻辑无需改动', () => {
   // 模拟未来领域加厚：Product 加 vendor?、Order 加 tag? —— 这类扩展落在 domain/*.ts 的字段集，
   // 与模板机制（types.ts）解耦。模板只用 tool 名字符串 + 指南文本，从不引用 Product/Order 具体字段，

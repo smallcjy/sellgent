@@ -1,15 +1,15 @@
 /**
- * 回滚服务（v0.0.5，实现计划 §4.3）—— 回滚侧主角。
+ * 回滚服务 —— 回滚侧主角。
  *
  * 读 OperationLog 审计 → 构造逆向写预览（当前值实时查 store、目标值取审计 before）
  * → 复用既有确认门（confirmOperation / askBatchChoice）唯一通路 → 绝对设值还原
- * → 记 rolledback 审计。逆序逐条、独立确认、允许部分成功（NF-1.3~1.6）。
+ * → 记 rolledback 审计。逆序逐条、独立确认、允许部分成功。
  *
- * 关键不变量（守需求 §5.1）：
- *  - 回滚是写，受与正向写完全相同的确认门控（fail-closed 不破例，不变量 1 / NF-1.3）。
- *  - 还原目标取审计 before，当前值实时查 store，绝对设值（不脏还原，不变量 2 / NF-1.4）。
- *  - 每条回滚落地记 rolledback（before=回滚前当前值，after=还原值，NF-1.5）。
- *  - OperationLog 是唯一真相源，只读 / 追加，不建第二套撤销栈（不变量 5）。
+ * 关键不变量：
+ *  - 回滚是写，受与正向写完全相同的确认门控（fail-closed 不破例）。
+ *  - 还原目标取审计 before，当前值实时查 store，绝对设值（不脏还原）。
+ *  - 每条回滚落地记 rolledback（before=回滚前当前值，after=还原值）。
+ *  - OperationLog 是唯一真相源，只读 / 追加，不建第二套撤销栈。
  */
 
 import type { ProductStore } from '../domain/productStore.js';
@@ -39,24 +39,21 @@ import { TraceEmitter } from '../trace/emitter.js';
 export interface RollbackDeps {
   store: ProductStore;
   /**
-   * 订单适配边界（v0.3.2，MOAT / NF-1.2）：可选，仅用于判定订单域写条目的可逆性
-   * （委托 store.isReversible?，适配器 = 真相源）。履约条目恒不可逆 → 回滚被安全拒绝，
-   * 绝不构造逆向履约（fulfillmentCancel 是新写而非撤销，不变量 1）。不注入 = 订单条目
-   * 按 fail-closed 偏严当不可逆兜底（NF-1.2）。商品回滚路径与此无关（不变量 3）。
+   * 订单适配边界：可选，仅用于判定订单域写条目的可逆性（委托 store.isReversible?，
+   * 适配器 = 真相源）。履约条目恒不可逆 → 回滚被安全拒绝，绝不构造逆向履约
+   * （fulfillmentCancel 是新写而非撤销）。不注入 = 订单条目按 fail-closed 偏严当不可逆兜底。
+   * 商品回滚路径与此无关。
    */
   orderStore?: OrderStore;
   log: OperationLog;
   ask: AskFn;
   ui: AgentUI;
-  /**
-   * 放行策略 + 风险阈值（v0.0.6，实现计划 §4.6）：回滚逆向写复用与正向写完全相同的
-   * 一套定级 + 策略 + 硬门，不自建第二套（不变量 5 / NF-1.6）。
-   */
+  /** 放行策略 + 风险阈值：回滚逆向写复用与正向写完全相同的一套定级 + 策略 + 硬门，不自建第二套。 */
   policy: Policy;
   thresholds: RiskThresholds;
   /**
-   * 只读 trace 旁路（v0.1.0，实现计划 §4.5）：可选，不传 = NoopTraceSink（向后兼容 NF-7.3）。
-   * 回滚汇总在 result 已定后旁路 emit rollback_summary，不参与回滚是否放行（不变量 1 / 3）。
+   * 只读 trace 旁路：可选，不传 = NoopTraceSink（向后兼容）。
+   * 回滚汇总在 result 已定后旁路 emit rollback_summary，不参与回滚是否放行。
    */
   trace?: TraceSink;
 }
@@ -74,27 +71,27 @@ interface RollbackPlan {
   field: 'price' | 'stock';
   /** 绝对设值目标 = 源操作的 before 字段值。 */
   targetValue: number;
-  /** 回滚前实时查得的当前完整快照（作新审计的 before，NF-1.5）。 */
+  /** 回滚前实时查得的当前完整快照（作新审计的 before）。 */
   currentSnapshot: FieldSnapshot;
   /** 源操作时间戳（写入新审计的 rawInstruction 供追溯）。 */
   sourceTimestamp: string;
-  /** 当前值显示文案（NF-4.1）。 */
+  /** 当前值显示文案。 */
   currentDisplay: string;
-  /** 目标值显示文案（NF-4.1）。 */
+  /** 目标值显示文案。 */
   targetDisplay: string;
   /** 复用确认门用的预览。 */
   preview: OperationPreview;
-  /** 本条逆向写的分级裁决（v0.0.6，弹确认前计算，NF-1.6）。 */
+  /** 本条逆向写的分级裁决（弹确认前计算）。 */
   gate?: GateResult;
 }
 
 export class RollbackService {
-  /** 只读 trace 发射器（v0.1.0）：恒非空，关闭 = NoopTraceSink。失败通知接 ui.onNotice。 */
+  /** 只读 trace 发射器：恒非空，关闭 = NoopTraceSink。失败通知接 ui.onNotice。 */
   private readonly trace: TraceEmitter;
 
   /**
    * @param sessionStartIndex 本进程启动时审计中已有的 executed 写条数，
-   *   'undo session' 只回滚此后产生的 executed 写（本进程范围，spec §6 定档）。
+   *   'undo session' 只回滚此后产生的 executed 写（本进程范围）。
    */
   constructor(
     private readonly deps: RollbackDeps,
@@ -106,7 +103,7 @@ export class RollbackService {
     );
   }
 
-  /** undo / undo last：回滚最近一条 executed 写（NF-1.3 / 验收 5）。 */
+  /** undo / undo last：回滚最近一条 executed 写。 */
   async rollbackLast(signal?: AbortSignal): Promise<RollbackResult> {
     const entry = await this.deps.log.lastExecutedWrite();
     if (!entry) {
@@ -137,15 +134,15 @@ export class RollbackService {
     const { store, ui } = this.deps;
     const result = emptyResult();
 
-    // 1) 为每条构造逆向写预览：当前值实时查 store，目标值取审计 before（NF-1.4）。
+    // 1) 为每条构造逆向写预览：当前值实时查 store，目标值取审计 before。
     const plans: RollbackPlan[] = [];
     for (const e of entries) {
       const args = e.toolCall.args as { productId?: string; orderId?: string };
-      // ★ MOAT（不变量 1 / NF-1.2 / 验收 V-10）：订单域写（如履约）的可逆性由订单适配器判定
-      //   （store.isReversible? = 真相源，v0.1.2 语义）。履约恒不可逆 → 回滚被安全拒绝：
-      //   零逆向写、零平台副作用，仅记 refused。绝不构造逆向履约（fulfillmentCancel 是「新写」
-      //   而非撤销，会再开一张履约单）。放在「缺 productId → 跳过」之前，使履约条目落到 refused
-      //   而非泛化跳过。仅订单域条目（有 orderId 或名为 fulfill_order）走此判定，商品条目不受影响。
+      // 订单域写（如履约）的可逆性由订单适配器判定（store.isReversible? = 真相源）。
+      // 履约恒不可逆 → 回滚被安全拒绝：零逆向写、零平台副作用，仅记 refused。绝不构造逆向履约
+      // （fulfillmentCancel 是「新写」而非撤销，会再开一张履约单）。放在「缺 productId → 跳过」
+      // 之前，使履约条目落到 refused 而非泛化跳过。仅订单域条目（有 orderId 或名为 fulfill_order）
+      // 走此判定，商品条目不受影响。
       if (args.orderId != null || e.toolCall.name === 'fulfill_order') {
         const os = this.deps.orderStore;
         // 委托适配器；无订单 store / 未实现 isReversible → fail-closed 当不可逆兜底（宁严勿松）。
@@ -155,15 +152,14 @@ export class RollbackService {
             `Cannot undo order ${args.orderId ?? '(order)'}: fulfillment is irreversible on the platform.`,
           );
           await this.recordRollbackRefused(e, args.orderId ?? '(order)'); // 零变更快照
-          result.skipped++; // refused 计入 skipped（不影响其余条，§2.4）
-          continue; // ★ 绝不构造逆向履约
+          result.skipped++; // refused 计入 skipped（不影响其余条）
+          continue; // 绝不构造逆向履约
         }
       }
-      // ★ MOAT（v0.5.1，不变量 1 / NF-1.3，任务 7）：create_product 条目恒不可逆（双重防线之一——
-      //   isReversible(create) 恒 false 是另一层，此处是 rollback.ts 自身的拒绝分支）。该条目没有
-      //   productId（工具 args 是 ProductDraft，不带 id）——若落到下方「缺 productId」分支会当作
-      //   泛化跳过、不留 refused 审计。故单独判定、优先处理：记 refused + 提示，绝不构造逆向写
-      //   （create 没有对应的删除语义可安全逆向，同履约不可逆的处理风格）。
+      // create_product 条目恒不可逆（isReversible(create) 恒 false 是另一层判定，此处是
+      // rollback.ts 自身的拒绝分支）。该条目没有 productId（工具 args 是 ProductDraft，不带 id）——
+      // 若落到下方「缺 productId」分支会当作泛化跳过、不留 refused 审计。故单独判定、优先处理：
+      // 记 refused + 提示，绝不构造逆向写（create 没有对应的删除语义可安全逆向，同履约不可逆的处理风格）。
       if (e.toolCall.name === 'create_product') {
         const reversible = this.isReversible(e); // 委托 store.isReversible（真相源，恒 false）
         if (!reversible) {
@@ -173,8 +169,8 @@ export class RollbackService {
             `Cannot undo product creation${createdId ? ` ${createdId}` : ''}: creating a product is irreversible on the platform.`,
           );
           await this.recordRollbackRefused(e, createdId ?? '(new product)', current ?? undefined);
-          result.skipped++; // refused 计入 skipped（不影响其余条，§2.4）
-          continue; // ★ 绝不构造逆向写（没有「撤销创建」的安全平台操作）
+          result.skipped++; // refused 计入 skipped，不影响其余条
+          continue; // 绝不构造逆向写（没有「撤销创建」的安全平台操作）
         }
         // 理论不可达（isReversible(create) 双重防线恒 false）；若未来放宽，落到下方通用逻辑兜底。
       }
@@ -191,13 +187,12 @@ export class RollbackService {
         continue;
       }
       if (!this.isReversible(e)) {
-        // ★ v0.1.2：委托适配器判定（不再恒 true，§4.5 / §10-2）。不可逆 → 记 refused + 提示 + 跳过，
-        //   绝不构造伪造逆向写写出错误状态（不变量 6 / NF-1.5 / NF-2.4）。
+        // 委托适配器判定是否可逆；不可逆 → 记 refused + 提示 + 跳过，绝不构造伪造逆向写写出错误状态。
         ui.onNotice(
           `Cannot undo ${productId}: this operation is irreversible on the platform.`,
         );
         await this.recordRollbackRefused(e, productId, current);
-        result.skipped++; // refused 计入 skipped（不影响其余条，§2.4）
+        result.skipped++; // refused 计入 skipped，不影响其余条
         continue;
       }
       const plan = buildInversePlan(e, current);
@@ -207,8 +202,8 @@ export class RollbackService {
         result.skipped++;
         continue;
       }
-      // 逆向写也是写：对其求 gateDecision（复用同一定级 + 策略 + 硬门，不变量 5 / NF-1.6）。
-      //   还原 price → 视作 update_price(newPrice=before)；还原 stock → update_stock(absolute, before)。
+      // 逆向写也是写：对其求 gateDecision（复用同一定级 + 策略 + 硬门）。
+      // 还原 price → 视作 update_price(newPrice=before)；还原 stock → update_stock(absolute, before)。
       const inverseTool = plan.field === 'price' ? updatePriceTool : updateStockTool;
       const inverseArgs =
         plan.field === 'price'
@@ -221,7 +216,7 @@ export class RollbackService {
         this.deps.policy,
         this.deps.thresholds,
       );
-      // 预览带风险标注（NF-4.1）；命中硬门追加 manual-required 说明。
+      // 预览带风险标注，命中硬门追加 manual-required 说明。
       plan.preview = decoratePreviewWithRisk(
         plan.preview,
         plan.gate.effectiveRisk,
@@ -237,7 +232,7 @@ export class RollbackService {
       'low',
     );
 
-    // 2) 复用既有确认门唯一通路（fail-closed 不破例，不变量 1 / NF-1.3）。
+    // 2) 复用既有确认门唯一通路（fail-closed 不破例）。
     //    单条退化为逐项裁决；多条走批量三态（汇总按 batchRisk 标注）。
     let choice: BatchChoice;
     if (plans.length === 1) {
@@ -250,7 +245,7 @@ export class RollbackService {
     }
 
     if (choice === 'cancel') {
-      // 整批取消：零变更，逐条记 cancelled（NF-1.3 / 验收 6）。
+      // 整批取消：零变更，逐条记 cancelled。
       for (const p of plans) {
         await this.recordRollbackCancelled(p);
         result.cancelled++;
@@ -258,15 +253,15 @@ export class RollbackService {
       return this.finishRollback(result);
     }
 
-    // 3) 写严格串行逐条落地，独立确认 / 独立留痕 / 允许部分成功（NF-1.6 / §3.3）。
+    // 3) 写严格串行逐条落地，独立确认 / 独立留痕 / 允许部分成功。
     for (const p of plans) {
-      // 回滚同样可被中断（验收 9）：已落地保留、未落地记 cancelled。
+      // 回滚同样可被中断：已落地保留、未落地记 cancelled。
       if (signal?.aborted) {
         await this.recordRollbackCancelled(p);
         result.cancelled++;
         continue;
       }
-      // 按逆向写的分级裁决选确认强度（与正向写同一 switch，不旁路，NF-1.6）。
+      // 按逆向写的分级裁决选确认强度（与正向写同一 switch，不旁路）。
       const confirmed = await this.confirmRollbackByDecision(p, choice);
       if (!confirmed) {
         await this.recordRollbackCancelled(p);
@@ -282,8 +277,8 @@ export class RollbackService {
   }
 
   /**
-   * 收尾（v0.1.0，实现计划 §4.5）：在 result 计数已定后旁路 emit rollback_summary，
-   * 再原样返回 result。emit 与回滚是否放行无因果（不变量 1 / 3）。
+   * 收尾：在 result 计数已定后旁路 emit rollback_summary，再原样返回 result。
+   * emit 与回滚是否放行无因果。
    */
   private finishRollback(result: RollbackResult): RollbackResult {
     this.trace.emit({
@@ -297,7 +292,7 @@ export class RollbackService {
   }
 
   /**
-   * 按逆向写的分级裁决选确认强度（v0.0.6，实现计划 §4.6）。复用确认执行器，不替换（不变量 6）。
+   * 按逆向写的分级裁决选确认强度。复用确认执行器，不替换。
    * auto_approve → 直接放行；confirm → confirmOperation；double_confirm → +confirmStrong；deny → 拒绝。
    */
   private async confirmRollbackByDecision(
@@ -325,8 +320,8 @@ export class RollbackService {
   }
 
   /**
-   * 落地一条逆向写：绝对设值还原 + 记 rolledback 审计（NF-1.5）。
-   * 逆向写也是真实写——结果三态（rolledback / unknown / failed），不污染其余（NF-1.6 / §4.5）。
+   * 落地一条逆向写：绝对设值还原 + 记 rolledback 审计。
+   * 逆向写也是真实写——结果三态（rolledback / unknown / failed），互不污染。
    * 返回三态之一。
    */
   private async applyRollback(
@@ -336,12 +331,12 @@ export class RollbackService {
     try {
       const restored =
         p.field === 'price'
-          ? await store.setPrice(p.productId, p.targetValue) // 绝对设值，绝不用 adjustStock（NF-1.4）
+          ? await store.setPrice(p.productId, p.targetValue) // 绝对设值，绝不用 adjustStock
           : await store.setStock(p.productId, p.targetValue);
       ui.onToolResult(
         'rollback',
         `Reverted ${p.productId} ${p.field}: ${p.currentDisplay} -> ${p.targetDisplay}.`,
-      ); // NF-4.1
+      );
       await log.append({
         timestamp: new Date().toISOString(),
         rawInstruction: `undo: revert operation at ${p.sourceTimestamp}`,
@@ -349,13 +344,13 @@ export class RollbackService {
           name: p.field === 'price' ? 'update_price' : 'update_stock',
           args: { productId: p.productId },
         },
-        before: p.currentSnapshot, // 回滚前实时查得的当前值（NF-1.5）
+        before: p.currentSnapshot, // 回滚前实时查得的当前值
         after: snapshot(restored), // 还原后的实际值
         status: 'rolledback', // 新增状态
       });
       return 'rolledback';
     } catch (err) {
-      // ★ v0.1.2：逆向写也是真实写——超时 / 网络断 → unknown（提示人工核对，不变量 3）。
+      // 逆向写也是真实写——超时 / 网络断 → unknown，提示人工核对。
       if (err instanceof UnknownWriteError) {
         ui.onToolResult(
           'rollback',
@@ -369,7 +364,7 @@ export class RollbackService {
             args: { productId: p.productId },
           },
           before: p.currentSnapshot,
-          // after=还原目标值但标「未确认生效」（NF-1.6）。
+          // after=还原目标值但标「未确认生效」。
           after: {
             ...(p.field === 'price'
               ? { price: p.targetValue, stock: p.currentSnapshot.stock }
@@ -400,7 +395,7 @@ export class RollbackService {
   }
 
   /**
-   * 不可逆操作回滚被安全拒绝（v0.1.2，§4.5 / NF-1.5）：零逆向写、零平台副作用，仍记 refused 留痕。
+   * 不可逆操作回滚被安全拒绝：零逆向写、零平台副作用，仍记 refused 留痕。
    * before=回滚前实时查得的当前值，after 相同（零变更），便于事后追溯「为何这条没回滚」。
    */
   private async recordRollbackRefused(
@@ -419,12 +414,12 @@ export class RollbackService {
       rawInstruction: `undo refused (irreversible): operation at ${entry.timestamp}`,
       toolCall: { name: entry.toolCall.name, args },
       before: snap,
-      after: snap, // 零变更（不伪造逆向写，不变量 6）
+      after: snap, // 零变更，不伪造逆向写
       status: 'refused',
     });
   }
 
-  /** 取消一条逆向写：零变更（NF-1.3），仍记 cancelled 留痕（NF-4.2）。 */
+  /** 取消一条逆向写：零变更，仍记 cancelled 留痕。 */
   private async recordRollbackCancelled(p: RollbackPlan): Promise<void> {
     const { ui, log } = this.deps;
     ui.onToolResult('rollback', `Cancelled undo for ${p.productId}; no changes made.`);
@@ -442,8 +437,8 @@ export class RollbackService {
   }
 
   /**
-   * 可逆性判定（v0.1.2，§4.5）：委托 store（适配器最懂平台语义，真相源）。
-   * store 未实现 isReversible?（如 MockProductStore）→ 恒可逆（向后兼容，不变量 7）。
+   * 可逆性判定：委托 store（适配器最懂平台语义，真相源）。
+   * store 未实现 isReversible?（如 MockProductStore）→ 恒可逆（向后兼容）。
    */
   private isReversible(entry: OperationLogEntry): boolean {
     const s = this.deps.store;
@@ -500,7 +495,7 @@ export function buildInversePlan(
     productId: current.id,
     productTitle: current.title,
     field: field === 'price' ? 'Price' : 'Stock',
-    currentValue: currentDisplay, // 实时当前值（不取审计 after，NF-1.4）
+    currentValue: currentDisplay, // 实时当前值，不取审计 after
     targetValue: targetDisplay, // 还原目标 = 审计 before
   };
 

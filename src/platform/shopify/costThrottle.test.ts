@@ -4,8 +4,7 @@ import { CostThrottle, type Clock } from './costThrottle.js';
 import type { ThrottleStatus } from './cost.js';
 
 /**
- * cost 漏桶节流器（v0.2.2，§4.2 / NF-3.2 / NF-3.3 / NF-3.5 / 验收 8 / 9）。
- * 用 fake clock 断言「按 restoreRate 算的等待时长」，不真 sleep（NF-6.1）。
+ * cost 漏桶节流器测试。用 fake clock 断言「按 restoreRate 算的等待时长」，不真 sleep。
  */
 
 /** fake clock：记录每次 sleep 的 ms，不真等；now 可手动推进。 */

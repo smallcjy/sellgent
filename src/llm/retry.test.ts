@@ -106,7 +106,7 @@ test('withRetry：超时（APIConnectionTimeoutError）走重试', async () => {
   assert.equal(calls, 2);
 });
 
-// ── v0.0.5 取消不重试（NF-2.2，实现计划 §4.2）──
+// ── 取消不重试 ──
 
 const FAST: RetryConfig = { maxRetries: 3, baseDelayMs: 1, maxDelayMs: 5 };
 

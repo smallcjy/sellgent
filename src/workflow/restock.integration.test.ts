@@ -1,5 +1,5 @@
 /**
- * v0.3.3 「大促备货」SOP 端到端集成测（实现计划 §6 任务 6 / §7 验收 V-06/V-09/V-12/V-13/V-14）。
+ * 「大促备货」SOP 端到端集成测。
  *
  * 本文件只新增测试，不改任何生产代码（gate.ts / loop.ts / policy.ts / 已有工具一律不动）。
  * 核心不变量：模板驱动的批量写，仍然逐个单独过确认门——不存在「整体确认一次自动跑完」的旁路。
@@ -148,7 +148,7 @@ async function setup(opts: {
   return { store, agent, ui, readLog, cleanup };
 }
 
-// ── V-06/V-09：全链路 happy path，核心不变量——逐项各自确认，非整批一次放行 ──
+// ── 全链路 happy path，核心不变量——逐项各自确认，非整批一次放行 ──
 
 test('V-06/V-09 全链路happy path：N个候选逐个独立过确认门，ask调用次数=N（非整批一次自动放行）', async () => {
   // R1/R2/R3 三个低库存候选，各自补货到 1.5x（delta 占比恰为 0.5，未超阈值，均停留 medium）。
@@ -187,12 +187,12 @@ test('V-06/V-09 全链路happy path：N个候选逐个独立过确认门，ask�
   const logs = await readLog();
   assert.equal(logs.length, 3); // 候选数 = 写调用数
   assert.ok(logs.every((l) => l.status === 'executed'));
-  // ★核心不变量：三个写各自单独问了一次确认（逐项），不是整批一次问完就都放行。
+  // 核心不变量：三个写各自单独问了一次确认（逐项），不是整批一次问完就都放行。
   assert.equal(individualAsks, 3);
   await cleanup();
 });
 
-// ── V-12：中途拒绝 —— 已有中断检查点使后续候选不执行，三态如实区分 ──
+// ── 中途拒绝 —— 已有中断检查点使后续候选不执行，三态如实区分 ──
 
 test('V-12 中途拒绝：第2项拒绝并中断后，第3项不执行；三态各自独立留痕，不误报 executed', async () => {
   const products: SeedProduct[] = [
@@ -249,7 +249,7 @@ test('V-12 中途拒绝：第2项拒绝并中断后，第3项不执行；三态�
   await cleanup();
 });
 
-// ── V-13：审计字段完整性 —— 模板驱动写与普通写的日志字段集合一致 ──
+// ── 审计字段完整性 —— 模板驱动写与普通写的日志字段集合一致 ──
 
 test('V-13 审计字段完整性：模板驱动的 update_stock 写与非模板驱动的写，日志字段集合一致', async () => {
   const products: SeedProduct[] = [{ id: 'R1', title: 'Restock Widget A', price: 20, stock: 10 }];
@@ -305,7 +305,7 @@ test('V-13 审计字段完整性：模板驱动的 update_stock 写与非模板�
   }
 });
 
-// ── V-14：失败三态一致性 —— store 业务错误的写记 failed，不吞、不误报，其余候选独立执行 ──
+// ── 失败三态一致性 —— store 业务错误的写记 failed，不吞、不误报，其余候选独立执行 ──
 
 test('V-14 失败三态：store 业务错误的写记 failed（不吞、不误报为 executed），其余候选各自独立执行', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'restockfail-'));

@@ -8,27 +8,27 @@ import { getBaseDir } from '../env/baseDir.js';
 import { UnknownWriteError } from '../platform/writeOutcome.js';
 
 // 种子路径以运行时基准目录为准（SEA 打包后为 exe 所在目录，开发态为 cwd）——
-// __dirname 基于 import.meta.url 在 SEA 打包后语义不可靠，不再使用（打包构建 §资源路径）。
+// __dirname 基于 import.meta.url 在打包后语义不可靠，不再使用。
 const DEFAULT_SEED = join(getBaseDir(), 'data', 'products.json');
 
 /**
  * ProductStore 的 Mock 实现（执行层）。
  *
  * 启动时从种子 JSON 加载到内存；写操作只改内存副本，不影响任何外部系统。
- * reset() 重新读种子文件恢复初始值（NF-6.1）。
+ * reset() 重新读种子文件恢复初始值。
  *
- * v0.3.1（§4.5）：加载时把扁平种子规整为 variant/location 形态（normalize，向后兼容旧种子）；
+ * 加载时把扁平种子规整为 variant/location 形态（normalize，向后兼容旧种子）；
  * get/list 返回 variants；setPrice/setStock 支持限定 id 寻址。与 ShopifyAdapter 复用同一
- * parseQualifiedId / resolveWriteRef 纯函数——双实现寻址行为一致（不变量 5）。
+ * parseQualifiedId / resolveWriteRef 纯函数，两边寻址行为保持一致。
  */
 export class MockProductStore implements ProductStore {
   private products = new Map<string, Product>();
   private nextCreateId = 1;
 
   /**
-   * v0.5.1 三态注入开关（`mockProductStore.test.ts` 受控产 executed/failed/unknown，NF-2.1）。
-   * 方法级可写、默认关闭（不影响既有商品测试）。`createCalls` 计入「越过前置校验后」的调用次数
-   * （校验失败不计数，供「非法 draft → 调用计数 ===0」断言；§8 测试策略）。
+   * 三态注入开关，供测试受控产出 executed/failed/unknown。方法级可写、默认关闭
+   * （不影响既有商品测试）。`createCalls` 只计「越过前置校验后」的调用次数——
+   * 校验失败不计数，方便断言「非法 draft → 调用计数为 0」。
    */
   failOnCreate = false;
   timeoutOnCreate = false;
@@ -48,18 +48,18 @@ export class MockProductStore implements ProductStore {
   }
 
   async get(id: string): Promise<Product | null> {
-    const q = parseQualifiedId(id); // 复用同一解析（双实现一致，不变量 5）
+    const q = parseQualifiedId(id); // 复用同一解析逻辑，与 Shopify 实现保持一致
     const p = this.products.get(q.productId);
     if (!p) return null;
     const { variant, location } = resolveWriteRef(p.variants ?? [], q);
-    // 限定 id → price/stock 取目标 variant@location（与 Shopify 同形，gate 一致，不变量 2）。
+    // 限定 id → price/stock 取目标 variant@location（与 Shopify 实现同形）。
     return project(p, variant, location);
   }
 
   /**
-   * 批量读（v0.2.2，NF-2.2）：内存一次返回，无真实限流 / 分页（逻辑空转）。
+   * 批量读：内存一次返回，无真实限流 / 分页（逻辑空转）。
    * 不传 ids → 返回全部；传 ids → 按 id 过滤（缺失的安全跳过、不抛，沿用 get 的 null 语义）。
-   * v0.3.1：按默认 variant / location 投影 price/stock（拉全量时不做限定寻址，等同裸 id）。
+   * 按默认 variant / location 投影 price/stock（拉全量时不做限定寻址，等同裸 id）。
    */
   async list(options?: { ids?: string[] }): Promise<Product[]> {
     const ids = options?.ids ?? [...this.products.keys()];
@@ -86,7 +86,7 @@ export class MockProductStore implements ProductStore {
     const q = parseQualifiedId(id);
     const p = this.mustGet(q.productId);
     const { variant } = resolveWriteRef(p.variants ?? [], q);
-    if (!variant) throw new Error(`No variant found for product: ${id}`); // 找不到→明确失败（不变量 2）
+    if (!variant) throw new Error(`No variant found for product: ${id}`);
     variant.price = price; // 改目标 variant（内存）
     return this.get(id) as Promise<Product>;
   }
@@ -118,16 +118,16 @@ export class MockProductStore implements ProductStore {
   }
 
   /**
-   * 创建商品（v0.5.1，实现计划 §4.1 任务 5）。
+   * 创建商品。
    *
-   * 前置校验先于任何「写」（NF-2.2 精神——Mock 无网络但仍遵循同一纪律，与 Shopify 实现同构）：
+   * 前置校验先于任何「写」——Mock 无网络但仍遵循同一纪律，与 Shopify 实现同构：
    * 非法 draft（空标题 / 空 variants / 负价）直接抛 Error，不计入 `createCalls`、不产生残留实体。
    * `failOnCreate` 模拟平台业务拒绝（userErrors 式失败，failed 态）；`timeoutOnCreate` 模拟
-   * 超时（unknown 态，抛 `UnknownWriteError`）——两者互斥检查顺序：校验 → timeout → fail → 成功。
-   * 成功存入内存 Map，`get(newId)` / `list` 随即可读到（与 Shopify 双实现行为一致，§2.1 第三条）。
+   * 超时（unknown 态，抛 `UnknownWriteError`）——检查顺序：校验 → timeout → fail → 成功。
+   * 成功存入内存 Map，`get(newId)` / `list` 随即可读到（与 Shopify 实现行为一致）。
    */
   async create(draft: ProductDraft): Promise<Product> {
-    validateDraft(draft); // 前置确定性校验：不通过则不计数、不产生任何残留（NF-2.2）
+    validateDraft(draft); // 前置确定性校验：不通过则不计数、不产生任何残留
     this.createCalls++;
     if (this.timeoutOnCreate) {
       throw new UnknownWriteError('Mock create timed out (simulated, timeoutOnCreate=true)');
@@ -141,9 +141,9 @@ export class MockProductStore implements ProductStore {
       sku: v.sku,
       price: v.price,
       locations: (v.inventory ?? [{ locationId: 'default', quantity: 0 }]).map((inv) => ({
-        // v0.5.3：inventory[].locationId 现为可空（创建时 LLM 无从得知真实 location id，
-        // 交由适配器确定性解析）。Mock 无真实平台 location，缺省填 'default'——与 Shopify
-        // 适配器「解析默认 location」语义对应的内存等价物（双实现行为一致，§2.1 第三条）。
+        // inventory[].locationId 可空（创建时 LLM 无从得知真实 location id，交由适配器
+        // 确定性解析）。Mock 无真实平台 location，缺省填 'default'，作为 Shopify 适配器
+        // 「解析默认 location」的内存等价物。
         locationId: inv.locationId ?? 'default',
         available: inv.quantity,
       })),
@@ -154,18 +154,17 @@ export class MockProductStore implements ProductStore {
   }
 
   /**
-   * 可逆性（v0.5.1 首次实现该可选方法，实现计划 §4.1 / 不变量：既有条目行为不变）。
-   * create 条目恒不可逆（NF-1.3）；其余（price/stock）条目沿用向后兼容的恒可逆语义
+   * 可逆性判定：create 条目恒不可逆；其余（price/stock）条目沿用向后兼容的恒可逆语义
    * （`rollback.ts:431` 缺省即 true——本实现对非 create 条目原样返回 true，既有测试不受影响）。
    */
   isReversible(entry: OperationLogEntry): boolean {
-    // 契约测试会传入不完整 entry（如 `{}`）只探测返回类型（§维度6）——
+    // 契约测试会传入不完整 entry（如 `{}`）只探测返回类型——
     // 用可选链兜底，缺失 toolCall 时按「非 create」处理（不误判为不可逆）。
     return entry.toolCall?.name !== 'create_product';
   }
 }
 
-/** 前置确定性校验（NF-2.2）：title 非空、至少一个 variant、各 variant price 非负。 */
+/** 前置确定性校验：title 非空、至少一个 variant、各 variant price 非负。 */
 function validateDraft(draft: ProductDraft): void {
   if (!draft.title || draft.title.trim() === '') {
     throw new Error('ProductDraft.title must not be empty');
@@ -178,10 +177,10 @@ function validateDraft(draft: ProductDraft): void {
       throw new Error('ProductDraft variant price must be a non-negative number');
     }
   }
-  // v0.5.2 补（阻塞 bug 修）：多 variant 天然需要一个区分轴——这是电商领域通用约束
-  // （Shopify VariantOptionValueInput 必填只是它在协议层的投影，不是平台特有校验），
-  // 故在领域层前置校验，早于任何网络调用（NF-2.2）：明确拒绝 + 指出缺失哪个 option，
-  // 绝不让「缺区分轴」的 draft 走到平台层才收到一句语义不清的 "syntax/field" 报错。
+  // 多 variant 天然需要一个区分轴——这是电商领域通用约束（Shopify
+  // VariantOptionValueInput 必填只是它在协议层的投影，不是平台特有校验），故在领域层
+  // 前置校验，早于任何网络调用：明确拒绝 + 指出缺失哪个 option，避免「缺区分轴」的 draft
+  // 走到平台层才收到一句语义不清的 "syntax/field" 报错。
   if (draft.variants.length > 1) {
     const optionNames = draft.options ?? [];
     if (optionNames.length === 0) {
@@ -199,9 +198,9 @@ function validateDraft(draft: ProductDraft): void {
 }
 
 /**
- * 规整种子到 variant/location 形态（向后兼容，不变量 3）。
+ * 规整种子到 variant/location 形态（向后兼容）。
  * 旧扁平种子（无 variants 字段）→ 合成单 variant 单 location，旧 price/stock 语义保持
- * （get('SKU12345') 行为与 v0.0.1 一致，既有 Mock 测试零破坏）。已加厚的种子原样深拷贝。
+ * （get('SKU12345') 行为与之前一致，既有 Mock 测试零破坏）。已加厚的种子原样深拷贝。
  */
 function normalize(p: Product): Product {
   if (p.variants?.length) {
@@ -226,7 +225,7 @@ function cloneVariant(v: Variant): Variant {
 
 /**
  * 把内存 Product 投影为对外返回（深拷贝防外部改内存；price/stock 取目标 variant@location）。
- * 目标定位不到时降级到首个 variant / 0（不杜撰、与适配器同形，NF-2.4）。
+ * 目标定位不到时降级到首个 variant / 0（不杜撰，与适配器同形）。
  */
 function project(p: Product, variant?: Variant, location?: LocationStock): Product {
   return {

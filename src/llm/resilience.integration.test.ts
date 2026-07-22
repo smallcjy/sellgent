@@ -43,7 +43,7 @@ class MemorySessionStore implements SessionStore {
   async archive(): Promise<void> {}
 }
 
-/** 收集 UI 事件 + 暴露重试次数，验收 2–6 用。 */
+/** 收集 UI 事件 + 暴露重试次数。 */
 function collectUI(): AgentUI & { events: string[]; retries: number } {
   const events: string[] = [];
   const state = { retries: 0 };
@@ -111,11 +111,11 @@ test('验收2/6：限流后自愈，重试只在 LLM 阶段，写操作只生效
   const { agent, store, ui, readLog, cleanup } = await setup(llm);
   await agent.runTurn(agent.createSession(), 'change SKU12345 to 49');
 
-  // 用户看到了重试进度（NF-4.1）。
+  // 用户看到了重试进度。
   assert.equal(ui.retries, 2);
   // LLM 请求被调用 4 次：首轮 2 失败 + 1 成功投递 toolCall，次轮 1 次文字收尾。
   assert.equal(llm.totalCalls, 4);
-  // 写操作只生效一次：价格变为 49，日志恰好一条 executed（NF-1.1）。
+  // 写操作只生效一次：价格变为 49，日志恰好一条 executed。
   assert.equal((await store.get('SKU12345'))!.price, 49);
   const logs = await readLog();
   assert.equal(logs.length, 1);

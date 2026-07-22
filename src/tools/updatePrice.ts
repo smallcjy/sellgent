@@ -16,7 +16,7 @@ export const updatePriceTool: Tool<Args> = {
   description:
     'Set the price of a single product to the given new price (absolute value, in yuan). This is a write operation and requires user confirmation before executing.',
   kind: 'write',
-  baseRisk: 'medium', // 写工具基线风险（v0.0.6，最危险假设兜底，实现计划 §4.2）
+  baseRisk: 'medium', // default risk for write tools; assume the worst when unspecified
   argsSchema,
   jsonSchema: {
     type: 'object',

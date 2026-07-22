@@ -1,17 +1,17 @@
 /**
  * Debug 日志开关 —— 单一环境变量控制诊断日志是否输出。
  *
- * 设计动机：此前 SHOPIFY_DEBUG 的判定 + token 脱敏散落在各适配器内联（adapter.ts / orderAdapter.ts），
+ * 之前 SHOPIFY_DEBUG 的判定 + token 脱敏散落在各适配器内联（adapter.ts / orderAdapter.ts），
  * 每处各写一遍正则脱敏，易漏、难统一关停。这里收敛为唯一通路：
  *   - 是否输出由 DEBUG_ENABLED 单一开关决定（缺省关，生产零噪声）；
- *   - 输出前强制脱敏 access token（NF-3.1：凭证绝不入日志），调用点不再各自手写正则。
+ *   - 输出前强制脱敏 access token，调用点不再各自手写正则。
  *
  * 向后兼容：保留 SHOPIFY_DEBUG 作为遗留别名——任一为真即开启，避免既有排障习惯 / 脚本失效。
  *
  * 关闭时零副作用：debugLog 首先判定开关，未开启直接 return，不做任何字符串拼接 / 写流。
  */
 
-/** access token 脱敏正则（Shopify shpat_/shpca_ 等 shpXX_ 前缀）。凭证绝不入日志（NF-3.1）。 */
+/** access token 脱敏正则（Shopify shpat_/shpca_ 等 shpXX_ 前缀）。 */
 const TOKEN_PATTERN = /shp[a-z]{2}_[A-Za-z0-9]+/g;
 
 /** 解析布尔型环境变量（'true'/'1'/'yes' 为真），缺省 / 非法回退 false。 */
@@ -31,7 +31,7 @@ export function isDebugEnabled(): boolean {
   return boolEnvRaw('DEBUG_ENABLED') || boolEnvRaw('SHOPIFY_DEBUG');
 }
 
-/** 脱敏：抹掉文本中的 access token（凭证绝不入日志，NF-3.1）。 */
+/** 脱敏：抹掉文本中的 access token。 */
 export function redactTokens(text: string): string {
   return text.replace(TOKEN_PATTERN, 'shp**_REDACTED');
 }

@@ -11,7 +11,7 @@ import {
 } from './orderGid.js';
 
 /**
- * 订单翻译纯函数对拍（v0.3.2，§4.2）。确定性，无网络，LLM 不碰。
+ * 订单翻译纯函数对拍。确定性，无网络，LLM 不碰。
  */
 
 /* ── mapStatus：10 个平台枚举穷举 + 取消优先 → 5 抽象态 ── */
@@ -182,7 +182,7 @@ test('fulfillVars：整单元履约（省略行项）+ FulfillmentOrder GID 包�
   );
 });
 
-/* ── query / mutation 文档形态（协议事实，§4.2 已核） ── */
+/* ── query / mutation 文档形态 ── */
 
 test('ORDERS_QUERY：orders 连接 + 游标分页 + $query 过滤 + sortKey + pageInfo', () => {
   assert.match(ORDERS_QUERY, /orders\(first:\$first,\s*after:\$after,\s*query:\$query,\s*sortKey:\$sortKey\)/);

@@ -22,7 +22,7 @@ import type { TraceSink } from './trace/types.js';
 import { createKernel } from './kernel/kernel.js';
 import { Cli } from './cli/cli.js';
 
-/** 入口（v0.1.0）：读 config → 造实现实例 → createKernel(...) → 交 CLI。 */
+/** Entry point: load config, build the store implementations, wire up createKernel, hand off to the CLI. */
 async function main(): Promise<void> {
   let config;
   try {
@@ -33,16 +33,15 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
-  // CLI + UI 通道先建：store 构造（Shopify 分页进度回调）与内核共用同一 UI（验收 6）。
+  // Build the CLI/UI channel first: store construction (e.g. Shopify pagination progress
+  // callbacks) shares this same UI with the kernel.
   const cli = new Cli(config.ctrlCExitWindowMs, config.session.inputHistoryFile);
   const ui = cli.buildUI();
 
-  // 执行层：按 config.platform 二选一造 store（唯一注入边界，不变量 1 / 2 / 验收 6 / 7）。
-  // 选中真实平台但凭证缺失 → 安全回退 Mock（不变量 5 / NF-2.6），绝不带空凭证打真实 API。
-  // createKernel(...) 及之后完全不变——只换注入的 store 实例 + 启动 label（验收 6）。
+  // Pick the store implementation based on config.platform.
   const makeMock = async (): Promise<ProductStore> => {
     const mock = new MockProductStore();
-    await mock.load(); // Mock 启动需加载种子数据；真实平台无此步。
+    await mock.load(); // Mock needs seed data loaded on startup; real platforms don't.
     return mock;
   };
 
@@ -53,7 +52,8 @@ async function main(): Promise<void> {
   switch (config.platform) {
     case 'shopify': {
       if (config.shopify.shop !== '' && config.shopify.accessToken !== '') {
-        // v0.3.0：用 ReconcilingOperationLog 接 unknown 态对账（拦截 unknown append → 排入适配器待对账队列）。
+        // ReconcilingOperationLog intercepts "unknown outcome" appends and queues them on the
+        // adapter for later reconciliation instead of just logging them as-is.
         const reconcilingLog = new ReconcilingOperationLog(config.logFile);
         log = reconcilingLog;
         const adapter = new ShopifyAdapter({
@@ -63,12 +63,12 @@ async function main(): Promise<void> {
           timeoutMs: config.shopify.timeoutMs,
           writeTimeoutMs: config.shopify.writeTimeoutMs,
           retry: config.shopify.retry,
-          // v0.2.2 只读批量限流 / 分页（只施只读，写防护不受影响，不变量 1）。
           rateLimit: config.shopify.rateLimit,
           pagination: config.shopify.pagination,
-          // 脱敏进度：只透出页码 / 退避 / 续期 / 对账态——绝不带 cursor / cost / token（NF-4.1 / 不变量 5）。
+          // Progress info is scrubbed before it reaches the UI: only page/backoff/renewal/reconcile
+          // state, never cursor/cost/token.
           onProgress: (info) => ui.onNotice(progressText(info)),
-          // v0.3.0 token 续期：运行期鉴权失败 → 复用 client_credentials 重取 token（只施读路径，§4.2）。
+          // On auth failure at runtime, re-fetch a token via client_credentials.
           renewToken: async () => {
             const result = await fetchShopifyToken({
               shop: config.shopify.shop,
@@ -81,15 +81,15 @@ async function main(): Promise<void> {
               'SHOPIFY_ACCESS_TOKEN_TIMEOUT_TIMESTAMP_MS',
               (Date.now() + result.expiresIn * 1000).toString(),
             );
-            return result.accessToken; // 新 token 只进适配器内存 + env，绝不日志化（不变量 4）
+            return result.accessToken;
           },
-          // v0.3.0 对账留痕：对账收敛后 append-only 追加 reconciliation 条目（绝不发写，不变量 1）。
+          // Once a reconciliation settles, append it to the log (append-only).
           appendReconcile: (info) => reconcilingLog.appendReconcile(info),
         });
-        reconcilingLog.attachAdapter(adapter); // 接线：unknown append → 排入该适配器待对账队列
+        reconcilingLog.attachAdapter(adapter); // wire it up: unknown-outcome appends queue on this adapter for reconciliation
         store = adapter;
-        // v0.3.2 订单线：凭证齐全用真实订单适配器（共用同一店铺凭证 / API 版本）。
-        // 读走真实 query（游标分页 + cost 限流），履约走真实 mutation（不变量 6，写不重试）。
+        // Credentials present, so use the real order adapter: reads go through the real
+        // query (cursor pagination + cost throttling), fulfillment through the real mutation.
         orderStore = new ShopifyOrderAdapter({
           shop: config.shopify.shop,
           accessToken: config.shopify.accessToken,
@@ -97,16 +97,16 @@ async function main(): Promise<void> {
           timeoutMs: config.shopify.timeoutMs,
           writeTimeoutMs: config.shopify.writeTimeoutMs,
           retry: config.shopify.retry,
-          // 只读列表限流 / 分页（订单适配器只用 estimatedListPageCost / maxBackoffMs + 页大小）。
+          // Order adapter only needs the read-side throttle fields (page cost estimate + backoff cap) plus a page size.
           rateLimit: {
             estimatedListPageCost: config.shopify.rateLimit.estimatedListPageCost,
             maxBackoffMs: config.shopify.rateLimit.maxBackoffMs,
           },
           pagination: { defaultPageSize: config.order.defaultPageSize },
-          // 脱敏进度：只透出页码 / 退避 / 续期（绝不带 cursor / cost / token，NF-4.1 / 不变量 5）。
           onProgress: (info) => ui.onNotice(orderProgressText(info)),
-          // v0.4.1 订单线 token 续期：运行期鉴权失败 → 复用同一 client_credentials 重取 token
-          // （只施读路径，§4.4）。与商品线同源注入，各自持有独立的内存 accessToken 副本。
+          // Token renewal for the order line: on auth failure, refetch via the same
+          // client_credentials flow. Injected from the same source as the product line, but each
+          // keeps its own in-memory accessToken copy.
           renewToken: async () => {
             const result = await fetchShopifyToken({
               shop: config.shopify.shop,
@@ -119,16 +119,16 @@ async function main(): Promise<void> {
               'SHOPIFY_ACCESS_TOKEN_TIMEOUT_TIMESTAMP_MS',
               (Date.now() + result.expiresIn * 1000).toString(),
             );
-            process.env.SHOPIFY_ACCESS_TOKEN = result.accessToken; // 同步进程内 env（对齐 §4.3 缺陷3精神）
-            return result.accessToken; // 新 token 只进适配器内存 + env，绝不日志化（不变量 4）
+            process.env.SHOPIFY_ACCESS_TOKEN = result.accessToken;
+            return result.accessToken; // new token only goes into adapter memory + env, never logged
           },
         });
         storeLabel = 'real(shopify)';
       } else {
         store = await makeMock();
-        orderStore = new MockOrderStore(); // 凭证缺失同商品线安全回退（NF-2.6 / 验收 7）
+        orderStore = new MockOrderStore(); // no credentials, so fall back to mock same as the product line
         log = new OperationLog(config.logFile);
-        storeLabel = 'mock(shopify creds missing)'; // 凭证缺失安全回退（NF-2.6 / 验收 7）
+        storeLabel = 'mock(shopify creds missing)';
       }
       break;
     }
@@ -139,16 +139,16 @@ async function main(): Promise<void> {
       storeLabel = 'mock';
     }
   }
-  // 启动日志：便于运维确认走哪条路——绝不打印凭证 / token（不变量 4）。
+  // Log which store we're running against, for ops visibility — never log credentials/tokens.
   console.error(`Platform store: ${storeLabel}`);
 
   const sessionStore = new JsonlSessionStore(config.session.sessionFile);
 
-  // 'undo session' 的本进程起点：启动时审计中已有的 executed 写条数（spec §6 范围定档）。
+  // Start of this process's "undo session": how many executed writes already exist in the audit log at startup.
   const sessionStartIndex = (await log.executedWrites()).length;
 
-  // 管控契约层装配（v0.0.6）：按 config 选 policy 实例，Agent / RollbackService 共用同一套
-  //   policy + thresholds（回滚逆向写复用同一分级，不变量 5 / NF-1.6）。
+  // Pick the policy instance from config; Agent and RollbackService share the same
+  // policy + thresholds so rollback writes get graded the same way as forward writes.
   const policy =
     config.gate.policy === 'lenient'
       ? makeLenientPolicy()
@@ -160,19 +160,20 @@ async function main(): Promise<void> {
   };
   const rejectStreak = new RejectStreak(config.gate.rejectThreshold);
 
-  // 只读 trace 旁路（v0.1.0）：开关注入。开 = MemoryTraceSink（进程内收集，可丢弃）；
-  //   关 = NoopTraceSink（控制流与开启时一致，仅少 emit 副作用，验收 8）。
+  // Trace is a read-only sidecar, gated by config: enabled = MemoryTraceSink (collected
+  // in-process, discardable); disabled = NoopTraceSink (same control flow, just skips the emit).
   const trace: TraceSink = config.trace.enabled
     ? new MemoryTraceSink()
     : new NoopTraceSink();
 
-  // ★ 唯一装配入口：把散落的 new 收敛进 createKernel（不变量 2 / 验收 2）。
+  // Single assembly point: all the scattered `new`s funnel through createKernel.
   const kernel = createKernel(
     {
       llm: new OpenAiClient({ ...config.llm, retry: config.retry }),
       registry: buildRegistry(config.workflow.responsePriceDropCapPct),
-      // v0.3.2 领域无关薄接缝：执行层依赖包。商品线 / 订单线各为选中的实现（真实 / Mock），
-      // 由上面 switch 按 platform + 凭证齐全统一裁决（凭证缺失两条线一起回退 Mock，NF-2.6）。
+      // Domain-agnostic seam: the execution-layer dependency bundle. Product/order lines each use
+      // whichever implementation was picked above (real or mock — missing credentials fall back
+      // to mock for both lines together).
       stores: { product: store, order: orderStore },
       log,
       ask: cli.ask,
@@ -190,12 +191,12 @@ async function main(): Promise<void> {
     sessionStartIndex,
   );
 
-  await cli.start(kernel); // CLI 只接 Kernel（不再持有 Agent / RollbackService / store）
+  await cli.start(kernel); // CLI only holds the kernel now, not Agent/RollbackService/store directly
 }
 
 /**
- * 脱敏适配器进度信息 → 英文文案（v0.3.0，NF-4.1）。
- * 只透出页码 / 退避 / 续期 / 对账态——绝不带 cursor / cost / token / 原始错误码。
+ * Turns adapter progress info into a scrubbed English message for the UI.
+ * Only surfaces page/backoff/renewal/reconcile state — never cursor/cost/token/raw error codes.
  */
 function progressText(info: ProgressInfo): string {
   switch (info.kind) {
@@ -214,8 +215,8 @@ function progressText(info: ProgressInfo): string {
 }
 
 /**
- * 脱敏订单适配器进度信息 → 英文文案（v0.3.2，NF-4.1）。
- * 只透出页码 / 退避态——绝不带 cursor / cost / token / 原始错误码（不变量 5）。
+ * Turns order adapter progress info into a scrubbed English message for the UI.
+ * Only surfaces page/backoff state — never cursor/cost/token/raw error codes.
  */
 function orderProgressText(info: OrderProgressInfo): string {
   switch (info.kind) {

@@ -5,7 +5,7 @@ import { isDebugEnabled, redactTokens, debugLog } from './debug.js';
 /**
  * Debug 开关 + 脱敏收口测试：
  * - DEBUG_ENABLED 主开关 / SHOPIFY_DEBUG 遗留别名 / 缺省关 / 非法值回退关；
- * - 输出前强制脱敏 access token（NF-3.1，凭证绝不入日志）；
+ * - 输出前强制脱敏 access token；
  * - 关闭时零写流（debugLog 直接 return）。
  */
 
@@ -70,7 +70,7 @@ test('isDebugEnabled：非法值回退关（false / maybe / 空 → false）', (
   }
 });
 
-test('redactTokens：抹掉 shpXX_ 前缀 access token（NF-3.1）', () => {
+test('redactTokens：抹掉 shpXX_ 前缀 access token', () => {
   const redacted = redactTokens('token=shpat_abc123DEF456 rest');
   assert.ok(!redacted.includes('shpat_abc123DEF456'));
   assert.ok(redacted.includes('shp**_REDACTED'));
@@ -83,7 +83,7 @@ test('debugLog：关闭时零写流', () => {
   });
 });
 
-test('debugLog：开启时写 stderr 且脱敏 token（NF-3.1）', () => {
+test('debugLog：开启时写 stderr 且脱敏 token', () => {
   withEnv({ DEBUG_ENABLED: 'true', SHOPIFY_DEBUG: undefined }, () => {
     const out = captureStderr(() => debugLog('leaked shpat_secretTOKEN123 here'));
     assert.ok(out.includes('[DEBUG]'));

@@ -1,5 +1,5 @@
 /**
- * Shopify client_credentials token 获取（v0.2.1 辅助）—— 用 app 的 client_id / client_secret
+ * Shopify client_credentials token 获取 —— 用 app 的 client_id / client_secret
  * 换 Admin API access token，免去手工 curl / 后台复制粘贴。
  *
  * 仅适用于自有 dev store 的 client_credentials 授权（首方 app 直连自己的店）：
@@ -7,15 +7,15 @@
  * 返回 {access_token, scope, expires_in}。这不是面向第三方商户的标准 OAuth 安装流（那需 redirect +
  * 授权码换 token，留待真正多商户场景）。
  *
- * 安全（NF-3.1 / 不变量 4）：client_secret 只进请求 body、access_token 只进返回值——绝不日志化、
+ * 安全：client_secret 只进请求 body、access_token 只进返回值——绝不日志化、
  * 绝不进错误文案。失败只抛脱敏 message（不回显 secret / token / 完整响应）。用 Node 18+ 内置 fetch +
- * AbortSignal.timeout，不引 Shopify SDK（边界与 graphqlClient.ts 一致）。
+ * AbortSignal.timeout，不引 Shopify SDK。
  */
 
 import type { FetchFn } from './graphqlClient.js';
 
 export interface ShopifyTokenResult {
-  /** Admin API access token（client_credentials 授权为 shpua_ 前缀）。绝不日志化（不变量 4 / NF-3.1）。 */
+  /** Admin API access token（client_credentials 授权为 shpua_ 前缀）。绝不日志化。 */
   accessToken: string;
   /** 授权 scope 字符串（空格分隔）。用于核实 read_products / write_products 等是否齐全。 */
   scope: string;
@@ -26,7 +26,7 @@ export interface ShopifyTokenResult {
 export interface FetchTokenOptions {
   shop: string; // <shop>.myshopify.com
   clientId: string; // app 的 client_id（API key）
-  clientSecret: string; // app 的 client_secret——只进 body，绝不日志化（NF-3.1）
+  clientSecret: string; // app 的 client_secret——只进 body，绝不日志化
   timeoutMs?: number; // 默认 10000
   fetchFn?: FetchFn; // 测试注入 stub
 }
@@ -43,7 +43,7 @@ export async function fetchShopifyToken(opts: FetchTokenOptions): Promise<Shopif
   const body = new URLSearchParams({
     grant_type: 'client_credentials',
     client_id: opts.clientId,
-    client_secret: opts.clientSecret, // 只进 body（NF-3.1）
+    client_secret: opts.clientSecret, // 只进 body
   });
   const doFetch = opts.fetchFn ?? fetch;
 
@@ -56,13 +56,13 @@ export async function fetchShopifyToken(opts: FetchTokenOptions): Promise<Shopif
       signal: AbortSignal.timeout(opts.timeoutMs ?? 10000),
     });
   } catch {
-    // 网络断 / 超时：不透出底层错误（可能含 url / 凭证片段），只给脱敏文案（NF-3.1）。
+    // 网络断 / 超时：不透出底层错误（可能含 url / 凭证片段），只给脱敏文案。
     throw new Error('Shopify token request failed (network/timeout)');
   }
 
   const text = await res.text();
   if (!res.ok) {
-    // 4xx/5xx：不回显完整 body（可能含敏感片段），只带状态码（NF-3.1）。
+    // 4xx/5xx：不回显完整 body（可能含敏感片段），只带状态码。
     throw new Error(`Shopify token request rejected (HTTP ${res.status})`);
   }
 
@@ -77,7 +77,7 @@ export async function fetchShopifyToken(opts: FetchTokenOptions): Promise<Shopif
   }
 
   return {
-    accessToken: json.access_token, // 只进返回值，绝不日志化（不变量 4）
+    accessToken: json.access_token, // 只进返回值，绝不日志化
     scope: typeof json.scope === 'string' ? json.scope : '',
     expiresIn: typeof json.expires_in === 'number' ? json.expires_in : 0,
   };

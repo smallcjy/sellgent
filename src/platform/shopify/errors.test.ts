@@ -9,7 +9,7 @@ import {
 } from './errors.js';
 
 /**
- * Shopify 双层错误 → 五分类 + 三态测（v0.2.1，验收 13 / 14 / 15 / 16）。
+ * Shopify 双层错误 → 五分类 + 三态测。
  * 覆盖：顶层 鉴权 / THROTTLED / 语法、mutation userErrors、响应畸形、5xx 各归正确分类 / 三态；
  * 断言脱敏 message 不含 token。
  */
@@ -37,24 +37,24 @@ test('classifyTopLevelErrors：无法识别 → unknown', () => {
   assert.equal(c.kind, 'unknown');
 });
 
-// ── v0.3.0：长尾错误码完整归类（§4.3 / 验收 V-18，枚举已用 api-doc-browser 核对官方文档）──
+// ── 长尾错误码完整归类 ──
 
-test('classifyTopLevelErrors：INTERNAL_SERVER_ERROR → retryable（§1.1 本版补）', () => {
+test('classifyTopLevelErrors：INTERNAL_SERVER_ERROR → retryable', () => {
   const c = classifyTopLevelErrors([{ message: 'oops', extensions: { code: 'INTERNAL_SERVER_ERROR' } }]);
   assert.equal(c.kind, 'retryable');
 });
 
-test('classifyTopLevelErrors：MAX_COST_EXCEEDED → invalid_request（重试无意义，§1.1）', () => {
+test('classifyTopLevelErrors：MAX_COST_EXCEEDED → invalid_request（重试无意义）', () => {
   const c = classifyTopLevelErrors([{ message: 'too big', extensions: { code: 'MAX_COST_EXCEEDED' } }]);
   assert.equal(c.kind, 'invalid_request');
 });
 
-test('classifyTopLevelErrors：SHOP_INACTIVE → auth（账户级停用，§1.1）', () => {
+test('classifyTopLevelErrors：SHOP_INACTIVE → auth（账户级停用）', () => {
   const c = classifyTopLevelErrors([{ message: 'shop inactive', extensions: { code: 'SHOP_INACTIVE' } }]);
   assert.equal(c.kind, 'auth');
 });
 
-test('classifyTopLevelErrors：未知 extensions.code → unknown + 透出脱敏 code（NF-3.2 / 验收 V-18）', () => {
+test('classifyTopLevelErrors：未知 extensions.code → unknown + 透出脱敏 code', () => {
   const c = classifyTopLevelErrors([{ message: 'm', extensions: { code: 'WHATEVER_NEW_CODE' } }]);
   assert.equal(c.kind, 'unknown');
   assert.match(c.message, /WHATEVER_NEW_CODE/); // 脱敏后透出原始 code 供 trace
@@ -76,7 +76,7 @@ test('classifyTopLevelErrors：超长未知 code → 截断 64 字符（防夹�
   assert.equal(codePart.length, 64);
 });
 
-test('classifyTopLevelErrors：ACCESS_DENIED 仍归 auth（§1.1：非 UNAUTHORIZED）', () => {
+test('classifyTopLevelErrors：ACCESS_DENIED 仍归 auth（非 UNAUTHORIZED）', () => {
   const c = classifyTopLevelErrors([{ extensions: { code: 'ACCESS_DENIED' } }]);
   assert.equal(c.kind, 'auth');
 });
@@ -155,7 +155,7 @@ test('classifyShopifyWrite：userErrors 空数组但无其他业务字段 → ex
 
 test('classifyShopifyWrite：mutation payload 连 userErrors 键都没有 → unknown（真正结构异常，绝不乐观）', () => {
   // 与上面那条区分：这里模拟真正的半截/异常响应——mutation 字段存在但连 userErrors 键都没有，
-  // 无法判定是否跑过业务校验。hasExpectedField 的兜底分支仍要拦住这种情形（不变量 3 未被这次修复丢弃）。
+  // 无法判定是否跑过业务校验。hasExpectedField 的兜底分支仍要拦住这种情形。
   const body = JSON.stringify({ data: { someMutation: {} } });
   const o = classifyShopifyWrite(200, body);
   assert.equal(o.status, 'unknown');
@@ -169,7 +169,7 @@ test('classifyShopifyWrite：reason 脱敏不含 token（NF-3.1）', () => {
   assert.ok(!o.reason.includes(TOKEN));
 });
 
-// ── v0.2.2：列表分页解析 + PartialFetchError ──────────────────────────────
+// ── 列表分页解析 + PartialFetchError ──────────────────────────────
 
 /** 一个含 products.nodes + pageInfo 的列表响应 body。 */
 function listBody(opts: { nodes?: unknown[]; hasNextPage?: boolean; endCursor?: string | null } = {}): string {
@@ -242,5 +242,5 @@ test('PartialFetchError：带计数 / 页码脱敏信息，message 不含 cursor
   assert.equal(err.name, 'PartialFetchError');
   assert.match(err.message, /42/);
   assert.match(err.message, /page 3/);
-  assert.ok(!/cursor|gid:\/\//i.test(err.message)); // 绝不带 cursor 原始值（NF-5.1）
+  assert.ok(!/cursor|gid:\/\//i.test(err.message)); // 绝不带 cursor 原始值
 });

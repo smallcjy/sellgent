@@ -345,7 +345,7 @@ test('部分成功：store 报错 → 该条 failed，其余 rolledback、各自
   await cleanup();
 });
 
-// ── v0.0.6 回滚分级（逆向写复用同一定级 + 策略 + 硬门，不变量 5）──
+// ── 回滚分级：逆向写复用同一定级 + 策略 + 硬门 ──
 
 import { makeLenientPolicy } from './policy.js';
 
@@ -510,7 +510,7 @@ test('验收9 不可逆 → 记 refused、零逆向写（store.setPrice 调用�
   // 不可逆：refused 计入 skipped，零还原、零逆向写。
   assert.equal(r.skipped, 1);
   assert.equal(r.rolledback, 0);
-  assert.equal(store.setPriceCalls, baseCalls); // 回滚阶段未再调 setPrice（零逆向写，不变量 6）
+  assert.equal(store.setPriceCalls, baseCalls); // 回滚阶段未再调 setPrice（零逆向写）
   assert.ok(ui.events.some((e) => /irreversible/i.test(e)));
   const logs = await readLog();
   assert.equal(logs[logs.length - 1].status, 'refused');
@@ -553,7 +553,7 @@ test('验收11 逆向写超时 → 记 unknown + 提示人工核对，不污染�
   await cleanup();
 });
 
-// ── v0.3.2 MOAT：履约不可逆 → 回滚被安全拒绝（验收 V-10 / 不变量 1 / NF-1.2）──
+// ── 履约不可逆 → 回滚被安全拒绝 ──
 
 import { MockOrderStore } from '../mock/mockOrderStore.js';
 
@@ -625,7 +625,7 @@ test('V-10 履约回滚被拒：记 refused、零 fulfillOrder、before===after�
   // refused 计入 skipped，零还原、零逆向写。
   assert.equal(r.skipped, 1);
   assert.equal(r.rolledback, 0);
-  assert.equal(orderStore.fulfillCalls, 0); // ★ 回滚阶段零 fulfillOrder（无 fulfillmentCancel，零平台副作用）
+  assert.equal(orderStore.fulfillCalls, 0); // 回滚阶段零 fulfillOrder（无 fulfillmentCancel，零平台副作用）
   assert.ok(orderStore.isReversibleCalls >= 1); // 经适配器判定（真相源）
   assert.ok(ui.events.some((e) => /irreversible/i.test(e)));
   const logs = await readLog();
@@ -673,7 +673,7 @@ test('V-10 无订单 store 兜底：履约条目仍被拒（fail-closed 偏严�
   await cleanup();
 });
 
-// ── v0.5.1 MOAT：create_product 不可逆 → 回滚被安全拒绝（任务 7 / 不变量 1 / NF-1.3）──
+// ── create_product 不可逆 → 回滚被安全拒绝 ──
 
 test('CP6 create_product 回滚被拒：记 refused、零逆向写、before===after、提示 irreversible', async () => {
   const store = new MockProductStore();
@@ -692,7 +692,7 @@ test('CP6 create_product 回滚被拒：记 refused、零逆向写、before===af
       name: 'create_product',
       args: { title: 'New Product', variants: [{ price: 15 }] },
     },
-    before: { entity: 'none' }, // 创造场景无 before（NF-1.2 可区分标记）
+    before: { entity: 'none' }, // 创造场景无 before（可区分标记）
     after: { id: created.id, title: created.title, price: created.price },
     status: 'executed',
   };

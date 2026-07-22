@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { resolveCtrlCAction, isAbortError } from './interrupt.js';
 
-// ── resolveCtrlCAction：双击三态（实现计划 §4.5 / 验收 4）──
+// ── resolveCtrlCAction：双击三态 ──
 
 test('运行中第一次 Ctrl+C → cancel-run（取消当前指令）', () => {
   const action = resolveCtrlCAction(
@@ -58,7 +58,7 @@ test('边界：恰好等于窗口 → exit（含等号）', () => {
   assert.equal(action, 'exit');
 });
 
-// ── isAbortError：abort 消歧（实现计划 §4.2）──
+// ── isAbortError：abort 消歧 ──
 
 test('isAbortError：AbortError name → true', () => {
   const err = new DOMException('Aborted', 'AbortError');

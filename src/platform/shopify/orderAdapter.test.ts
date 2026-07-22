@@ -7,7 +7,7 @@ import type { Clock } from './costThrottle.js';
 import { PartialFetchError } from './errors.js';
 
 /**
- * ShopifyOrderAdapter 单测（v0.3.2 CP4）：注入 stub fetch，无真实网络。
+ * ShopifyOrderAdapter 单测：注入 stub fetch，无真实网络。
  * 覆盖：getOrder / listOrders 解析、过滤下推、履约 executed / userErrors→failed / 幂等拒绝、
  * 履约超时 → UnknownWriteError（至多一次）、分页中途失败 → PartialFetchError、isReversible。
  */
@@ -97,7 +97,7 @@ test('getOrder：成功路径解析为领域 Order（id/status/lineItems/fulfill
   const { fetchFn } = recordingFetch([{ status: 200, body: orderResponse() }]);
   const adapter = new ShopifyOrderAdapter(makeOpts(fetchFn));
   const o = (await adapter.getOrder('1'))!;
-  assert.equal(o.id, '1'); // 朴素 id，不暴露 GID（不变量 5）
+  assert.equal(o.id, '1'); // 朴素 id，不暴露 GID
   assert.equal(o.name, '#1001');
   assert.equal(o.status, 'unfulfilled'); // 抽象枚举
   assert.equal(o.total.amount, '99.00');
@@ -272,7 +272,7 @@ test('token 不泄露：错误 message 不含 token（NF-3.1）', async () => {
   await assert.rejects(() => adapter.getOrder('1'), (e: Error) => !e.message.includes(TOKEN));
 });
 
-// ── v0.4.1 token 续期补齐（§4.4 / NF-1.1~1.3，对齐 adapter.test.ts:467-527 商品线形态）──────
+// ── token 续期补齐：对齐商品线 adapter.test.ts 的测试形态 ──────
 
 const ACCESS_DENIED_BODY = JSON.stringify({
   errors: [{ message: 'access denied', extensions: { code: 'ACCESS_DENIED' } }],
@@ -294,7 +294,7 @@ test('V-11：读鉴权失败 → 续期一次 → 用新 token 重试 getOrder �
   );
   const o = await adapter.getOrder('1');
   assert.equal(o?.id, '1');
-  assert.equal(renewCalls, 1); // 单次调用只续期一次（不变量 3）
+  assert.equal(renewCalls, 1); // 单次调用只续期一次（防止死循环）
   assert.equal(calls.length, 2); // 鉴权失败 1 次 + 续期后重试 1 次
 });
 

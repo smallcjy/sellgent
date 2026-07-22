@@ -19,8 +19,8 @@ import type { RiskThresholds } from './gate.js';
 import { UnknownWriteError } from '../platform/writeOutcome.js';
 
 /**
- * 宽松阈值：把高危 / 硬门阈值拉到 >1，使既有 v0.0.3/v0.0.5 用例里的写都不触发上调 / 硬门，
- * 行为等价于 v0.0.5（写 = medium = 单 y/N）。v0.0.6 新增的分级用例另用 spec 默认阈值。
+ * 宽松阈值：把高危 / 硬门阈值拉到 >1，使既有用例里的写都不触发上调 / 硬门，
+ * 行为等价于「写 = medium = 单 y/N」。新增的分级用例另用默认阈值。
  */
 const RELAXED_THRESHOLDS: RiskThresholds = {
   priceDropHighPct: 9,
@@ -93,7 +93,7 @@ async function setup(opts: {
   script: Array<{ text?: string; toolCalls?: ToolCall[] }>;
   ask?: (p: string) => Promise<string>;
   maxRounds?: number;
-  /** 可选自定义 store（v0.1.2：注入抛 UnknownWriteError 的桩，测 unknown 记录点）。 */
+  /** 可选自定义 store：注入抛 UnknownWriteError 的桩，测 unknown 记录点。 */
   store?: import('../domain/productStore.js').ProductStore;
 }) {
   const store = opts.store ?? new MockProductStore();
@@ -205,7 +205,7 @@ test('商品不存在：写操作不执行，日志 failed', async () => {
   await cleanup();
 });
 
-// ── v0.1.2：确认后写超时 → 记 unknown 增量分支（验收 6 / 11 / NF-1.4）──
+// ── 确认后写超时 → 记 unknown 增量分支 ──
 
 test('确认后写超时 → 记 unknown、after 标 unconfirmed、不重试、LLM 不收到「已改好」', async () => {
   // 包装 MockProductStore：get 走正常（确认前查到真实 before），setPrice 抛 UnknownWriteError。
@@ -231,16 +231,16 @@ test('确认后写超时 → 记 unknown、after 标 unconfirmed、不重试、L
   });
   const r = await agent.runTurn(agent.createSession(), '把 SKU12345 改成 49');
   assert.equal(r.stopReason, 'completed'); // 内核不崩，安全收尾
-  assert.equal(setPriceCalls, 1); // 不自动重试（不变量 4）
+  assert.equal(setPriceCalls, 1); // 不自动重试
   const logs = await readLog();
   assert.equal(logs.length, 1);
   assert.equal(logs[0].status, 'unknown');
-  assert.deepEqual(logs[0].before, { price: 59, stock: 120 }); // 写前真实值（NF-1.6）
+  assert.deepEqual(logs[0].before, { price: 59, stock: 120 }); // 写前真实值
   assert.equal((logs[0].after as { price: number }).price, 49); // after=目标值
   assert.equal((logs[0].after as { unconfirmed?: boolean }).unconfirmed, true);
   const toolResults = ui.events.filter((e) => e.startsWith('result:update_price:'));
   assert.ok(toolResults.some((e) => /may or may not/i.test(e)));
-  assert.ok(!toolResults.some((e) => /Executed/.test(e))); // 绝不报「已改好」（不变量 3）
+  assert.ok(!toolResults.some((e) => /Executed/.test(e))); // 绝不报「已改好」
   await cleanup();
 });
 
@@ -356,7 +356,7 @@ test('验收1 一轮多查询：结果各对应正确商品、id 不串号、无
   const history = agent.createSession();
   const r = await agent.runTurn(history, '看看三个商品');
   assert.equal(r.stopReason, 'completed');
-  // 每个 id 都有且仅有一条 tool 结果，内容对应正确商品（不串号 NF-2.1）。
+  // 每个 id 都有且仅有一条 tool 结果，内容对应正确商品（不串号）。
   const msgs = history.all() as any[];
   const byId = new Map(
     msgs.filter((m) => m.role === 'tool').map((m) => [m.tool_call_id, m.content]),
@@ -411,7 +411,7 @@ test('验收2/7 批量改价 approve all：汇总含旧→新、各落地、各�
     ask: async (p) => { askLog.push(p); return 'a'; },
   });
   await agent.runTurn(agent.createSession(), '三个都降到 39');
-  // 汇总披露：批量 prompt 含每项旧值→新值（NF-1.1）。
+  // 汇总披露：批量 prompt 含每项旧值→新值。
   assert.equal(askLog.length, 1); // 一次批量汇总
   assert.match(askLog[0], /59.*→.*39/);
   assert.match(askLog[0], /129.*→.*39/);
@@ -496,7 +496,7 @@ test('验收5 部分失败不污染：某项商品不存在，其余落地、各
   assert.equal(byArgs.get('SKU12345'), 'executed');
   assert.equal(byArgs.get('SKU24680'), 'executed');
   assert.equal(byArgs.get('NOPE'), 'failed'); // 失败项独立留痕
-  // 失败项回写明确错误，且每个 id 都有结果（NF-2.1）。
+  // 失败项回写明确错误，且每个 id 都有结果。
   const byId = new Map(
     (history.all() as any[])
       .filter((m) => m.role === 'tool')
@@ -539,7 +539,7 @@ test('验收6 读写混合分区：读并行、写串行确认、无并行写、
       ask: async () => 'a',
     });
     await agent.runTurn(agent.createSession(), '查两个并都改价');
-    assert.equal(overlapDetected, false); // 无并行写（NF-1.2 / NF-5.2）
+    assert.equal(overlapDetected, false); // 无并行写
     assert.equal((await store.get('SKU12345'))!.price, 39);
     assert.equal((await store.get('SKU67890'))!.price, 39);
     const logs = await readLog();
@@ -571,15 +571,15 @@ test('验收7 门控不被批量破坏：cancel 时写 handler 零调用（无�
       ask: async () => 'c', // 整批取消
     });
     await agent.runTurn(agent.createSession(), '都别改');
-    assert.equal(writeCalls, 0); // 未确认 → store 写零次（不变量 1）
+    assert.equal(writeCalls, 0); // 未确认 → store 写零次
     await cleanup();
   } finally {
     MockProductStore.prototype.setPrice = origSetPrice;
   }
 });
 
-// ── v0.0.5 中断检查点（验收 1/2/3/4）──
-// 用可注入 AbortController 手动 abort，等价"用户此刻按了 Ctrl+C"，不依赖真实 SIGINT 时序（NF-5.1）。
+// ── 中断检查点 ──
+// 用可注入 AbortController 手动 abort，等价"用户此刻按了 Ctrl+C"，不依赖真实 SIGINT 时序。
 
 /** 灵活装配：可注入自定义 LLM 客户端 + ask 桩，返回 agent/store/readLog/cleanup。 */
 async function setupCustom(opts: {
@@ -629,7 +629,7 @@ test('验收1 请求中中断：chat 抛 AbortError → stopReason=aborted、不
 
   const r = await agent.runTurn(agent.createSession(), 'do something', controller.signal);
   assert.equal(r.stopReason, 'aborted');
-  assert.equal(llm.calls, 1); // 取消不重试：chat 只被调用一次（NF-2.2）
+  assert.equal(llm.calls, 1); // 取消不重试：chat 只被调用一次
   assert.equal((await readLog()).length, 0); // 没走到任何写
   assert.equal((await store.get('SKU12345'))!.price, 59); // store 零改动
   assert.ok(ui.events.some((e) => e.includes('Interrupted; stopped safely')));
@@ -665,7 +665,7 @@ test('验收2 写落地前中断不切单次写：第1项 executed、第2项 can
 
   const r = await agent.runTurn(agent.createSession(), 'mark down both', controller.signal);
   assert.equal(r.stopReason, 'aborted');
-  // 第1项完整落地，第2项完全未落地（不切单次写，NF-1.1）。
+  // 第1项完整落地，第2项完全未落地（不切单次写）。
   assert.equal((await store.get('SKU12345'))!.price, 39);
   assert.equal((await store.get('SKU67890'))!.price, 129); // 未动
   const logs = await readLog();
@@ -684,7 +684,7 @@ test('验收3 确认中中断不伪造确认：ask 被调时 abort 并返回空 
   // 单写退化为 confirmOperation：ask 被调用时 abort（模拟确认等待中按 Ctrl+C），返回空 → 非 y。
   const ask = async (): Promise<string> => {
     controller.abort();
-    return ''; // 空 → confirmOperation 视为取消（NF-1.2）
+    return ''; // 空 → confirmOperation 视为取消
   };
   const { agent, store, readLog, cleanup } = await setupCustom({ llm, ask });
 

@@ -6,7 +6,7 @@ import type { ThrottleStatus } from './cost.js';
 import type { Product } from '../../domain/product.js';
 
 /**
- * 只读批动态并发池（v0.2.2，§4.4 / NF-4.1 / 验收 11）。确定性，无网络。
+ * 只读批动态并发池测试。确定性，无网络。
  * 覆盖：pickConcurrency 随水位分档、补位池上限内调度、单项失败隔离、结果按 id 对齐。
  */
 

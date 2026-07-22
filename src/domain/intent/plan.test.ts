@@ -7,7 +7,7 @@ import { planBulkAction } from './plan.js';
 import type { Candidate } from './types.js';
 
 /**
- * 拆解纯函数对拍（v0.3.1，§4.3 / V-04）+ 领域层零写能力 grep 断言（V-02）。
+ * 拆解纯函数对拍 + 领域层零写能力 grep 断言。
  */
 
 const CANDIDATES: Candidate[] = [
@@ -43,18 +43,18 @@ test('planBulkAction 空候选 → 空调用序列', () => {
 });
 
 /**
- * V-02 硬断言：领域层 intent 目录绝不引用 store 写方法 / 平台 client / 网络。
+ * 硬断言：领域层 intent 目录绝不引用 store 写方法 / 平台 client / 网络。
  * 静态扫源码（含本测自身，但本测只在字符串里出现关键字，需排除注释/字符串——
  * 改为只扫实现文件 filter.ts / plan.ts / types.ts / findProducts.ts）。
  */
-test('V-02：领域层 intent 实现文件无 store 写方法 / 网络调用', async () => {
+test('领域层 intent 实现文件无 store 写方法 / 网络调用', async () => {
   const dir = dirname(fileURLToPath(import.meta.url));
   const files = ['filter.ts', 'plan.ts', 'types.ts', 'findProducts.ts'];
   const forbidden = [/\.setPrice\(/, /\.setStock\(/, /\.adjustStock\(/, /gqlPost/, /\bfetch\(/];
   for (const f of files) {
     const src = await readFile(resolve(dir, f), 'utf-8');
     for (const re of forbidden) {
-      assert.ok(!re.test(src), `${f} 不应含 ${re}（领域层零写能力，不变量 1）`);
+      assert.ok(!re.test(src), `${f} 不应含 ${re}（领域层零写能力）`);
     }
   }
 });

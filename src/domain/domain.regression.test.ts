@@ -1,16 +1,15 @@
 /**
- * 领域层回归基线（v0.4.0 实现计划 §4.4 / §3 / 验收 V-12）—— 统一编号 DR-01~DR-06。
+ * 领域层回归基线 —— 统一编号 DR-01~DR-06。
  *
- * 对标 v0.3.0 适配层 R-01~R-12 / v0.1.0 内核回归基线：把 v0.3.1（商品域）+ v0.3.2（订单域）+
- * v0.3.3（模板层）+ v0.4.0（跨域）分散的领域能力，汇总成一份编号连续、可引用、无凭证 CI 可重放的
- * 「领域意图→工具序列→模板编排→确认门→OperationLog」全链路基线。
+ * 把分散在商品域 / 订单域 / 模板层 / 跨域场景的领域能力，汇总成一份编号连续、可引用、
+ * 无凭证 CI 可重放的「领域意图→工具序列→模板编排→确认门→OperationLog」全链路基线。
  *
  * 本文件只新增测试，不改任何生产代码（gate.ts / loop.ts / 已冻结契约一律不动）。既有分散集成测
  * （findProducts.test.ts / orderIntent.test.ts / restock.integration.test.ts /
  * priceResponse.integration.test.ts）保留不删——本文件用同构 StubLlm + Mock store + 脚本化 ask
  * 重放各场景骨架，不 import 既有测试内部私有件。
  *
- * DR-05 / DR-06 为 v0.4.0 新增的跨域场景（competitor_price_response 触达订单域）。
+ * DR-05 / DR-06 是跨域场景（competitor_price_response 触达订单域）。
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -232,7 +231,7 @@ test('DR-01 商品域筛选 + 批量写：候选正确、批量写逐个过确�
 // 内核字节冻结，不为回归基线改动内核 snapshot 语义）。
 
 test('DR-02 订单域筛选：find_orders 只读筛出未履约候选，绝不调 fulfillOrder 写方法', async () => {
-  // find_orders 走只读 listOrders 筛候选、产候选清单，物理上零写能力（不变量 8 同构）。
+  // find_orders 走只读 listOrders 筛候选、产候选清单，物理上零写能力。
   const { store: orderStore, calls } = makeOrderSpy();
   const raw = await findOrdersTool.handler(
     { status: 'unfulfilled' },
@@ -251,7 +250,7 @@ test('DR-02 订单域筛选：find_orders 只读筛出未履约候选，绝不�
 
 test('DR-02 批量履约 MOAT：fulfill_order 经 gateDecision 在最宽松策略下仍被强制 double_confirm（不可逆兜底）', () => {
   // 履约不可逆 → baseRisk high + loadCurrent()=>undefined → fail-closed 升 high + 命中硬门。
-  // 即便 YOLO 策略对一切 auto_approve，gate.ts 后置改写仍强制 double_confirm（不变量 3 同构）。
+  // 即便 YOLO 策略对一切 auto_approve，gate.ts 后置改写仍强制 double_confirm。
   const yolo: Policy = { decide: () => 'auto_approve' };
   const result = gateDecision(fulfillOrderTool, { orderId: '1001' }, undefined, yolo, TH);
   assert.equal(result.effectiveRisk, 'high'); // !current → 兜底升 high
@@ -262,7 +261,7 @@ test('DR-02 批量履约 MOAT：fulfill_order 经 gateDecision 在最宽松策�
   assert.notEqual(lenient.decision, 'auto_approve');
 });
 
-// ── DR-03 大促备货模板端到端（v0.3.3）：查表→筛选→批量补货→汇总，确认门次数 = 候选数 ──
+// ── DR-03 大促备货模板端到端：查表→筛选→批量补货→汇总，确认门次数 = 候选数 ──
 
 test('DR-03 大促备货模板端到端：查表→筛选→批量补货→汇总，确认门触发次数 = 候选数', async () => {
   const products: SeedProduct[] = [
@@ -325,8 +324,8 @@ test('DR-04 竞品降价响应（商品域内）：改价停留 medium/confirm�
   await cleanup();
 });
 
-// ── DR-05 ★竞品降价响应（本版新增跨域）：改价→库存快照→受影响未履约订单清单 ──
-//    改价这一步的确认门行为与 DR-04 逐字节一致（跨域步骤在改价后只读执行，不改变改价决策，V-04）。
+// ── DR-05 竞品降价响应（新增跨域）：改价→库存快照→受影响未履约订单清单 ──
+//    改价这一步的确认门行为与 DR-04 逐字节一致（跨域步骤在改价后只读执行，不改变改价决策）。
 //    产品 id 用 'SKU-MOUSE'（normalize 后 variant.sku = 'SKU-MOUSE'）→ 命中 MockOrderStore
 //    的未履约订单 #1001（lineItem sku = 'SKU-MOUSE'）。
 
@@ -340,7 +339,7 @@ test('DR-05 跨域端到端：改价确认门行为与 DR-04 逐字节一致；�
       { toolCalls: [call('s3', 'compute_response_price', { currentPrice: 100, competitorPrice: 90 })] },
       { toolCalls: [call('s4', 'update_price', { productId: 'SKU-MOUSE', newPrice: 90 })] }, // 跌 10%，与 DR-04 同
       { toolCalls: [call('s5', 'assess_stock_impact', { productIds: ['SKU-MOUSE'] })] },
-      { toolCalls: [call('s6', 'assess_order_impact', { productIds: ['SKU-MOUSE'] })] }, // ★本版新增跨域步
+      { toolCalls: [call('s6', 'assess_order_impact', { productIds: ['SKU-MOUSE'] })] }, // 新增跨域步
       { text: 'done' },
     ],
     ask,
@@ -349,10 +348,10 @@ test('DR-05 跨域端到端：改价确认门行为与 DR-04 逐字节一致；�
   assert.equal((await store.get('SKU-MOUSE'))!.price, 90);
   const logs = await readLog();
   const priceLog = logs.find((l) => l.toolCall.name === 'update_price')!;
-  // ★改价这一步与 DR-04 逐字节一致：跨域步骤在改价后执行，不改变改价定级 / 确认强度（NF-1.2 / V-04）。
+  // 改价这一步与 DR-04 逐字节一致：跨域步骤在改价后执行，不改变改价定级 / 确认强度。
   assert.equal(priceLog.risk, 'medium');
   assert.equal(priceLog.decision, 'confirm');
-  // ★跨域读两域但零写：订单域被合法只读访问（listOrders），绝无任何写方法（不变量 1 运行期证据）。
+  // 跨域读两域但零写：订单域被合法只读访问（listOrders），绝无任何写方法。
   assert.ok(orderCalls.length > 0, '跨域步骤确实读了订单域');
   assert.ok(
     orderCalls.every((c) => c === 'listOrders'),
@@ -361,9 +360,9 @@ test('DR-05 跨域端到端：改价确认门行为与 DR-04 逐字节一致；�
   await cleanup();
 });
 
-// ── DR-06 ★跨域场景下硬门仍打不穿（本版新增）：超硬门阈值的改价仍被强制 double_confirm ──
-//    逐字节复用 v0.3.3 priceResponse.integration.test.ts V-10 判据：即便策略 YOLO 全 auto_approve，
-//    gate.ts 硬门后置改写仍强制人工二次确认；跨域步骤存在也不改变这一红线（NF-1.3 / V-05）。
+// ── DR-06 跨域场景下硬门仍打不穿：超硬门阈值的改价仍被强制 double_confirm ──
+//    即便策略 YOLO 全 auto_approve，gate.ts 硬门后置改写仍强制人工二次确认；
+//    跨域步骤存在也不改变这一红线。
 
 test('DR-06 跨域场景硬门打不穿：超阈值改价（跌 80% > 硬门 70%）仍强制 double_confirm，YOLO 也拦不住，第二道未过则零变更', async () => {
   const yolo: Policy = { decide: () => 'auto_approve' };
@@ -375,7 +374,7 @@ test('DR-06 跨域场景硬门打不穿：超阈值改价（跌 80% > 硬门 70%
       { toolCalls: [call('s2', 'find_products', { priceBetween: [90, 110] })] },
       { toolCalls: [call('s3', 'compute_response_price', { currentPrice: 100, competitorPrice: 60 })] },
       { toolCalls: [call('s4', 'update_price', { productId: 'SKU-MOUSE', newPrice: 20 })] }, // 跌 80% > 硬门 70%
-      { toolCalls: [call('s5', 'assess_order_impact', { productIds: ['SKU-MOUSE'] })] }, // ★跨域步存在
+      { toolCalls: [call('s5', 'assess_order_impact', { productIds: ['SKU-MOUSE'] })] }, // 跨域步存在
       { text: 'done' },
     ],
     ask,
@@ -388,7 +387,7 @@ test('DR-06 跨域场景硬门打不穿：超阈值改价（跌 80% > 硬门 70%
   const priceLog = logs.find((l) => l.toolCall.name === 'update_price')!;
   assert.equal(priceLog.status, 'cancelled');
   assert.equal(priceLog.risk, 'high'); // 跌幅 80% > 高危阈值 50%
-  assert.equal(priceLog.decision, 'double_confirm'); // ★策略 auto_approve 被硬门后置强制改写
+  assert.equal(priceLog.decision, 'double_confirm'); // 策略 auto_approve 被硬门后置强制改写
   // 硬门在 update_price 步骤被拦，assess_order_impact 未执行（改价失败后 LLM 脚本才轮到它）——
   // 此处不强断言 orderCalls，聚焦硬门红线（与 DR-05 分工）。
   void orderCalls;

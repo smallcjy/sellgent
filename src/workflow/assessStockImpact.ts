@@ -2,14 +2,14 @@ import { z } from 'zod';
 import type { Tool } from '../tools/registry.js';
 
 /**
- * 只读工具 assess_stock_impact（v0.3.3 实现计划 checkpoint 4）。
+ * 只读工具 assess_stock_impact。
  *
  * 用途：在用户对一批商品做改价 / 改库存决策前，只读地展示这些商品的当前库存快照，
- * 让用户看清「受影响商品」的现状。**绝不修改库存，也绝不涉及订单**——只评估商品域
- * 内的库存现状，不做订单履约影响评估（范围收窄的硬约束）。
+ * 让用户看清「受影响商品」的现状。绝不修改库存，也绝不涉及订单——只评估商品域
+ * 内的库存现状，不做订单履约影响评估。
  *
- * 结构红线（同 find_products 的不变量 1）：handler 只调 stores.product.get（只读），
- * 绝不访问 stores 上的 order 字段、绝不出现 setPrice / setStock / adjustStock 等写方法。
+ * handler 只调 stores.product.get（只读），绝不访问 stores 上的 order 字段、
+ * 绝不出现 setPrice / setStock / adjustStock 等写方法。
  */
 
 const argsSchema = z.object({
@@ -25,7 +25,7 @@ type StockSnapshot =
 
 export const assessStockImpactTool: Tool<Args> = {
   name: 'assess_stock_impact',
-  kind: 'read', // ★只读：走 executeRead 不确认；结构上无写能力（handler 只调 product.get）
+  kind: 'read', // read-only: goes through executeRead without confirmation; handler only calls product.get
   baseRisk: 'low',
   description:
     'Read-only: show the current stock snapshot for a given list of product ids, so you can see ' +
@@ -48,8 +48,8 @@ export const assessStockImpactTool: Tool<Args> = {
   async handler(args, stores) {
     const snapshots: StockSnapshot[] = await Promise.all(
       args.productIds.map(async (id): Promise<StockSnapshot> => {
-        const p = await stores.product.get(id); // 只读；结构上够不到订单适配边界
-        if (!p) return { id, found: false }; // 查不到 ≠ 库存 0，显式区分（安全降级）
+        const p = await stores.product.get(id); // 只读；够不到订单适配边界
+        if (!p) return { id, found: false }; // 查不到 ≠ 库存 0，显式区分
         return { id: p.id, title: p.title, stock: p.stock, found: true };
       }),
     );

@@ -23,10 +23,10 @@ import { Spinner } from './spinner.js';
 import { RawInput } from './rawInput.js';
 import { InputHistory } from './lineEditor.js';
 
-/** 跨重启输入历史召回上限（P1，NF-4.2）：读入的历史行数上限，避免历史文件无界增长拖慢启动。 */
+/** 跨重启输入历史召回上限：读入的历史行数上限，避免历史文件无界增长拖慢启动。 */
 const MAX_PERSISTED_HISTORY_LINES = 100;
 
-/** CLI 交互层：raw-mode 自绘输入（闭合框 + 历史）、展示关键步骤、接确认（NF-4.1）。 */
+/** CLI 交互层：raw-mode 自绘输入（闭合框 + 历史）、展示关键步骤、接确认。 */
 export class Cli {
   /** Raw-mode 自绘输入器（替代 readline）：闭合输入框 + 内联确认，Ctrl+C 经既有裁决逻辑。 */
   private readonly input = new RawInput();
@@ -34,17 +34,17 @@ export class Cli {
   private readonly history = new InputHistory();
   /** 本轮是否已通过流式 delta 打印过文字（用于避免重复整段打印）。 */
   private streamed = false;
-  /** 当前在跑指令的取消源（v0.0.5）：每轮重建、turn 结束清空，避免陈旧 signal 污染（§4.5）。 */
+  /** 当前在跑指令的取消源：每轮重建、turn 结束时清空，避免陈旧 signal 污染下一轮。 */
   private controller: AbortController | null = null;
-  /** 本次会话新敲的输入行（P1 跨重启持久化用，退出前批量追加，§4.5 / NF-4.2）。 */
+  /** 本次会话新敲的输入行（跨重启持久化用，退出前批量追加）。 */
   private newInputLines: string[] = [];
-  /** LLM 等待指示器（display-only）：turn 开始起转，首个输出 / 工具调用 / 通知到达即停（NF-4.1）。 */
+  /** LLM 等待指示器（display-only）：turn 开始起转，首个输出 / 工具调用 / 通知到达即停。 */
   private readonly spinner = new Spinner();
 
   /**
    * @param exitWindowMs Ctrl+C 双击退出窗口（毫秒，默认 1000）。
-   * @param historyFile （P1，可选）跨重启输入历史文件路径。传入则启动时读入方向键历史，
-   *   退出前追加本次会话新输入；不传则历史只存在于本次进程内存（P0 行为，NF-4.2）。
+   * @param historyFile （可选）跨重启输入历史文件路径。传入则启动时读入方向键历史，
+   *   退出前追加本次会话新输入；不传则历史只存在于本次进程内存。
    *   只存用户敲的原始指令文本，不含 LLM 输出 / 工具结果 / 凭证；使用者需确保该路径已 gitignore。
    */
   constructor(
@@ -52,7 +52,7 @@ export class Cli {
     private readonly historyFile?: string,
   ) {}
 
-  /** 关键步骤对用户可见（NF-4.1）。注入到 Agent.deps.ui。 */
+  /** 关键步骤对用户可见。注入到 Agent.deps.ui。 */
   buildUI(): AgentUI {
     return {
       // 流式文字增量：不换行、边到边输出。首个 delta 前停等待动画并打前缀。
@@ -79,14 +79,14 @@ export class Cli {
         const label = this.formatArgs(args);
         const suffix = label ? dim(` (${label})`) : '';
         console.log(`\n${green(glyph.toolCall)} ${bold(name)}${suffix}`);
-        // 履约不可逆：在确认门弹出前，先给一个显眼的一次性警示（display-only，不改控制流）。
+        // 履约不可逆：确认门弹出前先给一个显眼的一次性警示。
         if (name === 'fulfill_order') {
           console.log(this.fulfillmentWarning(args));
         }
       },
       onToolResult: (name, summary) => {
         this.spinner.stop();
-        // 订单类工具结果尝试英文友好呈现；无法解析则回退原样（display-only，NF-4.1）。
+        // 订单类工具结果尝试英文友好呈现；无法解析则回退原样。
         const pretty = this.renderToolResult(name, summary);
         console.log(pretty ?? branch([dim(summary)]));
       },
@@ -109,9 +109,9 @@ export class Cli {
   }
 
   /**
-   * 工具参数 → 紧凑标识串（display-only，NF-4.1）。挑常见键（SKU / 商品 / 订单 / 查询）
-   * 渲染一个简短标签替代整段 JSON.stringify；超长截断。绝不含凭证——工具参数只携带
-   * 商品 / 订单业务字段，token 类走独立注入通道不入参数（不变量 4）。
+   * 工具参数 → 紧凑标识串。挑常见键（SKU / 商品 / 订单 / 查询）渲染一个简短标签替代
+   * 整段 JSON.stringify；超长截断。绝不含凭证——工具参数只携带商品 / 订单业务字段，
+   * token 类走独立注入通道不入参数。
    */
   private formatArgs(args: unknown): string {
     if (!args || typeof args !== 'object') return '';
@@ -138,8 +138,8 @@ export class Cli {
   }
 
   /**
-   * 履约不可逆警示（v0.3.2，display-only，NF-4.1）。在确认门弹出前先给一个显眼的一次性提示，
-   * 让用户在读到 (y/N) 之前就明白「发货一旦确认无法撤销」。纯呈现——不改任何控制流 / 确认强度。
+   * 履约不可逆警示。在确认门弹出前先给一个显眼的一次性提示，让用户在读到 (y/N) 之前
+   * 就明白「发货一旦确认无法撤销」。纯呈现——不改任何控制流 / 确认强度。
    */
   private fulfillmentWarning(args: unknown): string {
     const orderId =
@@ -157,9 +157,8 @@ export class Cli {
   }
 
   /**
-   * 订单类工具结果的英文友好呈现（v0.3.2，display-only）。解析 JSON 结果，把订单
-   * 状态 / 金额 / 行项渲染成可读文本；非订单工具或无法解析时返回 null（调用方回退原样）。
-   * 纯呈现层——绝不改控制流 / 不触 store（NF-4.1）。
+   * 订单类工具结果的英文友好呈现。解析 JSON 结果，把订单状态 / 金额 / 行项渲染成可读
+   * 文本；非订单工具或无法解析时返回 null（调用方回退原样）。纯呈现层——绝不改控制流。
    */
   private renderToolResult(name: string, summary: string): string | null {
     if (name !== 'query_order' && name !== 'list_orders' && name !== 'find_orders') {
@@ -238,13 +237,12 @@ export class Cli {
 
   /**
    * 确认节点用的输入函数（注入到 Agent.deps.ask 与 RollbackService.ask）。
-   * 接当前 controller 的 signal：确认等待中按 Ctrl+C → abort → question 抛 AbortError，
-   * 这里吞掉返回空串 → confirmOperation 收到非 y → 写不执行（不变量 2 / NF-1.2）。
+   * 接当前 controller 的 signal：确认等待中按 Ctrl+C → abort，读取以 `aborted` 收尾 →
+   * 这里返回空串 → confirmOperation 收到非 y → 写不执行。
    */
   ask = async (prompt: string): Promise<string> => {
     const signal = this.controller?.signal;
-    // 内联短输入（不进框、不入历史）：确认等待中被 abort → readInline 以 `aborted` 收尾 →
-    // 返回空串 → confirmOperation 收到非 y → 写不执行（不变量 2 / NF-1.2，与旧版逐字节等价）。
+    // 内联短输入（不进框、不入历史）。
     const res = await this.input.readInline(
       `\n${prompt}`,
       signal ? { signal } : {},
@@ -262,9 +260,9 @@ export class Cli {
   }
 
   /**
-   * P1 跨重启输入历史（§4.5 / NF-4.2）：启动时读入历史文件，装入 InputHistory 状态机。
+   * 跨重启输入历史：启动时读入历史文件，装入 InputHistory 状态机。
    * 约定「最新在前」——文件按写入顺序追加（最新在后），故 reverse 后 load。
-   * 文件缺失 / 读取失败 → 安全降级为空历史（不影响启动，NF-2.2 同源约定）。
+   * 文件缺失 / 读取失败 → 安全降级为空历史（不影响启动）。
    */
   private async loadPersistedHistory(): Promise<void> {
     if (!this.historyFile) return;
@@ -282,18 +280,18 @@ export class Cli {
     this.history.load(lines.reverse()); // 文件最后一行 → 召回栈顶（最新在前）
   }
 
-  /** P1：把本次会话新敲的输入行追加落盘（退出前调用一次，append-only，NF-4.2）。 */
+  /** 把本次会话新敲的输入行追加落盘（退出前调用一次，append-only）。 */
   private async persistNewInputLines(): Promise<void> {
     if (!this.historyFile || this.newInputLines.length === 0) return;
     try {
       await mkdir(dirname(this.historyFile), { recursive: true });
       await appendFile(this.historyFile, this.newInputLines.map((l) => l + '\n').join(''), 'utf-8');
     } catch {
-      // 落盘失败不影响退出（历史持久化是 P1 便利功能，不是护城河，NF-2.2 同源降级）。
+      // 落盘失败不影响退出（历史持久化只是便利功能）。
     }
   }
 
-  /** 启动横幅（display-only，NF-4.1）：标题 + 示例 + 控制键提示。着色关闭时为纯文本。 */
+  /** 启动横幅：标题 + 示例 + 控制键提示。着色关闭时为纯文本。 */
   private banner(): string {
     const title = bold(cyan('E-commerce operations agent')) + dim(' (v0.3.1)');
     const hint = (label: string, body: string): string =>
@@ -326,9 +324,9 @@ export class Cli {
     this.input.start();
 
     // Ctrl+C 常驻回调只在「无活动读取」时触发——即正在跑 kernel.run（running=true）。此时恒判
-    // cancel-run：取消当前指令（abort 透传到 chat 请求级与分派 / 确认检查点，§4.5）。空闲态在
+    // cancel-run：取消当前指令（abort 透传到 chat 请求级与分派 / 确认检查点）。空闲态在
     // 输入框里的 Ctrl+C 不走这里，而是由 readBox 返回 `interrupt`，在主循环用同一 resolveCtrlCAction
-    // 裁决 warn/exit（语义与旧 SIGINT 版逐字节等价）。
+    // 裁决 warn/exit。
     this.input.onCtrlC = () => {
       const action = resolveCtrlCAction(ctrlC, Date.now(), this.exitWindowMs);
       if (action === 'cancel-run') {
@@ -362,13 +360,13 @@ export class Cli {
           continue;
         }
         ctrlC.lastCtrlCAt = null; // 提交了指令 → 打断双击退出的连击
-        // 提交进历史状态机（去重相邻重复）+ 记录本次会话新输入（退出前批量落盘，NF-4.2）。
+        // 提交进历史状态机（去重相邻重复）。
         this.history.add(input);
-        // 记录本次会话新输入（P1 跨重启持久化用，退出前批量追加；仅记非空且非会话控制噪音，NF-4.2）。
+        // 记录本次会话新输入，退出前批量落盘。
         this.newInputLines.push(input);
         if (input === 'exit' || input === 'quit') break;
 
-        // ── undo 指令分发（确定性显式指令，不经 LLM，spec §3.0）──
+        // ── undo 指令分发（确定性显式指令，不经 LLM）──
         if (input === 'undo' || input === 'undo last' || input === 'undo session') {
           ctrlC.running = true;
           this.controller = new AbortController();
@@ -386,7 +384,7 @@ export class Cli {
           continue;
         }
 
-        // ── sessions 指令分发（确定性显式指令，不经 LLM，沿用 undo 范式，§4.5）──
+        // ── sessions 指令分发（确定性显式指令，不经 LLM，沿用 undo 范式）──
         if (input === 'sessions' || input.startsWith('sessions ')) {
           session = await this.dispatchSessions(kernel, input, session);
           continue;
@@ -396,7 +394,7 @@ export class Cli {
         ctrlC.running = true;
         this.controller = new AbortController();
         this.streamed = false;
-        // 等待指示器：turn 开始起转，首个流式 delta / 工具调用 / 通知到达即由对应回调 stop（NF-4.1）。
+        // 等待指示器：turn 开始起转，首个流式 delta / 工具调用 / 通知到达即由对应回调 stop。
         this.spinner.start();
         const result = await kernel.run(session, input, this.controller.signal);
         this.spinner.stop(); // 兜底：无任何输出的 turn（幂等）
@@ -413,17 +411,15 @@ export class Cli {
       }
     } finally {
       this.input.stop(); // 退出 raw 模式、摘除 keypress 监听、恢复终端（幂等）
-      await this.persistNewInputLines(); // P1：退出前批量追加本次会话新输入（NF-4.2）
+      await this.persistNewInputLines(); // 退出前批量追加本次会话新输入
       console.log('\n' + dim('Goodbye.'));
     }
   }
 
   /**
-   * 启动时决定用哪个会话（v0.4.1 升级为多会话列表选择，实现计划 §4.5）：
-   * `list()` 为空 → 直接新建（保留既有「无历史直接新建」路径）；
-   * 恰好一个会话 → 沿用既有 y/n 续接语义（单会话时的向后兼容形态，NF-2.2）；
-   * 多个会话 → 打印带序号的列表，供选择加载 / 新建。
-   * 找不到 / 损坏时安全降级新建并提示（NF-2.2）。
+   * 启动时决定用哪个会话：
+   * `list()` 为空 → 直接新建；恰好一个会话 → y/n 续接；多个会话 → 打印带序号的列表，
+   * 供选择加载 / 新建。找不到 / 损坏时安全降级新建并提示。
    */
   private async resolveSession(kernel: Kernel): Promise<Session> {
     const sessions = await kernel.listSessions();
@@ -433,7 +429,6 @@ export class Cli {
     }
 
     if (sessions.length === 1) {
-      // 单会话：沿用既有 y/n 续接语义（向后兼容形态，NF-2.2）。
       const ans = (await this.prompt('\nFound a previous session. Continue it? (y/n): '))
         .trim()
         .toLowerCase();
@@ -441,10 +436,10 @@ export class Cli {
       if (ans === 'y' || ans === 'yes') {
         const restored = await kernel.loadSessionById(sessions[0].id);
         if (restored) {
-          console.log(`Resumed previous session: ${restored.turnCount()} turns.\n`); // NF-4.1
+          console.log(`Resumed previous session: ${restored.turnCount()} turns.\n`);
           return restored;
         }
-        // 找到条目但加载失败（损坏）：降级新建并提示（NF-2.2）。
+        // 找到条目但加载失败（损坏）：降级新建并提示。
         console.log('Previous session was empty or corrupted; starting a new session.\n');
         return kernel.createSession();
       }
@@ -483,9 +478,9 @@ export class Cli {
   }
 
   /**
-   * 运行中 `sessions` / `sessions new [name]` / `sessions load <id>` 分发（v0.4.1，§4.5）。
-   * 确定性显式指令，不经 LLM（沿用 `undo` 范式，`cli.ts` 既有分发同一层）。返回切换后应
-   * 持有的 Session 引用（未切换则原样返回传入的 session）。
+   * 运行中 `sessions` / `sessions new [name]` / `sessions load <id>` 分发。
+   * 确定性显式指令，不经 LLM（沿用 `undo` 范式）。返回切换后应持有的 Session 引用
+   * （未切换则原样返回传入的 session）。
    */
   private async dispatchSessions(kernel: Kernel, input: string, session: Session): Promise<Session> {
     if (input === 'sessions') {

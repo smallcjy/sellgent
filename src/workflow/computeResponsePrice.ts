@@ -2,17 +2,15 @@ import { z } from 'zod';
 import type { Tool } from '../tools/registry.js';
 
 /**
- * 只读工具 compute_response_price（v0.3.3，核心设计原则 §3「工作流模板是核心价值」）。
+ * 只读工具 compute_response_price。
  *
  * 承载「竞品降价响应」模板里的定价计算步骤：给定当前价、竞品价、封顶跌幅比例，算出
  * 跟进但不超封顶的响应价。纯算术、零副作用，供 LLM 在调用 update_price 前先算出目标价。
  *
- * 结构红线：handler 签名故意省略 stores 参数——纯确定性计算，物理上够不到任何 store，
- * 结构上无写能力（与 get_workflow_template 的「handler 不接收 stores」红线同构）。
+ * handler 签名故意省略 stores 参数——纯确定性计算，物理上够不到任何 store，结构上无写能力。
  *
- * 本工具算出的价即使在封顶内，也不代表放行：系统对大幅降价另有独立的强制硬门检查
- * （hard-gate），是另一条独立生效的红线——之后调用 update_price 时仍可能被强制人工
- * 二次确认（gate.ts 不变量 2「策略再宽松也打不穿」）。
+ * 本工具算出的价即使在封顶内，也不代表放行：系统对大幅降价另有独立的强制硬门检查，
+ * 之后调用 update_price 时仍可能被强制人工二次确认（策略再宽松也打不穿这道硬门）。
  */
 
 /** 响应价 = max(竞品价, 当前价×(1−封顶跌幅比例))——跟进竞品但跌幅不超封顶。 */
@@ -32,7 +30,7 @@ type Args = z.infer<typeof argsSchema>;
 export function makeComputeResponsePriceTool(defaultCapPct: number): Tool<Args> {
   return {
     name: 'compute_response_price',
-    kind: 'read', // ★只读：走 executeRead 不确认；结构上无写能力（handler 不接收 stores）
+    kind: 'read', // read-only: goes through executeRead without confirmation; handler has no write capability
     baseRisk: 'low',
     description:
       'Pure read-only deterministic calculation: max(competitorPrice, currentPrice*(1-cap)). ' +
@@ -57,7 +55,6 @@ export function makeComputeResponsePriceTool(defaultCapPct: number): Tool<Args> 
       additionalProperties: false,
     },
     async handler(args) {
-      // 纯算术：不接收 stores，结构上无写能力。
       const cap = args.dropCapPct ?? defaultCapPct;
       const responsePrice = computeResponsePrice(args.currentPrice, args.competitorPrice, cap);
       return JSON.stringify({ responsePrice, cap });

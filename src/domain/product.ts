@@ -1,10 +1,10 @@
 /**
- * 商品领域模型 —— v0.0.1 最简字段 + v0.3.1 向后兼容加厚（variant / SKU / 多 location）。
+ * 商品领域模型 —— 最简字段（id/title/price/stock）+ 向后兼容加厚（variant / SKU / 多 location）。
  *
- * v0.3.1（§4.1）：旧 4 字段（id/title/price/stock）一字不改，新增可选 variants——旧调用读旧字段
- * 零影响（不变量 3），新能力读 variants。price/stock 沿用「默认（首个）variant 在默认（首个）
- * location」语义（§10-3）。所有字段是**平台无关领域语义**（variant/sku/locations/available），
- * 不出现 inventoryItem/inventoryLevel/GID 等平台符号（那些是适配器内符号，不变量 4 / NF-2.3）。
+ * 旧 4 字段一字不改，新增可选 variants——旧调用读旧字段零影响，新能力读 variants。price/stock
+ * 沿用「默认（首个）variant 在默认（首个）location」语义。所有字段是**平台无关领域语义**
+ * （variant/sku/locations/available），不出现 inventoryItem/inventoryLevel/GID 等平台符号
+ * （那些是适配器内符号）。
  */
 export interface Product {
   /** 商品唯一标识 */
@@ -21,12 +21,12 @@ export interface Product {
 
 /**
  * 一个 variant（SKU 维度，平台无关；Shopify variant / 其他平台等价物）。
- * 只带平台无关领域字段——平台符号（inventoryItem GID 等）绝不进此类型（不变量 4 / NF-2.3）。
+ * 只带平台无关领域字段——平台符号（inventoryItem GID 等）绝不进此类型。
  */
 export interface Variant {
   /** variant 唯一标识（领域 id；适配器内翻译为平台 GID） */
   id: string;
-  /** SKU 码（可空——平台允许 variant 无 SKU，NF-2.4 安全降级） */
+  /** SKU 码（可空——平台允许 variant 无 SKU） */
   sku?: string;
   /** 该 variant 价格（默认币种） */
   price: number;
@@ -40,20 +40,18 @@ export interface LocationStock {
   locationId: string;
   /** location 展示名（可空，CLI 展示用） */
   locationName?: string;
-  /** 该 location 可用库存（available 语义，§1.1） */
+  /** 该 location 可用库存（available 语义） */
   available: number;
 }
 
 /**
- * 创建商品的草稿（v0.5.1 新增，`ProductStore.create` 入参，实现计划 §1 / §4.1）。
+ * 创建商品的草稿（`ProductStore.create` 入参）。
  *
- * 纯领域字段，无任何平台符号（不变量：契约无平台渗漏，同 `Product`/`Variant` 的 NF-2.3 纪律）——
- * 平台侧字段名翻译（如 `weightKg`→`WeightInput`、`hsCode`→`harmonizedSystemCode`）归适配器。
- * 字段集判据："发布前创造型确认门要审的字段" + "v0.5.2+ 确定性下游工具（算价 / 配物流）要读的字段"，
- * 不追求覆盖平台商品属性全集（复杂生命周期字段留 #53 剩余，未加厚）。
+ * 纯领域字段，无任何平台符号——平台侧字段名翻译（如 `weightKg`→`WeightInput`、
+ * `hsCode`→`harmonizedSystemCode`）归适配器。字段集判据："发布前创造型确认门要审的字段" +
+ * "确定性下游工具（算价 / 配物流）要读的字段"，不追求覆盖平台商品属性全集。
  *
- * 海关字段（`hsCode` / `countryOfOrigin`）只存不算——跨境「算」侧纪律（#56）从本版起守住，
- * 适配器只原样透传、不做归类判断 / 校验 / 计算。
+ * 海关字段（`hsCode` / `countryOfOrigin`）只存不算——适配器只原样透传，不做归类判断 / 校验 / 计算。
  */
 export interface ProductDraft {
   /** 商品标题（必填，zod/校验层拒空） */
@@ -87,23 +85,22 @@ export interface DraftVariant {
   /**
    * 各 location 初始库存（可空——省略即不预设库存，由平台默认处理）。
    *
-   * `locationId` 可空（v0.5.3 修复创建阻塞 bug）：创建场景下调用方（LLM 经工具）**无从得知**
-   * 店铺真实 location id（Shopify location 是数字 GID，如 gid://shopify/Location/31），若让 LLM
-   * 猜一个（曾出现 "MAIN" 占位）→ 平台以 INVALID_VARIABLE 整体拒绝（违反原则 2「大脑不做手」：
-   * 平台 GID 是绝不能让 LLM 杜撰的符号）。故 locationId 缺省时由适配器确定性解析店铺默认 location
-   * 填入（`resolveDefaultLocationId`）；仅在调用方明确知道某个真实 location id 时才显式提供。
+   * `locationId` 可空：创建场景下调用方（LLM 经工具）无从得知店铺真实 location id
+   * （Shopify location 是数字 GID，如 gid://shopify/Location/31），若让 LLM 猜一个
+   * （曾出现 "MAIN" 占位）会被平台以 INVALID_VARIABLE 整体拒绝——平台 GID 不能让 LLM
+   * 杜撰。故 locationId 缺省时由适配器确定性解析店铺默认 location 填入
+   * （`resolveDefaultLocationId`）；仅在调用方明确知道某个真实 location id 时才显式提供。
    */
   inventory?: { locationId?: string; quantity: number }[];
   /**
-   * 该 variant 在各选项轴上的取值（v0.5.2 补，修复多 variant create 阻塞 bug）。
+   * 该 variant 在各选项轴上的取值。
    *
    * 当 `ProductDraft.variants.length > 1` 时必填、且须覆盖 `ProductDraft.options` 的每个选项名
    * ——多个 variant 天然需要一个区分轴（如 Color=Red / Color=Blue），这是电商领域的通用约束
-   * （不止 Shopify；后续接入的平台大概率也有等价的「SKU 属性」概念），故在领域层
-   * `validateDraft` 校验、不是平台特有校验。单 variant / 无自定义选项场景可省略
-   * （建单一默认 variant，此路径 v0.5.1 已验证可用，字节不变）。
+   * （不止 Shopify），故在领域层 `validateDraft` 校验，不是平台特有校验。单 variant / 无自定义
+   * 选项场景可省略（会建单一默认 variant）。
    * 字段名用领域语义（optionName + value），不直接照搬 Shopify `VariantOptionValueInput`
-   * 的 `name` 字段（那边 `name` 指的是取值本身，容易和 optionName 混淆，翻译层做归一，不变量 4）。
+   * 的 `name` 字段（那边 `name` 指的是取值本身，容易和 optionName 混淆，翻译层做归一）。
    */
   optionValues?: { optionName: string; value: string }[];
 }

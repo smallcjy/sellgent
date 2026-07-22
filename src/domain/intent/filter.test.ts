@@ -4,7 +4,7 @@ import { filterCandidates } from './filter.js';
 import type { Product } from '../product.js';
 
 /**
- * 筛选纯函数对拍（v0.3.1，§4.3 / V-03）。注入固定 products，零 LLM / 零网络，确定性可穷举。
+ * 筛选纯函数对拍。注入固定 products，零 LLM / 零网络，确定性可穷举。
  */
 
 const PRODUCTS: Product[] = [

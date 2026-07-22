@@ -6,11 +6,11 @@ import { ShopifyOrderAdapter } from './orderAdapter.js';
 import { UnknownWriteError } from '../writeOutcome.js';
 
 /**
- * 真实 Shopify dev store 连通性冒烟（受 env gate，验收 1-5 / NF-5.2）——非单测前提。
+ * 真实 Shopify dev store 连通性冒烟（受 env gate）——非单测前提。
  *
  * 仅当 env 同时有 SHOPIFY_SHOP / SHOPIFY_ACCESS_TOKEN 时跑：对真实 dev store 商品发查询验证
  * 端到端可达，并供冒烟期核实「query / mutation 字段名 / 价格单位 / 币种 / 库存 location 语义 /
- * api 稳定版 / @idempotent 是否必填」这类事实基线（spec §10-4）。无凭证则 test.skip 自动跳过、
+ * api 稳定版 / @idempotent 是否必填」这类事实基线。无凭证则 test.skip 自动跳过、
  * 不阻塞 CI（不依赖真实交互测正确性）。
  *
  * 用法（PowerShell 示例）：
@@ -30,7 +30,7 @@ function makeAdapter(over: { writeTimeoutMs?: number } = {}): ShopifyAdapter {
     timeoutMs: Number(process.env.SHOPIFY_TIMEOUT_MS ?? 10000),
     writeTimeoutMs: over.writeTimeoutMs ?? Number(process.env.SHOPIFY_WRITE_TIMEOUT_MS ?? 8000),
     retry: { maxRetries: 2, baseDelayMs: 500, maxDelayMs: 8000 },
-    // v0.2.2 只读批量：小 page size 便于冒烟核实分页（真实上限 / cost 字段形状，§10-2）。
+    // 只读批量：小 page size 便于冒烟核实分页（真实上限 / cost 字段形状）。
     rateLimit: { estimatedListPageCost: 50, maxReadConcurrency: 3, maxBackoffMs: 30_000 },
     pagination: { defaultPageSize: Number(process.env.SHOPIFY_PAGE_SIZE ?? 50) },
     onProgress: (info) => console.error('[smoke-list] progress:', JSON.stringify(info)),
@@ -79,7 +79,7 @@ test(
 );
 
 /**
- * 订单冒烟（v0.3.2 CP12，验收 V-16）—— 沿用商品线同一 env gate（SHOPIFY_SHOP / SHOPIFY_ACCESS_TOKEN）。
+ * 订单冒烟 —— 沿用商品线同一 env gate（SHOPIFY_SHOP / SHOPIFY_ACCESS_TOKEN）。
  * 只读：listOrders / getOrder 端到端核实 orders 连接 / pageInfo / 状态过滤下推真实生效。
  */
 function makeOrderAdapter(over: { writeTimeoutMs?: number } = {}): ShopifyOrderAdapter {
@@ -127,7 +127,7 @@ test(
 );
 
 /**
- * 真实履约写冒烟（v0.3.2 CP12，验收 V-16）——**受额外显式 opt-in 保护**（不同于商品改价可即时 undo，
+ * 真实履约写冒烟 ——**受额外显式 opt-in 保护**（不同于商品改价可即时 undo，
  * 履约在平台侧不可逆：fulfillmentCancel 是新写而非撤销，会再开一张履约单，绝非幂等还原）。
  *
  * 默认（即便有凭证）也不自动对真实订单发履约——只做只读核实「存在可履约订单」，并在注释里
@@ -154,14 +154,14 @@ test(
     const before = await orderAdapter.getOrder(id);
     assert.ok(before, 'fulfillment smoke requires an existing test order');
     assert.notEqual(before!.status, 'fulfilled'); // 须是未履约测试订单，避免误重复履约
-    const after = await orderAdapter.fulfillOrder(id); // ★ 真实不可逆写：立刻实际发货
+    const after = await orderAdapter.fulfillOrder(id); // 真实不可逆写：立刻实际发货
     assert.equal(after.status, 'fulfilled');
     console.error('[smoke-fulfillment] fulfilled order', id, '-> status', after.status);
   },
 );
 
 /**
- * 真实写冒烟（受 env gate + 显式 opt-in，验收 2 / 3 / 4 / 5）。
+ * 真实写冒烟（受 env gate + 显式 opt-in）。
  *
  * 仅当 SHOPIFY_SHOP / SHOPIFY_ACCESS_TOKEN / SHOPIFY_SMOKE_ITEM 齐全且 SHOPIFY_SMOKE_WRITE=1 时跑——
  * 对【测试商品】小幅可逆改价 + 即时 undo 还原，冒烟期核实 mutation 字段 / 价格单位 / 三态。真实写有
@@ -184,7 +184,7 @@ test(
     const adapter = makeAdapter();
     const id = process.env.SHOPIFY_SMOKE_ITEM!;
     const before = await adapter.get(id);
-    assert.ok(before, 'smoke write requires an existing test product'); // 测试商品须存在（before 取真实值，不变量 5）
+    assert.ok(before, 'smoke write requires an existing test product'); // 测试商品须存在（before 取真实值）
     // 小幅可逆改动：+0.01 再还原回原值（after 回读真实平台值）。
     const bumped = Math.round((before!.price + 0.01) * 100) / 100;
     const afterWrite = await adapter.setPrice(id, bumped);
@@ -246,12 +246,12 @@ test(
 );
 
 /**
- * 真实创建 + location 解析冒烟（v0.5.3，修复创建阻塞 bug 的强制第二闸门）——**受额外显式 opt-in
+ * 真实创建 + location 解析冒烟 ——**受额外显式 opt-in
  * 保护**（创建真实商品有副作用：会在 dev store 建出一个 draft 实体，需手动到后台删除）。
  *
- * 这条冒烟正是本次 bug 暴露出的空白补丁：v0.5.1/5.2 只对 create 做了 mock 测试，从未用真实凭证
- * 跑通「带初始库存的创建」——`inventoryQuantities[].locationId` 必须是真实数字 location GID 这一
- * 协议事实（LLM 杜撰 "MAIN" → INVALID_VARIABLE 整体拒绝）正因缺一次真实网络验证才潜伏到线上。
+ * 这条冒烟补的是一个曾经的空白：之前只对 create 做过 mock 测试，从未用真实凭证跑通
+ * 「带初始库存的创建」——`inventoryQuantities[].locationId` 必须是真实数字 location GID 这一
+ * 协议事实（若 LLM 杜撰 "MAIN" 会被 INVALID_VARIABLE 整体拒绝）之前一直没被真实网络验证覆盖到。
  * 本测试端到端核实：`LOCATIONS_QUERY` 真实可达 + `extractDefaultLocationId` 解析出真实 location +
  * `productSet` 带该 location 的 inventoryQuantities 真实建成（executed）。
  *

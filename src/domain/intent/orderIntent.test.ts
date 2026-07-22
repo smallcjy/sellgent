@@ -9,9 +9,9 @@ import type { StoreBundle } from '../../tools/registry.js';
 import { MockProductStore } from '../../mock/mockProductStore.js';
 
 /**
- * 订单意图层单测（v0.3.2，§4.5 / 不变量 8 / V-08）。
+ * 订单意图层单测。
  * 注入固定 Order[] 穷举纯函数；注入桩 store 断言 find_orders kind:read + 只读（fulfill 计数 0）。
- * 结构红线：源码 grep 断言 orderIntent.ts 物理无写调用。零 LLM / 零网络。
+ * 源码 grep 断言 orderIntent.ts 物理无写调用。零 LLM / 零网络。
  */
 
 const NOW = new Date('2026-07-01T00:00:00.000Z');
@@ -22,7 +22,7 @@ const SEED: Order[] = [
   { id: '1003', name: '#1003', status: 'unfulfilled', createdAt: '2026-05-01T00:00:00.000Z', total: { amount: '299.00', currency: 'USD' }, lineItems: [] },
 ];
 
-/** 桩 order store：记 list 调用 + fulfill 写调用计数（写应恒为 0，不变量 8）。 */
+/** 桩 order store：记 list 调用 + fulfill 写调用计数（写应恒为 0）。 */
 function stubStore(): { store: OrderStore; fulfillCalls: () => number; listCalls: () => number } {
   let fulfills = 0;
   let lists = 0;
@@ -79,14 +79,14 @@ test('find_orders：kind=read（走读批，不确认）', () => {
   assert.equal(findOrdersTool.kind, 'read');
 });
 
-test('find_orders：命中候选正确，且只读（listOrders 调用、fulfill 零调用，不变量 8 / V-08）', async () => {
+test('find_orders：命中候选正确，且只读（listOrders 调用、fulfill 零调用）', async () => {
   const { store, fulfillCalls, listCalls } = stubStore();
   const raw = await findOrdersTool.handler({ status: 'unfulfilled' }, bundle(store));
   const out = JSON.parse(raw as string);
   assert.equal(out.count, 2); // 1001 / 1003 unfulfilled
   assert.deepEqual(out.candidates.map((c: any) => c.id).sort(), ['1001', '1003']);
   assert.equal(listCalls(), 1); // 只读拉一次
-  assert.equal(fulfillCalls(), 0); // ★绝不履约（结构红线）
+  assert.equal(fulfillCalls(), 0); // 绝不履约
 });
 
 test('find_orders：argsSchema 校验', () => {
@@ -97,7 +97,7 @@ test('find_orders：argsSchema 校验', () => {
   assert.ok(!findOrdersTool.argsSchema.safeParse({ sinceDays: 'x' }).success);
 });
 
-test('结构红线（不变量 8 / V-08）：orderIntent.ts 源码物理无写调用', () => {
+test('orderIntent.ts 源码物理无写调用', () => {
   const src = readFileSync(fileURLToPath(new URL('./orderIntent.ts', import.meta.url)), 'utf8');
   // 去掉注释行后检查：绝不出现 fulfillOrder 调用、裸 fetch、GraphQL post 等写通路符号。
   const code = src

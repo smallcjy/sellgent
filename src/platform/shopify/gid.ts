@@ -1,10 +1,9 @@
 /**
- * GraphQL 文档 + GID 转换 + 领域意图→variables 翻译（v0.2.1，§4.5）—— 确定性纯逻辑，LLM 不碰。
+ * GraphQL 文档 + GID 转换 + 领域意图→variables 翻译 —— 确定性纯逻辑，LLM 不碰。
  *
  * 把内核领域意图（查哪个商品 / 改成什么价 / 什么库存）翻译成 Shopify GraphQL 文档 + variables。
- * 全是可单测纯函数：mutation 名 / input 结构 / GID 格式 / 字段单位绝不经 LLM（避免幻觉错误
- * GraphQL，需求 §2.1「大脑不做手」）。GraphQL 文档为初值，确切字段 / 单位 / location 语义
- * 冒烟期用真实 dev store 凭证核实后固化（§10-4 / NF-5.2）。
+ * 全是可单测纯函数：mutation 名 / input 结构 / GID 格式 / 字段单位绝不经 LLM（避免幻觉出错误
+ * GraphQL）。确切字段 / 单位 / location 语义已用真实 dev store 凭证核实固化。
  */
 
 import type { Variant, LocationStock, ProductDraft, DraftVariant } from '../../domain/product.js';
@@ -28,10 +27,10 @@ export function fromGid(gid: string): string {
 }
 
 /**
- * 限定 id 解析（v0.3.1，§4.2）—— 多维度写目标定位对内核透明。
+ * 限定 id 解析 —— 多维度写目标定位对内核透明。
  *
  * 内核 / gate / 工具 schema 只见「一个 productId 字符串」；多维度定位（哪个 variant / 哪个
- * location）经此限定 id 编码承载，解析是确定性纯函数（LLM 不碰，可穷举单测，不变量 4）。
+ * location）经此限定 id 编码承载，解析是确定性纯函数（LLM 不碰，可穷举单测）。
  */
 export interface QualifiedId {
   productId: string; // 朴素 product id（裸 id 或限定 id 的 product 段）
@@ -40,7 +39,7 @@ export interface QualifiedId {
 }
 
 /**
- * 解析限定 id（§3.1 编码约定）。形态：
+ * 解析限定 id。形态：
  *   "SKU123"                          → { productId:'SKU123' }（裸 id，默认 variant/location，向后兼容）
  *   "SKU123::variant=V9"              → { productId, variantId:'V9' }
  *   "SKU123::variant=V9@location=L3"  → { productId, variantId:'V9', locationId:'L3' }
@@ -62,8 +61,8 @@ export function parseQualifiedId(raw: string): QualifiedId {
 /**
  * 据限定 id 从已查领域 variants 选出写 / 读目标（平台无关版）。
  *
- * 缺省取默认首个（v0.0.1 语义）；指定但找不到 → 对应字段返回 undefined，上层据此抛明确错
- * （绝不静默退默认目标写错，不变量 2 / NF-2.4）。供 Mock 寻址 + 适配器 get 投影 Product.price/stock。
+ * 缺省取默认首个；指定但找不到 → 对应字段返回 undefined，上层据此抛明确错
+ * （绝不静默退默认目标写错）。供 Mock 寻址 + 适配器 get 投影 Product.price/stock。
  * variantId 既可匹配 variant.id 也可匹配 variant.sku（SKU 寻址友好）。
  */
 export function resolveWriteRef(
@@ -81,10 +80,10 @@ export function resolveWriteRef(
 }
 
 /**
- * 读商品 query（v0.3.1 加厚，§4.4）。一并拉多 variant（id / sku / price / inventoryItem id）+
+ * 读商品 query。一并拉多 variant（id / sku / price / inventoryItem id）+
  * 各 variant 多 location 当前库存——写路径据此解析 variantId（改价）与 inventoryItemId+locationId
  * （改库存），无需额外往返。variants/inventoryLevels 页大小由 Config 注入（$variantsFirst /
- * $levelsFirst，初值见 config）；超大集分页拉全留运行时冒烟（§1.1）。
+ * $levelsFirst，初值见 config）；超大集分页拉全留运行时冒烟验证。
  */
 export const PRODUCT_QUERY = `
   query($id: ID!, $variantsFirst: Int!, $levelsFirst: Int!) {
@@ -110,7 +109,7 @@ export const PRODUCT_QUERY = `
     }
   }`;
 
-/** 改价 mutation（初值：productVariantsBulkUpdate，price 为 Money decimal 字符串，§10-4 冒烟核实）。 */
+/** 改价 mutation（productVariantsBulkUpdate，price 为 Money decimal 字符串）。 */
 export const PRICE_MUTATION = `
   mutation($productId: ID!, $variants: [ProductVariantsBulkInput!]!) {
     productVariantsBulkUpdate(productId: $productId, variants: $variants) {
@@ -129,7 +128,7 @@ export const PRICE_MUTATION = `
  * 注意：`InventorySetQuantitiesInput` 顶层**没有** `ignoreCompareQuantity` 字段（已用真实
  * introspection 核对该店 2026-04 schema，只有 `reason`/`name`/`referenceDocumentUri`/`quantities`
  * 四个字段——某些第三方文档描述的 `ignoreCompareQuantity` 在此版本不存在，不可依赖）。
- * 绝对设值语义不变（不变量 4）——只是把「怎么表达绝对设值」按真实协议补齐必填字段。
+ * 绝对设值语义不变——只是把「怎么表达绝对设值」按真实协议补齐必填字段。
  */
 export const STOCK_MUTATION = `
   mutation($input: InventorySetQuantitiesInput!, $idempotencyKey: String!) {
@@ -140,7 +139,7 @@ export const STOCK_MUTATION = `
   }`;
 
 /**
- * 创建商品 mutation（v0.5.1，§1.1 已用 api-doc-browser 核实 2026-04 官方文档）。
+ * 创建商品 mutation。
  *
  * `productSet(input, synchronous:true)` 一步声明式建出完整商品（title/options/variants/
  * price/inventory），同步返回 `{ product, userErrors }`——三态可干净分类（成功→executed /
@@ -157,14 +156,14 @@ export const PRODUCT_SET_MUTATION = `
   }`;
 
 /**
- * 店铺 location 列表 query（v0.5.3，修复创建阻塞 bug）—— 为「创建时给 variant 预设库存」
- * 确定性解析真实 location id（原则 2：平台 GID 绝不让 LLM 杜撰）。
+ * 店铺 location 列表 query —— 为「创建时给 variant 预设库存」确定性解析真实 location id
+ * （平台 GID 绝不让 LLM 杜撰）。
  *
- * 协议事实（2026-04 官方文档核实，见 platform_api_reference.md）：
+ * 协议事实（见 platform_api_reference.md）：
  *   - `locations(first, includeInactive=false)` 是标准游标连接，暴露 `nodes { id name isActive isPrimary }`；
  *   - `Shop` 对象在此 API 版本**没有** `primaryLocation` 字段（已核，不可依赖）；
  *   - `Location.isPrimary` 在 2026-04 仍存在（标注 deprecated 但未移除），是识别默认 location 的唯一直连信号；
- *     故解析优先取 `isPrimary` 且 `isActive` 的，退而取首个 `isActive`，再退首个（缺字段安全降级，NF-2.4）。
+ *     故解析优先取 `isPrimary` 且 `isActive` 的，退而取首个 `isActive`，再退首个（缺字段安全降级）。
  * 只取少量字段 + `first:20` 控 cost（绝大多数店 location 数远小于此；超大集不在本版范围）。
  */
 export const LOCATIONS_QUERY = `
@@ -177,7 +176,7 @@ export const LOCATIONS_QUERY = `
 /**
  * 从 `locations` query 响应解析店铺默认 location 的 GID（确定性纯函数，LLM 不碰）。
  *
- * 择优顺序（NF-2.4 安全降级，绝不杜撰）：isPrimary+isActive → 首个 isActive → 首个 → undefined。
+ * 择优顺序（安全降级，绝不杜撰）：isPrimary+isActive → 首个 isActive → 首个 → undefined。
  * 返回原始 GID（`gid://shopify/Location/<n>`）；无任何 location → undefined（上层据此抛明确错，不猜）。
  */
 export function extractDefaultLocationId(connection: unknown): string | undefined {
@@ -192,9 +191,9 @@ export function extractDefaultLocationId(connection: unknown): string | undefine
 }
 
 /**
- * 领域 `ProductDraft` → 平台 `ProductSetInput`（确定性纯映射，LLM 不碰，§1.1 核实的字段对照）。
+ * 领域 `ProductDraft` → 平台 `ProductSetInput`（确定性纯映射，LLM 不碰）。
  *
- * 字段翻译对照（§1.1，v0.5.2 补多 variant 支持）：
+ * 字段翻译对照：
  *   title/descriptionHtml/productType/tags → 同名（description→descriptionHtml）
  *   options（string[]）→ productOptions[{name, values}]；values 取各 variant 在该选项轴上
  *     实际用到的取值集合（单 variant / 未提供 optionValues 时退回 'Default' 占位，v0.5.1
@@ -257,18 +256,16 @@ export function draftToProductSetInput(
 }
 
 /**
- * 单个 variant 翻译（§1.1 `ProductVariantSetInput` / `InventoryItemInput` 字段对照）。
+ * 单个 variant 翻译（`ProductVariantSetInput` / `InventoryItemInput` 字段对照）。
  *
- * `defaultLocationId`（v0.5.3）：适配器解析出的店铺默认 location 朴素 id，用作 inventory 项
- * 缺 locationId 时的兜底——绝不再让上层杜撰 location（原则 2）。某项显式带了 locationId 才用它，
- * 否则一律回退默认 location；两者皆无（连默认都解析不到）→ 跳过该 inventory 项，绝不发出
- * 带非法 location 的写（宁可不预设库存，也不让 INVALID_VARIABLE 整体拒绝，NF-2.4）。
+ * `defaultLocationId`：适配器解析出的店铺默认 location 朴素 id，用作 inventory 项缺
+ * locationId 时的兜底——绝不让上层杜撰 location。某项显式带了 locationId 才用它，否则
+ * 一律回退默认 location；两者皆无（连默认都解析不到）→ 跳过该 inventory 项，绝不发出
+ * 带非法 location 的写（宁可不预设库存，也不让 INVALID_VARIABLE 整体拒绝）。
  *
- * `optionNames`（v0.5.3 修复 INVALID_VARIABLE）：本商品的选项轴集合（自定义选项，或无自定义时的
- * `['Title']`）。`optionValues` 是 Shopify 侧 **每个 variant 必带非空** 字段——此处对每个选项轴
- * 都生成一条：该 variant 显式提供了取值则用它，否则退回默认取值占位（与 productOptions 侧同一
- * 常量）。绝不再出现「variant 无 optionValues」的被类型层拒绝形态（这是 v0.5.1 单 variant 只过
- * mock 从未真跑通的根因）。
+ * `optionNames`：本商品的选项轴集合（自定义选项，或无自定义时的 `['Title']`）。
+ * `optionValues` 是 Shopify 侧每个 variant 必带非空字段——此处对每个选项轴都生成一条：
+ * 该 variant 显式提供了取值则用它，否则退回默认取值占位（与 productOptions 侧同一常量）。
  */
 function draftVariantToProductVariantSetInput(
   v: DraftVariant,
@@ -288,16 +285,16 @@ function draftVariantToProductVariantSetInput(
     const quantities = v.inventory
       .map((inv) => {
         const loc = inv.locationId ?? defaultLocationId; // 缺省回退店铺默认 location（v0.5.3）
-        if (loc === undefined) return null; // 连默认都无 → 跳过（绝不发非法 location，NF-2.4）
+        if (loc === undefined) return null; // 连默认都无 → 跳过，绝不发非法 location
         return { locationId: toGid(loc, 'Location'), name: 'available', quantity: inv.quantity };
       })
       .filter((q): q is { locationId: string; name: string; quantity: number } => q !== null);
     if (quantities.length > 0) out.inventoryQuantities = quantities;
   }
   // `ProductVariantSetInput.optionValues` 是 [VariantOptionValueInput!]!——每个 variant 对每个
-  // 选项轴都必须有一条（v0.5.3：单 variant 无自定义选项时对 Title 轴填 Default Title；多 variant
+  // 选项轴都必须有一条（单 variant 无自定义选项时对 Title 轴填 Default Title；多 variant
   // 由 validateDraft 保证已覆盖每个 optionName）。字段名翻译：领域 optionName/value → 平台
-  // optionName/name（Shopify 的 name 指「取值」，optionName 指「选项名」，翻译层归一避免混淆，不变量 4）。
+  // optionName/name（Shopify 的 name 指「取值」，optionName 指「选项名」，翻译层归一避免混淆）。
   out.optionValues = optionNames.map((optionName) => {
     const ov = v.optionValues?.find((o) => o.optionName === optionName);
     return { optionName, name: ov ? ov.value : DEFAULT_OPTION_VALUE };
@@ -306,8 +303,8 @@ function draftVariantToProductVariantSetInput(
 }
 
 /**
- * 从 `productSet` 响应节点取新建商品的平台 GID（§1.1 `ProductSetPayload.product.id`）。
- * 缺失 → undefined（上层据此判 unknown，不猜一个 id，NF-2.4）。
+ * 从 `productSet` 响应节点取新建商品的平台 GID（`ProductSetPayload.product.id`）。
+ * 缺失 → undefined（上层据此判 unknown，不猜一个 id）。
  */
 export function extractCreatedProductId(payload: unknown): string | undefined {
   const id = (payload as any)?.product?.id;
@@ -315,11 +312,11 @@ export function extractCreatedProductId(payload: unknown): string | undefined {
 }
 
 /**
- * 列表 query（v0.2.2，§4.5 / §6 定档）—— products 连接 + 游标分页，字段对齐单商品 PRODUCT_QUERY。
+ * 列表 query —— products 连接 + 游标分页，字段对齐单商品 PRODUCT_QUERY。
  *
- * 协议形态动笔期已核（§1.1，2026-04 官方文档）：products 连接暴露 `nodes`（简写合法）、
- * 标准游标参数 `first`/`after`、`pageInfo { hasNextPage endCursor }`。`first` 由 Config 注入
- * （初值 50，page size 真实上限留冒烟核实，§10-2）。`extensions.cost` 响应自带、不在文档里显式写。
+ * products 连接暴露 `nodes`（简写合法）、标准游标参数 `first`/`after`、
+ * `pageInfo { hasNextPage endCursor }`。`first` 由 Config 注入（初值 50，
+ * page size 真实上限留冒烟核实）。`extensions.cost` 响应自带、不在文档里显式写。
  */
 export const LIST_QUERY = `
   query($first: Int!, $after: String, $variantsFirst: Int!, $levelsFirst: Int!) {
@@ -360,7 +357,7 @@ export function listVars(
 
 /**
  * 从 product query 结果节点解析写路径所需引用（确定性，可对拍）。
- * 缺字段安全降级为 undefined，绝不杜撰（NF-2.4）；上层据此决定能否写 / 降级 null。
+ * 缺字段安全降级为 undefined，绝不杜撰；上层据此决定能否写 / 降级 null。
  */
 export interface VariantRef {
   variantId?: string; // GID，改价需要
@@ -385,12 +382,12 @@ export function extractVariantRef(product: unknown): VariantRef {
 }
 
 /**
- * 加厚解析（v0.3.1，§4.4）：product query 节点 → 平台无关领域 Variant[]（多 variant / 多 location）。
+ * 加厚解析：product query 节点 → 平台无关领域 Variant[]（多 variant / 多 location）。
  *
- * 关键边界（不变量 4 / NF-2.3）：返回的是**领域语义**——id / locationId 转朴素 id（fromGid，
+ * 关键边界：返回的是**领域语义**——id / locationId 转朴素 id（fromGid，
  * 不暴露 GID）、字段名 variant / sku / locations / available（无 inventoryItem / GID 平台符号）。
  * 写路径所需平台 GID 不在此返回，另由 resolveRawWriteRef 从同一原始节点解析（留适配器内）。
- * 缺字段安全降级（缺 variants → []，缺 price → 0，缺 sku → undefined；NF-2.4）。
+ * 缺字段安全降级（缺 variants → []，缺 price → 0，缺 sku → undefined）。
  */
 export function extractVariants(product: unknown): Variant[] {
   const nodes = (product as any)?.variants?.nodes;
@@ -424,17 +421,17 @@ export function extractVariants(product: unknown): Variant[] {
 }
 
 /**
- * 写路径平台引用（v0.3.1，§4.4）—— 含平台 GID，**绝不进领域 Variant**（不变量 4）。
- * 缺字段为 undefined；上层据此抛明确错（绝不静默写错目标，NF-2.4）。
+ * 写路径平台引用 —— 含平台 GID，**绝不进领域 Variant**。
+ * 缺字段为 undefined；上层据此抛明确错（绝不静默写错目标）。
  */
 export interface RawVariantRef {
   variantId?: string; // GID，改价需要
   inventoryItemId?: string; // GID，改库存需要
   locationId?: string; // GID，改库存需要
   /**
-   * 目标 location 当前真实库存值（真实协议核对新增）—— `inventorySetQuantities` 的
-   * `changeFromQuantity` 参数须要。取自同一次查询响应，不额外发起网络往返。缺字段 undefined
-   * （NF-2.4，不杜撰），上层据此抛明确错而非猜一个值当 changeFromQuantity。
+   * 目标 location 当前真实库存值 —— `inventorySetQuantities` 的
+   * `changeFromQuantity` 参数须要。取自同一次查询响应，不额外发起网络往返。缺字段 undefined，
+   * 上层据此抛明确错而非猜一个值当 changeFromQuantity。
    */
   currentAvailable?: number;
 }
@@ -444,7 +441,7 @@ export interface RawVariantRef {
  *
  * variantId 缺省取首个 variant；指定则匹配 fromGid(node.id) 或 node.sku（SKU 寻址）。
  * locationId 缺省取该 variant 首个 level；指定则匹配 fromGid(level.location.id)。
- * 找不到对应目标 → 相应 GID 字段 undefined（上层抛明确错，不变量 2 / NF-2.4）。
+ * 找不到对应目标 → 相应 GID 字段 undefined（上层抛明确错）。
  */
 export function resolveRawWriteRef(product: unknown, q: QualifiedId): RawVariantRef {
   const nodes = (product as any)?.variants?.nodes;
@@ -471,25 +468,25 @@ export function resolveRawWriteRef(product: unknown, q: QualifiedId): RawVariant
       typeof node.inventoryItem?.id === 'string' ? node.inventoryItem.id : undefined,
     // 指定了 location 但找不到 → undefined（上层抛错）；未指定但无任何 level → 也 undefined。
     locationId: typeof level?.location?.id === 'string' ? level.location.id : undefined,
-    // 目标 location 当前真实库存（真实协议核对新增，changeFromQuantity 须要）；缺字段 undefined（NF-2.4）。
+    // 目标 location 当前真实库存（changeFromQuantity 须要）；缺字段 undefined。
     currentAvailable: toNumberOrUndef(availEntry?.quantity),
   };
 }
 
 /**
- * 领域意图 → 改价 variables（绝对设值；价格转 decimal 字符串，单位 / 币种冒烟核实，§10-4）。
+ * 领域意图 → 改价 variables（绝对设值；价格转 decimal 字符串）。
  * variantId 由 extractVariantRef 解析后传入（确定性，LLM 不碰）。
  */
 export function priceVars(productId: string, variantId: string, price: number): Record<string, unknown> {
   return {
     productId: toGid(productId, 'Product'),
-    variants: [{ id: toGid(variantId, 'ProductVariant'), price: String(price) }], // 绝对设值（不变量 4）
+    variants: [{ id: toGid(variantId, 'ProductVariant'), price: String(price) }], // 绝对设值
   };
 }
 
 /**
- * 领域意图 → 改库存 variables（绝对设值；inventoryItemId + locationId 由查询解析，单 location，§10-4）。
- * quantity 为绝对目标值——绝对语义天然幂等于结果，不做相对增减（不变量 4）。
+ * 领域意图 → 改库存 variables（绝对设值；inventoryItemId + locationId 由查询解析，单 location）。
+ * quantity 为绝对目标值——绝对语义天然幂等于结果，不做相对增减。
  *
  * 真实协议核对新增两个必填项（见 STOCK_MUTATION 注释）：
  *   - changeFromQuantity：真实当前库存值（由 resolveRawWriteRef 解出，调用方传入）。
@@ -514,7 +511,7 @@ export function stockVars(
         {
           inventoryItemId: toGid(inventoryItemId, 'InventoryItem'),
           locationId: toGid(locationId, 'Location'),
-          quantity: stock, // 绝对值（不变量 4）
+          quantity: stock, // absolute value, not a delta
           changeFromQuantity, // 真实协议必填（真实当前值，已用真实网络验证成功）
         },
       ],

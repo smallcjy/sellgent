@@ -1,11 +1,11 @@
 /**
- * CLI 呈现样式层（display-only，NF-4.1）—— 零运行时依赖的 ANSI 着色 + 字形常量。
+ * CLI 呈现样式层（display-only）—— 零运行时依赖的 ANSI 着色 + 字形常量。
  *
  * 设计约束：
  * - 纯呈现：绝不参与控制流 / 不触 store / 不改确认强度。
  * - 色彩门控：仅当 stdout 是 TTY 且未设 NO_COLOR 时着色；否则所有着色函数原样返回入参。
  *   这保证 `node:test`（非 TTY）下产出纯文本 —— confirm 单测的子串断言不受影响。
- * - 凭证安全：本模块只做字符串包装，不读任何环境变量的凭证；调用方仍负责脱敏（不变量 4）。
+ * - 凭证安全：本模块只做字符串包装，不读任何环境变量的凭证；调用方仍负责脱敏。
  */
 
 import { stdout } from 'node:process';
@@ -65,7 +65,7 @@ export function branch(lines: string[]): string {
   return [head, ...rest].join('\n');
 }
 
-// ── 闭合输入框渲染（v0.4.2，配合 lineEditor 的 raw-mode 自绘输入器）──────────────
+// ── 闭合输入框渲染（配合 lineEditor 的 raw-mode 自绘输入器）──────────────
 // 全四边闭合、宽度自适应终端、随内容多行折行。由自绘输入器每次按键整块重绘（见 lineEditor.ts）。
 
 /** ANSI SGR 转义序列匹配（用于按「可见宽度」而非字节长度对齐边框）。 */

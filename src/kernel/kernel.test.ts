@@ -18,7 +18,7 @@ import { RejectStreak } from '../agent/rejectStreak.js';
 import type { RiskThresholds } from '../agent/gate.js';
 import type { TraceSink } from '../trace/types.js';
 
-/** spec 默认阈值（用于触发分级 / 硬门）。 */
+/** 默认阈值（用于触发分级 / 硬门）。 */
 const DEFAULT_THRESHOLDS: RiskThresholds = {
   priceDropHighPct: 0.5,
   priceDropGatePct: 0.7,
@@ -44,7 +44,7 @@ class MemorySessionStore implements SessionStore {
   async archive(): Promise<void> {
     this.archived++;
   }
-  // ── v0.4.1 具名多会话：真实内存态实现，供 Kernel 门面测试用（不只是签名占位）──
+  // ── 具名多会话：真实内存态实现，供 Kernel 门面测试用（不只是签名占位）──
   named = new Map<string, ChatCompletionMessageParam[]>();
   async list() {
     return [...this.named.keys()].map((id) => ({
@@ -222,7 +222,7 @@ test('写通路唯一（验收 4）：Kernel 公开方法集不含直写入口',
     'hasPreviousSession',
     'loadPreviousSession',
     'archivePreviousSession',
-    // v0.4.1：具名多会话门面（§4.5），纯转调 SessionStore 新方法，不引入直写入口。
+    // 具名多会话门面，纯转调 SessionStore 新方法，不引入直写入口。
     'listSessions',
     'loadSessionById',
     'createNamedSession',
@@ -257,8 +257,7 @@ test('v0.4.1 具名多会话门面：listSessions/createNamedSession/loadSession
   assert.equal(listed[0].id, handle.id);
 
   // loadSessionById：命中但历史为空（新建未 append 任何消息）→ sessionStore.loadById 返回 []，
-  // 该桩不做 dropTrailingIncompleteTurn 式安全降级——只验证「转调到位」，不验证空历史语义
-  // （空历史语义已由 JsonlSessionStore 专门测试覆盖，checkpoint 3）。
+  // 该桩只验证「转调到位」，不验证空历史语义（空历史语义已由 JsonlSessionStore 专门测试覆盖）。
   const restored = await kernel.loadSessionById(handle.id);
   assert.ok(restored); // agent.restoreSession([]) 仍返回一个可续操作 Session（非 null）
 

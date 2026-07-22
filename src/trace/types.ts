@@ -1,15 +1,14 @@
 /**
- * 只读 trace 旁路类型（v0.1.0，实现计划 §4.1）—— 本版主角之二。
+ * 只读 trace 旁路类型。
  *
- * 封闭 discriminated union（学 OpenHarness stream_events.py:11-89 的建模手法，
- * 不学 openclaw type:string + data:Record 弱类型）。core 定义、循环只认类型。
- * `TraceSink.emit` 返回 void、严禁影响控制流（不变量 3）。
+ * 封闭 discriminated union，每个事件类型强类型 payload，core 定义、循环只认类型。
+ * `TraceSink.emit` 返回 void、严禁影响控制流。
  */
 
-/** agent 循环的终止原因（与 types.ts StopReason 同枚举，trace 侧独立声明避免跨层耦合）。 */
+/** agent 循环的终止原因（trace 侧独立声明避免跨层耦合）。 */
 export type StopReason = 'completed' | 'max_rounds' | 'error' | 'aborted';
 
-/** 所有 trace 事件的共有信封字段（保留 openclaw 信封约定：seq 单调序号 + ts）。 */
+/** 所有 trace 事件的共有信封字段：seq 单调序号 + ts。 */
 interface TraceEnvelope {
   /** 进程内单调递增序号（事件顺序可重建）。 */
   seq: number;
@@ -18,8 +17,8 @@ interface TraceEnvelope {
 }
 
 /**
- * 封闭 union：每变体强类型 payload，编译期穷尽（区别于 openclaw 自由 data）。
- * payload 字段做类型收窄——只放标量 + 摘要，绝不放完整请求/响应原文（NF-1.5）。
+ * 封闭 union：每变体强类型 payload，编译期穷尽。
+ * payload 字段做类型收窄——只放标量 + 摘要，绝不放完整请求/响应原文。
  */
 export type TraceEvent =
   | (TraceEnvelope & { type: 'turn_start'; instructionDigest: string }) // 指令仅摘要（脱敏）
@@ -35,7 +34,7 @@ export type TraceEvent =
       kind: 'read' | 'write';
     })
   | (TraceEnvelope & {
-      type: 'gate_decision'; // 运行时视角的可追溯（NF-4.2）
+      type: 'gate_decision';
       toolName: string;
       effectiveRisk: 'low' | 'medium' | 'high';
       decision: 'auto_approve' | 'confirm' | 'double_confirm' | 'deny';
@@ -74,17 +73,17 @@ export type TraceEventInput =
     };
 
 /**
- * trace sink 接口：emit 同步、无返回值。严禁返回值影响调用方（OpenHarness 可 block 的
- * hook query.py:893-903 是反面教材）——「sink 不得影响控制流」写进契约（不变量 3）。
+ * trace sink 接口：emit 同步、无返回值。返回值绝不允许影响调用方——
+ * sink 不得影响控制流。
  */
 export interface TraceSink {
   emit(event: TraceEvent): void;
 }
 
 /**
- * 关闭时用：什么都不做，控制流与开启时完全一致（验收 8）。
+ * 关闭时用：什么都不做，控制流与开启时完全一致。
  * 内核字段恒非空 TraceSink，调用点写 sink.emit(...) 不用 ?.。
- * 注：定义在 types.ts 而非 sinks.ts，便于内核引用一个无依赖的关闭语义常量。
+ * 定义在 types.ts 而非 sinks.ts，便于内核引用一个无依赖的关闭语义常量。
  */
 export class NoopTraceSink implements TraceSink {
   emit(_event: TraceEvent): void {

@@ -30,12 +30,12 @@ test('append 写出 JSONL，目录自动创建', async () => {
   assert.equal(lines.length, 2);
   assert.equal(JSON.parse(lines[0]).status, 'executed');
   assert.equal(JSON.parse(lines[1]).status, 'cancelled');
-  // 不含凭证（NF-3.1）
+  // 不含凭证
   assert.ok(!/sk-|apiKey|api_key/i.test(await readFile(path, 'utf-8')));
   await rm(dir, { recursive: true, force: true });
 });
 
-// ── v0.0.5 读能力 + rolledback 状态 ──
+// ── 读能力 + rolledback 状态 ──
 
 function entry(
   status: OperationStatus,
@@ -112,7 +112,7 @@ test('lastExecutedWrite：取最近一条 executed；空 / 无 executed 返回 n
 test('向后兼容：旧记录（无 rolledback 状态）可被读取', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'oplog-'));
   const path = join(dir, 'ops.jsonl');
-  // 模拟 v0.0.4 写出的旧记录（只有 executed / cancelled / failed）。
+  // 模拟旧版本写出的旧记录（只有 executed / cancelled / failed）。
   const { appendFile } = await import('node:fs/promises');
   await appendFile(
     path,
@@ -126,7 +126,7 @@ test('向后兼容：旧记录（无 rolledback 状态）可被读取', async ()
   await rm(dir, { recursive: true, force: true });
 });
 
-// ── v0.1.2 新状态 unknown / refused（验收 10 / NF-1.4 / NF-1.5）──
+// ── 新状态 unknown / refused ──
 
 test('unknown / refused 状态可读写、可往返', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'oplog-'));
@@ -158,7 +158,7 @@ test('unknown / refused 状态可读写、可往返', async () => {
   assert.equal(all[1].status, 'refused');
 });
 
-test('executedWrites / lastExecutedWrite 不含 unknown / refused（不进可回滚集，§4.7）', async () => {
+test('executedWrites / lastExecutedWrite 不含 unknown / refused（不进可回滚集）', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'oplog-'));
   const log = new OperationLog(join(dir, 'ops.jsonl'));
   await log.append(entry('executed', 'A', { price: 10, stock: 1 }, { price: 20, stock: 1 }));
@@ -174,7 +174,7 @@ test('executedWrites / lastExecutedWrite 不含 unknown / refused（不进可回
   await rm(dir, { recursive: true, force: true });
 });
 
-// ── v0.3.0 对账条目 reconciled（§4.4 / 验收 V-14 / V-15）──
+// ── 对账条目 reconciled ──
 
 test('reconciled 条目 append + load 据 reconciledOf 计算原 unknown 最终态', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'oplog-'));

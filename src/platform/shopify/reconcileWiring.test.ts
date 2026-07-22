@@ -10,9 +10,9 @@ import type { Clock } from './costThrottle.js';
 import type { OperationLogEntry } from '../../logging/operationLog.js';
 
 /**
- * unknown 态对账接线测（v0.3.0，§4.4 / 验收 V-13 / V-14 / V-19）。
+ * unknown 态对账接线测。
  * 覆盖：unknown append → 排入适配器待对账队列 → 下次 get 消化 → reconciled 条目落盘；
- * 对账路径写调用计数=0（绝不发写，不变量 1）；非 unknown 条目不触发排队。
+ * 对账路径写调用计数=0（绝不发写）；非 unknown 条目不触发排队。
  */
 
 const fakeClock: Clock = { now: () => 0, sleep: async () => {} };
@@ -97,7 +97,7 @@ test('接线：unknown append → 排队 → 下次 get 命中 after → reconci
   const reconciled = entries.find((e) => e.status === 'reconciled')!;
   assert.equal(reconciled.reconciledOf, 'ts-unknown');
   assert.equal(reconciled.reconciledStatus, 'executed');
-  assert.equal(writeCalls, 0); // ★对账绝不发写（验收 V-19）
+  assert.equal(writeCalls, 0); // 对账绝不发写
 
   // executedWrites 据 reconciledOf 把原 unknown 计入。
   const ew = await log.executedWrites();
@@ -178,7 +178,7 @@ test('接线 bug 修：create 类 unknown（无 productId / 无 price·stock 快
   assert.ok(reconciled, 'create unknown 必须补一条 reconciled 留痕');
   assert.equal(reconciled.reconciledOf, 'ts-create-unknown');
   assert.equal(reconciled.reconciledStatus, 'unknown'); // 已识别、结论仍未知、需人工核对
-  assert.equal(writeCalls, 0); // ★对账绝不发写（不变量 1）
+  assert.equal(writeCalls, 0); // 对账绝不发写
   assert.equal(getCalls, 0); // 无对账锚点：不回读、不入队列，直接补留痕
 
   // executedWrites：create unknown 被对账为 unknown → 不计入可回滚集（不会被误 undo）。

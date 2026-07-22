@@ -10,13 +10,13 @@ import { PartialFetchError } from './errors.js';
 import type { Clock } from './costThrottle.js';
 
 /**
- * 回归基线全链路桩驱动测（v0.3.0，§4.6 / 验收 V-20）。
+ * 回归基线全链路桩驱动测。
  *
  * 用提交在仓库里的 fixture（token=REDACTED / GID 固定占位）经 stub fetch 注入适配器，覆盖
  * R-01 ~ R-12 全链路场景，断言每个场景对外可观察行为稳定。无任何凭证、无真实网络 → CI 全绿。
  * fixture 由 record.ts（env gate）从真实 dev store 刷新并强制脱敏；本测只消费、永不联网。
  *
- * 守护「契约 + 端到端硬化」不回归：错误码归类 / token 续期 / unknown 对账 / 分页重试 / 写防护
+ * 守护错误码归类 / token 续期 / unknown 对账 / 分页重试 / 写防护这些行为不回归：
  * 任何一项被破坏，对应 R-* 用例失败。
  */
 

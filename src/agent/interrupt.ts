@@ -1,7 +1,7 @@
 /**
- * 中断侧纯函数 —— 双击判定与 abort 消歧（v0.0.5，实现计划 §4.2 / §4.5）。
+ * 中断侧纯函数 —— 双击判定与 abort 消歧。
  *
- * 只收**纯函数**（不碰 IO、不依赖真实 SIGINT 时序），便于单测（NF-5.1）。
+ * 只收**纯函数**（不碰 IO、不依赖真实 SIGINT 时序），便于单测。
  * CLI 的 SIGINT 接线在 cli.ts，调用这里的 resolveCtrlCAction 决定动作。
  */
 
@@ -22,7 +22,7 @@ export interface CtrlCState {
  * - 空闲且在窗口内再次按：安全退出（等价 exit）。
  * - 空闲首次（或窗口外）：提示"再按一次退出"。
  *
- * 守需求 §2.2：运行中取消 / 输入态双击退出；逻辑正确性不依赖真实信号时序（NF-5.1）。
+ * 逻辑正确性不依赖真实信号时序，双击窗口靠传入的时间戳判断。
  */
 export function resolveCtrlCAction(
   state: CtrlCState,

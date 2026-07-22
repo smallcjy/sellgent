@@ -6,9 +6,9 @@ import { fileURLToPath } from 'node:url';
 import { getWorkflowTemplateTool } from './getWorkflowTemplate.js';
 
 /**
- * get_workflow_template 只读工具对拍（v0.3.3）。
- * 断言：kind:read/baseRisk:low、已知 id 返回完整指南、未知 id 显式报错（安全降级可区分性）、
- * 静态断言本文件源码不含任何写方法调用字样（结构红线：handler 连 stores 都拿不到）。
+ * get_workflow_template 只读工具对拍。
+ * 断言：kind:read/baseRisk:low、已知 id 返回完整指南、未知 id 显式报错（安全降级可区分）、
+ * 静态断言本文件源码不含任何写方法调用字样（handler 连 stores 都拿不到）。
  */
 
 test('get_workflow_template：kind=read、baseRisk=low', () => {

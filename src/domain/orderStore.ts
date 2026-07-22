@@ -2,11 +2,11 @@ import type { Order, OrderStatus } from './order.js';
 import type { OperationLogEntry } from '../logging/operationLog.js';
 
 /**
- * 订单操作接口 —— 与 ProductStore 并列的第二条平台适配边界（NF-5.1）。
+ * 订单操作接口 —— 与 ProductStore 并列的第二条平台适配边界。
  *
  * 复刻 ProductStore 范式（方法集 + 三态写语义 + 可逆性标注 + 分页透明 +
  * Mock 可实现 + 零平台渗漏），但方法名不复用。换平台时，改动只落在该接口的
- * 实现内，内核与工具定义不动；接口里不出现任何平台特有字段（NF-5.2 / 不变量 5）。
+ * 实现内，内核与工具定义不动；接口里不出现任何平台特有字段。
  *
  * 三态约定（写操作）：写成功 → 返回更新后 Order（executed）；平台业务拒绝 / 鉴权 /
  * 参数 / 幂等拒绝（已履约 / 已取消再履约）→ 抛 Error（failed）；超时 / 网络断 →
@@ -18,7 +18,7 @@ import type { OperationLogEntry } from '../logging/operationLog.js';
  */
 export interface OrderStore {
   /**
-   * 列订单；options 支持按状态 / 时间过滤（下推到平台）。拉不全抛 PartialFetchError（不变量 7）。
+   * 列订单；options 支持按状态 / 时间过滤（下推到平台）。拉不全抛 PartialFetchError。
    *
    * 分页 / 限流等平台脏细节藏实现内——签名绝不出现 cursor / pageSize（同 ProductStore.list）。
    */
@@ -38,13 +38,13 @@ export interface OrderStore {
   /** 加订单备注（低风险写，本版可选）。返回更新后的 Order。 */
   addOrderNote?(orderId: string, note: string): Promise<Order>;
 
-  /** 重置到初始种子数据，支持可重复验证（NF-6.1）。 */
+  /** 重置到初始种子数据，支持可重复验证。 */
   reset(): Promise<void>;
 
   /**
-   * 一条已执行写是否可被逆向回滚（v0.1.2 语义，NF-1.2）。
+   * 一条已执行写是否可被逆向回滚。
    *
-   * 履约条目**恒为 false**（履约不可逆，不变量 1）；未实现视为恒可逆（向后兼容，
+   * 履约条目**恒为 false**（履约不可逆）；未实现视为恒可逆（向后兼容，
    * 但本版两实现均实现之）。
    */
   isReversible?(entry: OperationLogEntry): boolean;

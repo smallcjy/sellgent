@@ -7,7 +7,7 @@ import type { StoreBundle } from '../../tools/registry.js';
 import { MockOrderStore } from '../../mock/mockOrderStore.js';
 
 /**
- * find_products 只读领域工具对拍（v0.3.1，§4.4 / V-01 / V-02 / V-03）。
+ * find_products 只读领域工具对拍。
  * 注入桩 store，断言：kind:read、只读（写方法调用计数 0）、候选正确。零 LLM / 零网络。
  */
 
@@ -17,7 +17,7 @@ const SEED: Product[] = [
   { id: 'P3', title: '跑步鞋', price: 299, stock: 3 },
 ];
 
-/** 桩 store：记 list 调用 + 写方法调用计数（写应恒为 0，不变量 1）。 */
+/** 桩 store：记 list 调用 + 写方法调用计数（写应恒为 0）。 */
 function stubStore(): { store: ProductStore; writeCalls: () => number; listCalls: () => number } {
   let writes = 0;
   let lists = 0;
@@ -50,7 +50,7 @@ function stubStore(): { store: ProductStore; writeCalls: () => number; listCalls
   return { store, writeCalls: () => writes, listCalls: () => lists };
 }
 
-/** v0.3.2：handler 现收执行层依赖包（stores）；商品线包一层即可。 */
+/** handler 收执行层依赖包（stores）；商品线包一层即可。 */
 function bundle(product: ProductStore): StoreBundle {
   return { product, order: new MockOrderStore() };
 }
@@ -59,14 +59,14 @@ test('find_products：kind=read（走读批，不确认）', () => {
   assert.equal(findProductsTool.kind, 'read');
 });
 
-test('find_products：筛选命中候选正确，且只读（零写调用，不变量 1 / V-02）', async () => {
+test('find_products：筛选命中候选正确，且只读（零写调用）', async () => {
   const { store, writeCalls, listCalls } = stubStore();
   const raw = await findProductsTool.handler({ stockLt: 10 }, bundle(store));
   const out = JSON.parse(raw as string);
   assert.equal(out.count, 2); // P1(8) / P3(3) < 10
   assert.deepEqual(out.candidates.map((c: any) => c.qualifiedId).sort(), ['P1', 'P3']);
   assert.equal(listCalls(), 1); // 只读拉全量一次
-  assert.equal(writeCalls(), 0); // ★绝不写（结构红线）
+  assert.equal(writeCalls(), 0); // 绝不写
 });
 
 test('find_products：argsSchema 校验筛选条件', () => {

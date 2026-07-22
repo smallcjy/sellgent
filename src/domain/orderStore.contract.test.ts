@@ -8,8 +8,8 @@ import { UnknownWriteError } from '../platform/writeOutcome.js';
 import type { Clock } from '../platform/shopify/costThrottle.js';
 
 /**
- * OrderStore 契约测（v0.3.2，§4.6 / 验收 V-02 / V-03，不变量 6，原则 5）—— 证明 ProductStore
- * 范式泛化到异构订单域。镜像 productStore.contract.test.ts 的断言形态，一比一对应。
+ * OrderStore 契约测 —— 证明 ProductStore 范式泛化到异构订单域。镜像
+ * productStore.contract.test.ts 的断言形态，一比一对应。
  *
  * 对同一组结构性断言跑两种异构实现：MockOrderStore（内存）与 ShopifyOrderAdapter（GraphQL stub）。
  * 两实现同时通过 = 证明订单契约六维度（方法集 / 参数 / 返回 / 错误语义 / 三态 / 可逆性）无平台渗漏。
@@ -79,7 +79,7 @@ function scriptedFetch(state: { fulfilled?: boolean; missing?: boolean } = {}): 
 function shopifyOpts(fetchFn: FetchFn, over: Partial<ShopifyOrderAdapterOptions> = {}): ShopifyOrderAdapterOptions {
   return {
     shop: 'demo.myshopify.com',
-    accessToken: 'shpat_test', // 注入假值，非真凭证（NF-3.1）
+    accessToken: 'shpat_test', // 注入假值，非真凭证
     apiVersion: '2026-04',
     timeoutMs: 1000,
     writeTimeoutMs: 1000,
@@ -203,7 +203,7 @@ test('[mock] 维度5 三态（unknown）：Mock 无网络 → 无 unknown 路径
   assert.ok(!(o instanceof UnknownWriteError), 'Mock 履约不应产生 unknown 态');
 });
 
-// 维度 6：可逆性语义——isReversible 对 fulfill_order 恒 false（履约不可逆，不变量 1），两实现一致。
+// 维度 6：可逆性语义——isReversible 对 fulfill_order 恒 false（履约不可逆），两实现一致。
 for (const name of ['mock', 'shopify'] as const) {
   test(`[${name}] 维度6 可逆性：isReversible(fulfill_order) === false（履约不可逆，不变量 1）`, async () => {
     const store: OrderStore = name === 'mock' ? makeMock() : new ShopifyOrderAdapter(shopifyOpts(scriptedFetch()));

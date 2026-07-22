@@ -38,7 +38,7 @@ test('safeEmit: sink 正常 → 透传 emit', () => {
   assert.equal(sink.events.length, 1);
 });
 
-test('safeEmit: sink 抛错 → 吞掉 + 调 onFailNotice、不冒泡（fail-safe NF-1.3）', () => {
+test('safeEmit: sink 抛错 → 吞掉 + 调 onFailNotice、不冒泡', () => {
   const throwing: TraceSink = {
     emit() {
       throw new Error('sink boom');
@@ -138,7 +138,7 @@ test('TraceEvent 封闭 union：switch 编译期穷尽（never 检查）', () =>
   );
 });
 
-test('凭证不入 trace：含各事件的序列序列化后无明文 Key / .env 值（NF-1.5）', () => {
+test('凭证不入 trace：含各事件的序列序列化后无明文 Key / .env 值', () => {
   const sink = new MemoryTraceSink();
   const emitter = new TraceEmitter(sink);
   // 指令里混入「像凭证」的内容——digest 截断 + payload 收窄保证不落全文。

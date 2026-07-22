@@ -1,9 +1,9 @@
 /**
- * 薄 GraphQL-over-HTTP 客户端（v0.2.1，NF-7.2 / NF-3.1）。
+ * 薄 GraphQL-over-HTTP 客户端。
  *
  * Shopify Admin API 是 JSON GraphQL + token 头。职责单一：JSON POST、组鉴权头、
  * 超时——不含错误分类（那是 errors.ts）、不含业务解析（那是适配器）。用 Node 18+ 内置 fetch +
- * AbortSignal.timeout + 裸 JSON，不引 Shopify SDK / graphql-request / Apollo（边界文档 §3.3）。
+ * AbortSignal.timeout + 裸 JSON，不引 Shopify SDK / graphql-request / Apollo。
  */
 
 export type FetchFn = typeof fetch;
@@ -16,9 +16,8 @@ export interface GqlResponse {
 /**
  * GraphQL over HTTP：JSON POST {query, variables} + X-Shopify-Access-Token 头 + 超时。
  *
- * token 只进请求头、绝不进 body / 返回值 / 日志（不变量 4 / NF-3.1）；本层不持久化任何请求 / 响应。
- * 超时用 AbortSignal.timeout，外部取消信号经 signal 与超时信号合并（任一触发即中断，
- * 沿用 v0.0.5 取消语义 + v0.1.1 postForm 形态）。
+ * token 只进请求头，绝不进 body / 返回值 / 日志；本层不持久化任何请求 / 响应。
+ * 超时用 AbortSignal.timeout，外部取消信号经 signal 与超时信号合并（任一触发即中断）。
  *
  * 本层不做错误分类、不抛业务错——超时 / 网络断时 fetch 自身抛错，由上层（适配器 mutate / get）catch。
  */
@@ -36,9 +35,9 @@ export async function gqlPost(
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      'X-Shopify-Access-Token': opts.token, // token 只进头（NF-3.1：绝不进 body / 日志 / 错误）
+      'X-Shopify-Access-Token': opts.token, // token 只进头，绝不进 body / 日志 / 错误
     },
-    body: JSON.stringify(payload), // 裸 JSON，不引 GraphQL 客户端框架（NF-7.2）
+    body: JSON.stringify(payload), // 裸 JSON，不引 GraphQL 客户端框架
     signal,
   });
   return { status: res.status, body: await res.text() };

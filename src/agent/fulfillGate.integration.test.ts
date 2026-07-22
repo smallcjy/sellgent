@@ -1,11 +1,10 @@
 /**
- * v0.3.2 MOAT 集成测（验收 V-09 / V-13，不变量 2）——
- * 证明 fulfill_order（baseRisk:high, loadCurrent:()=>undefined）流经既有裁决管线
+ * 证明 fulfill_order（baseRisk:high, loadCurrent:()=>undefined）流经裁决管线
  * gateDecision 时，即使在「对 low/medium 一律 auto_approve」的最宽松策略下，
  * 也被 fail-closed（!current → high + sensitive）+ 硬门后置改写强制为 double_confirm。
  *
- * 关键：本测不改任何生产代码。gate.ts 字节冻结——这里只验证「新增的 fulfill_order 工具
- * 与既有冻结管线组合后」不变量 2「策略再宽松也打不穿」仍然成立。
+ * 本测不改任何生产代码，只验证 fulfill_order 工具与既有管线组合后，
+ * 「策略再宽松也打不穿硬门」这条依然成立。
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -23,7 +22,7 @@ const TH: RiskThresholds = {
   stockChangeHighPct: 0.5,
 };
 
-// ── V-09 / V-13（不变量 2）：履约写打不穿任何策略 ──
+// ── 履约写打不穿任何策略 ──
 
 test('V-09/V-13 fulfill_order.loadCurrent 恒返回 undefined（fail-closed 输入源）', async () => {
   // 先证明工具本身确实吐 undefined——这是喂进 gateDecision(current=undefined) 的源头。

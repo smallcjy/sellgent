@@ -2,11 +2,11 @@ import type { Product } from '../product.js';
 import type { FilterSpec, Candidate } from './types.js';
 
 /**
- * 领域层筛选纯函数（v0.3.1，§4.3 / NF-1.2 / NF-6.1 / V-03）。
+ * 领域层筛选纯函数。
  *
- * 结构红线（不变量 1）：在**已拉取的 products 数组**上筛候选——自身绝不发请求、绝不调 store
- * 写方法、绝不持平台 client（list 由调用方 find_products 先 store.list() 拉好传入）。纯函数、
- * 确定性，可注入固定数据穷举单测（不依赖 LLM / 网络）。
+ * 在**已拉取的 products 数组**上筛候选——自身绝不发请求、绝不调 store 写方法、绝不持平台
+ * client（list 由调用方 find_products 先 store.list() 拉好传入）。纯函数、确定性，可注入
+ * 固定数据穷举单测（不依赖 LLM / 网络）。
  */
 export function filterCandidates(products: Product[], spec: FilterSpec): Candidate[] {
   const out: Candidate[] = [];

@@ -1,11 +1,11 @@
 /**
- * Raw-mode 自绘输入器（display-only I/O 层，NF-4.1）—— 把按键解码 + 编辑状态（lineEditor）
+ * Raw-mode 自绘输入器（display-only I/O 层）—— 把按键解码 + 编辑状态（lineEditor）
  * + 闭合框渲染（boxInput）粘合起来，并把光标定位转义序列发到 stdout。
  *
  * 为什么自绘而非 readline：完整闭合输入框（文字落在四边框内）无法用 readline 实现——它每次
  * 按键 `clearScreenDown` 会擦掉光标下方的底边框。故本层进入 raw 模式亲自解码按键、整块重绘。
  *
- * 安全不变量（承接 §4.5 / 不变量 2 / NF-1.2）：
+ * 安全相关的行为：
  * - raw 模式下 Ctrl+C 不再触发 SIGINT，而是作为按键 `\x03` 到达——本层把它转交给注入的
  *   `onCtrlC` 回调，CLI 仍用既有 `resolveCtrlCAction` 裁决（运行中取消 / 空闲双击退出），
  *   语义与 readline 版逐字节等价。
@@ -89,7 +89,7 @@ export class RawInput {
   }
 
   /**
-   * 常驻按键分发。Ctrl+C 的路由是安全语义的关键（承接 §4.5，与 readline 版等价）：
+   * 常驻按键分发。Ctrl+C 的路由：
    * - 有活动读取（在输入框 / 内联确认里阻塞）→ 交给该读取自行收尾：readBox → `interrupt`
    *   （CLI 走 resolveCtrlCAction 裁决 warn/exit），readInline → `aborted`（确认取消＝非确认）。
    * - 无活动读取（正在跑 kernel.run）→ 交常驻 onCtrlC → resolveCtrlCAction 判 cancel-run。
@@ -178,7 +178,7 @@ export class RawInput {
 
   /**
    * 短内联输入（y/N 确认 / 会话选择等）。可接 AbortSignal：等待中 signal 触发 → resolve
-   * `aborted`（确认等待中 Ctrl+C 的落点，保证「取消＝非确认」的安全方向，NF-1.2）。
+   * `aborted`（确认等待中 Ctrl+C 的落点，保证「取消＝非确认」的安全方向）。
    * @param label 提示文案（已着色）；实时显示在其后。
    */
   readInline(label: string, opts: { signal?: AbortSignal } = {}): Promise<ReadResult> {
@@ -217,7 +217,7 @@ export class RawInput {
       this.active = (str: string, key: KeyInfo): void => {
         const k = key?.name;
         if (key?.ctrl && key.name === 'c') {
-          // 内联确认 / 选择中 Ctrl+C：以 aborted 收尾（确认取消＝非确认，默认安全方向 NF-1.2）。
+          // 内联确认 / 选择中 Ctrl+C：以 aborted 收尾（确认取消＝非确认，默认安全方向）。
           return finish({ kind: 'aborted' });
         }
         if (k === 'return' || k === 'enter') {

@@ -3,11 +3,11 @@ import assert from 'node:assert/strict';
 import { parseCost } from './cost.js';
 
 /**
- * cost 解析纯函数（v0.2.2，§4.3 / NF-3.5 / 验收 10）。确定性，无网络。
+ * cost 解析纯函数测试。确定性，无网络。
  * 覆盖：有 extensions.cost → 三字段；无 cost / 畸形 JSON / 字段非数 → null（安全降级，绝不抛）。
  */
 
-/** 一个完整的带 extensions.cost 的响应 body（Shopify 文档示例形状，§1.1）。 */
+/** 一个完整的带 extensions.cost 的响应 body（Shopify 文档示例形状）。 */
 function bodyWithCost(over: Partial<Record<'max' | 'cur' | 'rate', unknown>> = {}): string {
   return JSON.stringify({
     data: { products: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } } },

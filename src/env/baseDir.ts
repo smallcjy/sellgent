@@ -2,7 +2,7 @@ import { isSea } from 'node:sea';
 import { dirname } from 'node:path';
 
 /**
- * 运行时基准目录（打包构建，实现计划 §资源路径）。
+ * 运行时基准目录。
  *
  * SEA 打包后 `__dirname` / `import.meta.dirname` 均指向 exe 所在位置，且不可作为
  * 源码相对路径使用；`process.cwd()` 则取决于用户从哪个目录启动 exe，不稳定。

@@ -8,10 +8,10 @@ import type { ToolCall } from '../agent/types.js';
 import { withRetry, type RetryConfig } from './retry.js';
 
 /**
- * 测试用打桩客户端（注入式打桩，零真实 token、可重复 NF-5.1）。
+ * 测试用打桩客户端（注入式打桩，零真实 token、可重复）。
  *
  * 关键：这些 stub 也走真实的 withRetry 路径 —— 这样集成测才能验证
- * 「重试在 LLM 阶段、不触达工具执行」（NF-1.1）等不变量。
+ * 「重试只发生在 LLM 阶段、不触达工具执行」这类不变量。
  */
 
 const FAST_RETRY: RetryConfig = { maxRetries: 3, baseDelayMs: 1, maxDelayMs: 5 };
@@ -36,7 +36,7 @@ function makeResponse(text: string | null, toolCalls: ToolCall[]): LlmResponse {
 /**
  * 前 failN 次抛可重试错；第 failN+1 次成功返回预设响应（toolCall），
  * 此后的调用返回纯文字（无 toolCall）以正常终止循环 —— 模拟真实流程：
- * LLM 先发起工具调用，看到结果后再给文字总结收尾。覆盖验收 2、6。
+ * LLM 先发起工具调用，看到结果后再给文字总结收尾。
  */
 export class RetryThenSuccessClient implements LlmClient {
   private calls = 0;
@@ -78,7 +78,7 @@ export class RetryThenSuccessClient implements LlmClient {
   }
 }
 
-/** 持续抛可重试错，重试耗尽后上抛。覆盖验收 3。 */
+/** 持续抛可重试错，重试耗尽后上抛。 */
 export class AlwaysRetryableClient implements LlmClient {
   constructor(private readonly retry: RetryConfig = FAST_RETRY) {}
   async chat(
@@ -96,7 +96,7 @@ export class AlwaysRetryableClient implements LlmClient {
   }
 }
 
-/** 抛 401，归 auth 类，应立即失败、不重试。覆盖验收 4。 */
+/** 抛 401，归 auth 类，应立即失败、不重试。 */
 export class AuthErrorClient implements LlmClient {
   calls = 0;
   constructor(private readonly retry: RetryConfig = FAST_RETRY) {}
@@ -116,7 +116,7 @@ export class AuthErrorClient implements LlmClient {
   }
 }
 
-/** 抛超时（模拟 APIConnectionTimeoutError），归可重试类。覆盖验收 5。 */
+/** 抛超时（模拟 APIConnectionTimeoutError），归可重试类。 */
 export class TimeoutClient implements LlmClient {
   constructor(private readonly retry: RetryConfig = FAST_RETRY) {}
   async chat(
@@ -135,10 +135,9 @@ export class TimeoutClient implements LlmClient {
 }
 
 /**
- * 可控阻塞客户端（v0.0.5，NF-5.1）：chat 阻塞直到 signal 被 abort，
- * 然后抛 AbortError —— 模拟"流式请求进行中按 Ctrl+C"（验收 1）。
- * 集成测在该阻塞点手动 controller.abort()，等价于用户此刻按了 Ctrl+C。
- * 走真实 withRetry 路径，可断言取消不重试（NF-2.2）。
+ * 可控阻塞客户端：chat 阻塞直到 signal 被 abort，然后抛 AbortError ——
+ * 模拟"流式请求进行中按 Ctrl+C"。集成测在该阻塞点手动 controller.abort()，
+ * 等价于用户此刻按了 Ctrl+C。走真实 withRetry 路径，可断言取消不触发重试。
  */
 export class BlockUntilAbortedClient implements LlmClient {
   /** chat 被实际调用的次数（断言取消不增加调用次数）。 */

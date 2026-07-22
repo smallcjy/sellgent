@@ -5,7 +5,7 @@ import type { FetchFn } from './graphqlClient.js';
 
 /**
  * client_credentials token 获取单测（stub fetch，不打真实网络）—— 验证 form 编码、脱敏、解析三态。
- * 重点：client_secret 只进 body、access_token 只进返回值，错误文案绝不含 secret / token（NF-3.1）。
+ * 重点：client_secret 只进 body、access_token 只进返回值，错误文案绝不含 secret / token。
  */
 
 /** 造一个记录调用入参并返回指定响应的 fetch stub。 */

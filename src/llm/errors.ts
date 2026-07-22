@@ -5,14 +5,14 @@ import {
 } from 'openai';
 
 /**
- * LLM 错误分类 —— 分类即决定「是否重试 + 给用户什么提示」（需求 §2.3）。
- * 仿 OpenHarness `_translate_error`：状态码硬编码归类，不配置化。
+ * LLM 错误分类 —— 分类即决定「是否重试 + 给用户什么提示」。
+ * 状态码硬编码归类，不配置化。
  */
 export type LlmErrorKind = 'retryable' | 'auth' | 'invalid_request' | 'unknown';
 
 export interface ClassifiedError {
   kind: LlmErrorKind;
-  /** 已脱敏：只取简短描述，绝不含 headers / body / 凭证（NF-3.1）。面向用户，用英文。 */
+  /** 已脱敏：只取简短描述，绝不含 headers / body / 凭证。面向用户，用英文。 */
   message: string;
   /** 从 429 响应头解析的 Retry-After 秒数（若有）。 */
   retryAfterSec?: number;
@@ -72,7 +72,7 @@ function getStatus(err: unknown): number | undefined {
 
 /**
  * 只取 error 的 message 字段做脱敏摘要 —— 绝不序列化整个 error 对象 /
- * 请求头 / body，防止 Authorization 头里的凭证泄露（NF-3.1）。
+ * 请求头 / body，防止 Authorization 头里的凭证泄露。
  */
 export function safeMessage(err: unknown): string {
   if (err instanceof Error && typeof err.message === 'string') {

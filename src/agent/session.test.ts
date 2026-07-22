@@ -110,7 +110,7 @@ test('splitTurns：仅 system 时无回合；首个 user 前的孤儿消息被�
   assert.equal(turns[0][0].role, 'user');
 });
 
-// ── 2) viewForLlm 裁剪（不变量 1 / 2，NF-1.2）─────────────────────
+// ── 2) viewForLlm 裁剪 ─────────────────────
 
 const VIEW_OPTS = { minKeepTurns: 2, charsPerToken: DEFAULT_CHARS_PER_TOKEN };
 
@@ -138,7 +138,7 @@ test('viewForLlm：超预算保 system + 最近完整回合、丢最早，trimme
   const { view, trimmed } = s.viewForLlm({ budget: 1200, ...VIEW_OPTS });
   assert.equal(trimmed, true);
   assert.equal(view[0].role, 'system'); // 永留 system（验收 2）
-  // full 不被裁剪改动（不变量 1，NF-1.1）。
+  // full 不被裁剪改动。
   assert.equal(s.snapshot().length, fullLen);
   // 保留的是最近回合：视图含 turn 3，不含 turn 1。
   const text = JSON.stringify(view);
@@ -146,7 +146,7 @@ test('viewForLlm：超预算保 system + 最近完整回合、丢最早，trimme
   assert.doesNotMatch(text, /turn 1 please/);
 });
 
-test('viewForLlm：裁剪后每个 tool_call 在视图中成对（核心 NF-1.2）', () => {
+test('viewForLlm：裁剪后每个 tool_call 在视图中成对', () => {
   const s = Session.restore('SYS', [
     sys('SYS'),
     ...toolTurn(1, 3000),
@@ -167,7 +167,7 @@ test('viewForLlm：minKeepTurns 兜底——单回合超预算仍保最近 N 回
   ]);
   const { view, trimmed } = s.viewForLlm({ budget: 10, minKeepTurns: 2, charsPerToken: 4 });
   assert.equal(trimmed, true);
-  // 至少保留 system + 最近 2 个回合（避免发空，NF-2.1）。
+  // 至少保留 system + 最近 2 个回合（避免发空）。
   const turns = splitTurns(view);
   assert.equal(turns.length, 2);
   assertPairing(view);
@@ -209,7 +209,7 @@ test('Session.pendingAppend：只返回未落盘的增量，恢复历史视为�
   assert.deepEqual(s.pendingAppend(), []);
 });
 
-// ── 4) dropTrailingIncompleteTurn（协议安全 NF-2.2）───────────────
+// ── 4) dropTrailingIncompleteTurn（协议安全）───────────────
 
 test('dropTrailingIncompleteTurn：成对回合完整保留', () => {
   const msgs = [sys('S'), ...toolTurn(1), ...toolTurn(2)];
@@ -423,8 +423,8 @@ test('验收1/2：超预算长历史裁剪后正常完成，CLI 提示已裁剪�
   ];
   const session = agent.restoreSession([sys('SYS'), ...preset]);
   const r = await agent.runTurn(session, 'a new question');
-  assert.equal(r.stopReason, 'completed'); // 不崩、正常完成（NF-2.1）
-  assert.ok(ui.events.some((e) => e.includes('Trimmed early history'))); // 裁剪可见（NF-4.1）
+  assert.equal(r.stopReason, 'completed'); // 不崩、正常完成
+  assert.ok(ui.events.some((e) => e.includes('Trimmed early history'))); // 裁剪可见
   assert.equal(llm.lastView[0].role, 'system'); // 视图首条仍 system（验收 2）
   await cleanup();
 });
@@ -442,11 +442,11 @@ test('验收3/4：裁剪视图 tool_call 成对；全量历史 + 审计不被裁
   const fullLenBefore = session.snapshot().length;
   await agent.runTurn(session, 'continue please');
 
-  // 发往 LLM 的视图配对完整（核心 NF-1.2）。
+  // 发往 LLM 的视图配对完整。
   assertPairing(llm.lastView);
   // 视图确实被裁剪（短于全量）。
   assert.ok(llm.lastView.length < session.snapshot().length);
-  // 全量历史仍含被裁回合（不变量 1，NF-1.1）：turn 1 仍在 full。
+  // 全量历史仍含被裁回合：turn 1 仍在 full。
   assert.match(JSON.stringify(session.snapshot()), /turn 1 please/);
   // 全量历史只增不减（本轮加了 user + assistant）。
   assert.ok(session.snapshot().length > fullLenBefore);
@@ -479,7 +479,7 @@ test('验收4：含已执行写的长历史触发裁剪，审计仍含全部写�
     session.addAssistant(asstText('ok '.repeat(500)));
   }
   await agent.runTurn(session, 'one more');
-  // 裁剪后审计日志仍恰好那 1 条 executed（裁剪绝不触碰审计，NF-1.1）。
+  // 裁剪后审计日志仍恰好那 1 条 executed（裁剪绝不触碰审计）。
   const logsAfterTrim = await readLog();
   assert.equal(logsAfterTrim.length, 1);
   assert.equal(logsAfterTrim[0].status, 'executed');
@@ -544,7 +544,7 @@ test('验收7：早期写回合被裁→LLM 重发同一写→仍走确认门控
   const session = agent.restoreSession(preset);
   const priceBefore = (await store.get('SKU12345'))!.price; // 59（Mock 初值）
   await agent.runTurn(session, 'set it to 1');
-  // 重发的写仍经确认节点：ask='n' → 零变更（不变量 4，NF-1.3）。
+  // 重发的写仍经确认节点：ask='n' → 零变更。
   assert.equal((await store.get('SKU12345'))!.price, priceBefore);
   const logs = await readLog();
   assert.ok(logs.some((l) => l.status === 'cancelled'));
@@ -567,7 +567,7 @@ test('验收8：落盘失败安全——onNotice 降级提示、本轮仍完成�
   const r = await agent.runTurn(agent.createSession(), 'just a question');
   assert.equal(r.stopReason, 'completed'); // 落盘失败不影响本轮完成
   assert.ok(ui.events.some((e) => e.includes('Failed to persist session'))); // 降级提示
-  assert.equal((await store.get('SKU12345'))!.price, before); // Mock 零误改（NF-1.4）
+  assert.equal((await store.get('SKU12345'))!.price, before); // Mock 零误改
   await cleanup();
 });
 
@@ -578,11 +578,11 @@ test('验收8：会话文件损坏 → load 降级 null，内核可新建继续'
   await writeFile(file, '{not valid json at all\n', 'utf-8');
   const store = new JsonlSessionStore(file);
   assert.equal(await store.exists(), true); // 文件存在
-  assert.equal(await store.load(), null); // 但损坏 → 安全降级 null（NF-2.2）
+  assert.equal(await store.load(), null); // 但损坏 → 安全降级 null
   await rm(dir, { recursive: true, force: true });
 });
 
-// ── 9) 凭证不泄露（NF-3.1，验收 9）─────────────────────────────────
+// ── 9) 凭证不泄露 ─────────────────────────────────
 
 test('验收9：落盘的会话文件不含明文凭证', async () => {
   const { store, dir, file } = await tempStore();

@@ -74,7 +74,7 @@ test('get 返回副本，外部修改不污染存储', async () => {
   assert.equal((await store.get('SKU12345'))!.price, 59);
 });
 
-test('list 无 ids → 返回全部商品（v0.2.2，NF-2.2）', async () => {
+test('list 无 ids → 返回全部商品', async () => {
   const store = await freshStore();
   const all = await store.list();
   assert.equal(all.length, 3);
@@ -101,7 +101,7 @@ test('list 返回副本，外部修改不污染存储', async () => {
 });
 
 /**
- * v0.3.1 加厚：多 variant / 多 location 内存形态 + 限定 id 寻址（双实现一致，不变量 5）。
+ * 加厚场景：多 variant / 多 location 内存形态 + 限定 id 寻址（与 Shopify 实现一致）。
  * 用临时种子文件注入加厚商品（无 variants 的扁平种子走 normalize，见上面既有测试）。
  */
 
@@ -148,7 +148,7 @@ test('加厚 get：裸 id → 默认 variant@location 投影 price/stock + 带 v
   assert.equal(p.variants?.length, 2);
 });
 
-test('加厚 get：限定 variant@location → price/stock 取目标粒度值（不变量 2）', async () => {
+test('加厚 get：限定 variant@location → price/stock 取目标粒度值', async () => {
   const store = await thickStore();
   const p = (await store.get('P1::variant=V2@location=L1'))!;
   assert.equal(p.price, 20); // V2 价
@@ -175,13 +175,13 @@ test('加厚 setStock：限定 location 只改目标 location（绝对设值）'
   assert.equal((await store.get('P1::variant=V1@location=L1'))!.stock, 5); // 其他 location 不变
 });
 
-test('加厚写：找不到 variant / location → 明确失败（不变量 2）', async () => {
+test('加厚写：找不到 variant / location → 明确失败', async () => {
   const store = await thickStore();
   await assert.rejects(() => store.setPrice('P1::variant=NOPE', 1));
   await assert.rejects(() => store.setStock('P1::variant=V1@location=L999', 1));
 });
 
-test('扁平种子 normalize：旧扁平商品合成单 variant 单 location（向后兼容，不变量 3）', async () => {
+test('扁平种子 normalize：旧扁平商品合成单 variant 单 location（向后兼容）', async () => {
   const store = await freshStore();
   const p = (await store.get('SKU12345'))!;
   assert.equal(p.variants?.length, 1);
@@ -191,7 +191,7 @@ test('扁平种子 normalize：旧扁平商品合成单 variant 单 location（�
 });
 
 /**
- * v0.5.1 create 三态（实现计划 §8 测试表）：默认成功 / failOnCreate / timeoutOnCreate / 非法 draft。
+ * create 三态：默认成功 / failOnCreate / timeoutOnCreate / 非法 draft。
  */
 
 function draft(overrides: Partial<import('../domain/product.js').ProductDraft> = {}) {
@@ -202,7 +202,7 @@ function draft(overrides: Partial<import('../domain/product.js').ProductDraft> =
   };
 }
 
-test('create 默认成功：存入内存，get/list 随即可读到（验收 2/5 executed）', async () => {
+test('create 默认成功：存入内存，get/list 随即可读到', async () => {
   const store = await freshStore();
   const before = await store.list();
   const created = await store.create(draft());
@@ -217,7 +217,7 @@ test('create 默认成功：存入内存，get/list 随即可读到（验收 2/5
   assert.equal(store.createCalls, 1);
 });
 
-test('create failOnCreate：抛错、无残留实体（验收 5 failed）', async () => {
+test('create failOnCreate：抛错、无残留实体', async () => {
   const store = await freshStore();
   store.failOnCreate = true;
   const before = await store.list();
@@ -226,14 +226,14 @@ test('create failOnCreate：抛错、无残留实体（验收 5 failed）', asyn
   assert.equal(after.length, before.length); // 无残留
 });
 
-test('create timeoutOnCreate：抛 UnknownWriteError、恰好一次调用（验收 5 unknown / NF-1.4，不自动重试）', async () => {
+test('create timeoutOnCreate：抛 UnknownWriteError、恰好一次调用（不自动重试）', async () => {
   const store = await freshStore();
   store.timeoutOnCreate = true;
   await assert.rejects(() => store.create(draft()), /./);
   assert.equal(store.createCalls, 1); // 恰好一次，未被上层重试
 });
 
-test('create 非法 draft（空标题）：前置校验拒绝，未计数、未触达存储（验收 6 / NF-2.2）', async () => {
+test('create 非法 draft（空标题）：前置校验拒绝，未计数、未触达存储', async () => {
   const store = await freshStore();
   await assert.rejects(() => store.create(draft({ title: '' })));
   assert.equal(store.createCalls, 0);
@@ -253,7 +253,7 @@ test('create 非法 draft（负价）：前置校验拒绝，未计数', async (
   assert.equal(store.createCalls, 0);
 });
 
-test('isReversible：create_product 恒不可逆，其余条目恒可逆（NF-1.3，向后兼容）', async () => {
+test('isReversible：create_product 恒不可逆，其余条目恒可逆（向后兼容）', async () => {
   const store = await freshStore();
   const entry = (name: string) =>
     ({ toolCall: { name } }) as unknown as import('../logging/operationLog.js').OperationLogEntry;

@@ -1,10 +1,9 @@
 /**
- * 订单领域模型 —— v0.3.2 新增（平台无关订单语义，与商品线并列的第二条领域抽象）。
+ * 订单领域模型（平台无关，与商品线并列的第二条领域抽象）。
  *
  * 所有字段是**平台无关领域语义**（status/lineItems/fulfillmentUnits/total），
  * 不出现 displayFulfillmentStatus / FulfillmentOrder / gid:// 等平台符号
- * （那些是适配器内符号，不变量 5 / NF-2.3）。金额沿用 v0.2.1 价格形态
- * （十进制字符串 + 币种；单店单币种）。
+ * （那些是适配器内符号）。金额沿用价格形态（十进制字符串 + 币种；单店单币种）。
  */
 
 /** 履约状态（抽象枚举；适配器映射平台枚举；平台无关）。 */
@@ -24,7 +23,7 @@ export interface OrderLineItem {
   title: string;
   /** 数量 */
   quantity: number;
-  /** SKU 码（可空——平台允许行项无 SKU，NF-2.4 安全降级） */
+  /** SKU 码（可空——平台允许行项无 SKU） */
   sku?: string;
 }
 
