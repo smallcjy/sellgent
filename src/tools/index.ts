@@ -13,14 +13,21 @@ import { getWorkflowTemplateTool } from '../workflow/getWorkflowTemplate.js';
 import { makeComputeResponsePriceTool } from '../workflow/computeResponsePrice.js';
 import { assessStockImpactTool } from '../workflow/assessStockImpact.js';
 import { assessOrderImpactTool } from '../workflow/assessOrderImpact.js';
+import { makeComputeListingPriceTool } from './computeListingPrice.js';
+import type { PricingSpec } from '../constraint/types.js';
 
 /**
  * 构建含全部工具的注册表。
  *
  * responsePriceDropCapPct：compute_response_price 的默认封顶跌幅比例，与 gate 硬门阈值
  * 物理独立——两条独立生效的红线，谁更严按谁。
+ * pricingSpecs：声明式约束层装配期加载好的定价 spec 集合，经工厂闭包捕获注入
+ * compute_listing_price，不进 KernelDeps/StoreBundle（spec 非平台契约）。
  */
-export function buildRegistry(responsePriceDropCapPct: number): ToolRegistry {
+export function buildRegistry(
+  responsePriceDropCapPct: number,
+  pricingSpecs: PricingSpec[],
+): ToolRegistry {
   const registry = new ToolRegistry();
   registry.register(queryProductTool);
   registry.register(updatePriceTool);
@@ -36,6 +43,7 @@ export function buildRegistry(responsePriceDropCapPct: number): ToolRegistry {
   registry.register(makeComputeResponsePriceTool(responsePriceDropCapPct)); // 封顶算术（kind:read）
   registry.register(assessStockImpactTool); // 商品域内库存快照（kind:read）
   registry.register(assessOrderImpactTool); // 跨域受影响未履约订单清单（kind:read，只读两域零写）
+  registry.register(makeComputeListingPriceTool(pricingSpecs)); // 声明式约束层算价（kind:read，LLM 只选不算）
   return registry;
 }
 

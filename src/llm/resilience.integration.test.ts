@@ -77,7 +77,7 @@ async function setup(llm: LlmClient, ask: () => Promise<string> = async () => 'y
   const ui = collectUI();
   const agent = new Agent({
     llm,
-    registry: buildRegistry(0.3),
+    registry: buildRegistry(0.3, []),
     stores: { product: store, order: new MockOrderStore() },
     log,
     ask,
