@@ -44,6 +44,19 @@ export interface Config {
   order: OrderConfig;
   /** 工作流模板层配置。只含 compute_response_price 的默认封顶跌幅比例。 */
   workflow: WorkflowConfig;
+  /** 声明式约束层配置。只含 spec 发现目录路径——纯运行时参数，无任何门控字段。 */
+  constraint: ConstraintConfig;
+}
+
+/**
+ * 声明式约束层配置。
+ *
+ * specDir 只是「去哪个目录发现 spec 文件」的路径参数，不是门控开关——加载失败/无 spec
+ * 都不影响启动、不影响 gate/确认门，与 NF-7.2「Config 物理上引用不到禁用开关」同构。
+ */
+export interface ConstraintConfig {
+  /** 定价 spec 发现目录（CONSTRAINT_SPEC_DIR，默认 <baseDir>/pricing_specs）。 */
+  specDir: string;
 }
 
 /**
@@ -287,6 +300,11 @@ export function loadConfig(): Config {
     // 绝不在此（或别处）新增任何「禁用硬门 / 关闭确认 / 跳过分级」字段。
     workflow: {
       responsePriceDropCapPct: numberEnv('WORKFLOW_RESPONSE_PRICE_DROP_CAP_PCT', 0.3),
+    },
+    // 声明式约束层：spec 发现目录，纯路径参数。
+    // 绝不在此（或别处）新增任何「禁用硬门 / 关闭确认 / 跳过分级」字段。
+    constraint: {
+      specDir: process.env.CONSTRAINT_SPEC_DIR ?? join(getBaseDir(), 'pricing_specs'),
     },
   };
 }

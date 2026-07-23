@@ -149,7 +149,7 @@ async function setup(opts: {
   const ui = collectUI();
   const agent = new Agent({
     llm: new StubLlm(opts.script),
-    registry: buildRegistry(0.3), // 默认封顶跌幅 30%，匹配「封顶算法给出安全建议」场景设定
+    registry: buildRegistry(0.3, []), // 默认封顶跌幅 30%，匹配「封顶算法给出安全建议」场景设定
     stores: { product: store, order: orderStore },
     log,
     ask: opts.ask ?? (async () => 'n'),
