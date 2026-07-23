@@ -32,9 +32,9 @@ function orderBundle(order: OrderStore): StoreBundle {
   return { product: {} as ProductStore, order };
 }
 
-test('注册表含十五工具且 kind 正确', () => {
-  const reg = buildRegistry(0.3, []);
-  assert.equal(reg.list().length, 15);
+test('注册表含十四工具且 kind 正确', () => {
+  const reg = buildRegistry(0.3);
+  assert.equal(reg.list().length, 14);
   assert.equal(reg.get('query_product')!.kind, 'read');
   assert.equal(reg.get('update_price')!.kind, 'write');
   assert.equal(reg.get('update_stock')!.kind, 'write');
@@ -49,19 +49,16 @@ test('注册表含十五工具且 kind 正确', () => {
   assert.equal(reg.get('compute_response_price')!.kind, 'read'); // 封顶算术，零写能力
   assert.equal(reg.get('assess_stock_impact')!.kind, 'read'); // 商品域内库存快照，零写能力
   assert.equal(reg.get('assess_order_impact')!.kind, 'read'); // 跨域受影响未履约订单清单，零写能力
-  assert.equal(reg.get('compute_listing_price')!.kind, 'read'); // 声明式约束层算价，LLM 只选不算
 });
 
 test('toOpenAITools 不暴露实现细节', () => {
-  const reg = buildRegistry(0.3, []);
+  const reg = buildRegistry(0.3);
   const tools = reg.toOpenAITools();
   const json = JSON.stringify(tools);
   assert.ok(!/mock/i.test(json), '工具 schema 不应含 Mock/ERP 字样');
-  // 注：宽泛的裸 `"cost"` 曾误伤 compute_listing_price 的合法业务字段 cost（商品成本价，
-  // 领域含义而非平台限流细节），改为精确匹配限流/分页相关的 cost 复合词。
-  assert.ok(!/cursor|throttle|estimatedCost|queryCost|throttleStatus/i.test(json), '工具 schema 不应含分页 / 限流脏细节');
+  assert.ok(!/cursor|throttle|"cost"/i.test(json), '工具 schema 不应含分页 / 限流脏细节');
   assert.ok(!/gid:\/\/|FulfillmentOrder|displayFulfillmentStatus/i.test(json), '订单工具 schema 不应含平台符号');
-  assert.equal(tools.length, 15);
+  assert.equal(tools.length, 14);
   assert.equal(tools[0].type, 'function');
 });
 

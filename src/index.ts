@@ -21,7 +21,6 @@ import { MemoryTraceSink, NoopTraceSink } from './trace/sinks.js';
 import type { TraceSink } from './trace/types.js';
 import { createKernel } from './kernel/kernel.js';
 import { Cli } from './cli/cli.js';
-import { loadPricingSpecs } from './constraint/loader.js';
 
 /** 入口: 加载 config, 构建 store 实现, createKernel, 启动 CLI. */
 async function main(): Promise<void> {
@@ -149,20 +148,10 @@ async function main(): Promise<void> {
     ? new MemoryTraceSink()
     : new NoopTraceSink();
 
-  // 声明式约束层：装配期加载定价 spec。加载失败显式呈现（反 CC 的 .catch(()=>[]) 静默），
-  // 无 spec（loaded/failed 皆空）正常启动——compute_listing_price 的 byName 为空,
-  // 调用未知 spec 时返回结构化错误,不影响其余工具/内核。
-  const { loaded: pricingSpecs, failed: pricingSpecFailures } = await loadPricingSpecs(
-    config.constraint.specDir,
-  );
-  pricingSpecFailures.forEach((f) =>
-    ui.onNotice(`Pricing spec load failed: ${f.path} — ${f.reason}`),
-  );
-
   const kernel = createKernel(
     {
       llm: new OpenAiClient({ ...config.llm, retry: config.retry }),
-      registry: buildRegistry(config.workflow.responsePriceDropCapPct, pricingSpecs),
+      registry: buildRegistry(config.workflow.responsePriceDropCapPct),
       stores: { product: store, order: orderStore },
       log,
       ask: cli.ask,

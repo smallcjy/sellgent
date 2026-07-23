@@ -122,7 +122,7 @@ async function setup(opts: {
   const ui = collectUI();
   const agent = new Agent({
     llm: new StubLlm(opts.script),
-    registry: buildRegistry(0.3, []), // 本测用不到 compute_response_price，随便传个封顶比例
+    registry: buildRegistry(0.3), // 本测用不到 compute_response_price，随便传个封顶比例
     stores: { product: store, order: new MockOrderStore() },
     log,
     ask: opts.ask ?? (async () => 'n'),
