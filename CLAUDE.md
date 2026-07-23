@@ -2,12 +2,9 @@
 
 ## 项目
 
-电商运营 Agent —— 将电商店铺日常运营（商品管理、订单处理）托管给自研 Agent，面向 B 端跨境电商卖家。
+电商运营 Agent —— 将电商店铺日常运营托管给自研 Agent，面向 B 端跨境电商卖家。
 
-**产品最终目标**：构建一个具备运营能力、能管理**多平台多店铺**的电商运营智能体；**自身拥有 ISV 资质，直接调用各平台官方开放接口**。
-
-**当前开发 / 测试载体**：Shopify development store（2026-06-25 起）。开发阶段先用 Shopify dev 官方开放接口（GraphQL Admin API）**验证智能体的运营能力**：dev store 免费、可重置、与生产隔离，是能反复安全跑真实读写的沙箱。**Shopify dev 是验证载体，不是最终生产目标**——最终目标是 ISV 资质下的多平台多店铺直连。
-
+**产品最终目标**：构建一个具备运营能力、能管理**多平台多店铺**的电商运营智能体，能够将用户独特的运营思路落实到智能体实际执行当中。
 
 ## 核心设计原则
 
@@ -60,7 +57,6 @@
 
 - 写**需求规格**（写什么 / 验收）：用 `version-spec-writer` skill，落 `doc/specs/version_specs/`。
 - 写**实现计划**（技术选型 / 模块划分 / 任务分解）：用 `version-implementation-planner` skill，落 `doc/arch&plan/`。选型分歧用 `arch-reference-mining` skill 做源码级调研，结论带 `file:line`，落 `doc/specs/notes/<vX>_*_study.md`。
-- 自动连续推进多版：`/advance-roadmap`（配 `/loop` 自定节奏）。
 - **代码正确性 = 不可妥协硬闸门（全档不豁免）**：实现完必须跑通构建 + 测试（注入式打桩 + `node:test`，不依赖真实网络）。代码对错靠测试，这一条与人工审查政策无关，任何版本都不打折。
 - **设计正确性 = 按「护城河邻近度」分三档审查（镜像运行时 `gate.ts` 裁决管线）**。运行时早已回答过「什么该人工确认、什么该自动放行」——`gate.ts` 对敏感写操作（护城河、不可逆）强制人工二次确认、其余 `auto_approve`。开发期的设计审查沿用同一策略，只在护城河附近花人力与 token，其余自动放行。分档与运行时同构，不是新规矩：
   - **护城河档（人工强制审查，阻塞进实现）**：设计触及 gate / 确认 / OperationLog / 回滚 / trace / 契约范式，**或**涉及不可逆架构决策（契约签名冻结、跨版本关键不变量、平台适配边界 `ProductStore`）。这一档由 `version-implementation-planner` 的开放问题定档步骤用 `AskUserQuestion` 让人拍板，人未确认不进实现。判据偏严兜底（原则 1）：拿不准某设计是否触及护城河，按「触及」处理，走人工。
@@ -74,10 +70,10 @@
 ## 关键文档
 
 - [核心设计边界](doc/specs/notes/build_vs_reuse_boundary.md) —— 自研 vs 复用的横切工程决策原则（选型时先读）。
-- [内核线路线](doc/specs/agent_kernel_roadmap_to_v0.1.0.md) —— v0.0.1 → v0.1.0（已收口）。
-- [Shopify 线路线](doc/specs/shopify_dev_roadmap_to_v0.3.0.md) —— v0.2.1 → v0.3.0（进行中）。
 - [降级功能总账](doc/specs/deferred_features.md) —— 各版「显式降级 / 本版不做」的单一台账，规划新版时先查这里挑该消化的项。
 - [平台 API 信息知识库](doc/specs/notes/platform_api_reference.md) —— 各平台 API 版本 / 文档 URL / 协议形态 / 鉴权的单一事实来源（接平台 / 升级 API 版本时更新；只记形态不记凭证）。
+
+> **开发路线已清空重审（2026-07-23）**：此前分线推进的路线图（内核线 / Shopify 线 / 领域工作流线 / 可观测性线 / listing_and_sourcing 线）已归档至 `doc/archive/road_maps/`，仅作历史参考，**不再是当前有效路线**。下一版路线需重新拍板后再补录本节。
 
 ## 约定
 
