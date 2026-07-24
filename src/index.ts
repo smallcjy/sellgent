@@ -1,8 +1,6 @@
 import { loadConfig, checkConfig, contextBudget } from './config/config.js';
 import { OpenAiClient } from './llm/client.js';
 import { buildRegistry } from './tools/index.js';
-import { MockProductStore } from './mock/mockProductStore.js';
-import { MockOrderStore } from './mock/mockOrderStore.js';
 import { ShopifyAdapter } from './platform/shopify/adapter.js';
 import type { ProgressInfo } from './platform/shopify/adapter.js';
 import { ShopifyOrderAdapter } from './platform/shopify/orderAdapter.js';
@@ -37,95 +35,74 @@ async function main(): Promise<void> {
   const cli = new Cli(config.ctrlCExitWindowMs, config.session.inputHistoryFile);
   const ui = cli.buildUI();
 
-  const makeMock = async (): Promise<ProductStore> => {
-    const mock = new MockProductStore();
-    await mock.load();
-    return mock;
-  };
-
-  let store: ProductStore;
-  let orderStore: OrderStore;
-  let storeLabel: string;
-  let log: OperationLog;
-  switch (config.platform) {
-    case 'shopify': {
-      if (config.shopify.shop !== '' && config.shopify.accessToken !== '') {
-        const reconcilingLog = new ReconcilingOperationLog(config.logFile);
-        log = reconcilingLog;
-        const adapter = new ShopifyAdapter({
-          shop: config.shopify.shop,
-          accessToken: config.shopify.accessToken,
-          apiVersion: config.shopify.apiVersion,
-          timeoutMs: config.shopify.timeoutMs,
-          writeTimeoutMs: config.shopify.writeTimeoutMs,
-          retry: config.shopify.retry,
-          rateLimit: config.shopify.rateLimit,
-          pagination: config.shopify.pagination,
-          onProgress: (info) => ui.onNotice(progressText(info)),
-          renewToken: async () => {
-            const result = await fetchShopifyToken({
-              shop: config.shopify.shop,
-              clientId: config.shopify.client_id,
-              clientSecret: config.shopify.client_secret,
-              timeoutMs: config.shopify.timeoutMs,
-            });
-            await setEnv('SHOPIFY_ACCESS_TOKEN', result.accessToken);
-            await setEnv(
-              'SHOPIFY_ACCESS_TOKEN_TIMEOUT_TIMESTAMP_MS',
-              (Date.now() + result.expiresIn * 1000).toString(),
-            );
-            return result.accessToken;
-          },
-          appendReconcile: (info) => reconcilingLog.appendReconcile(info),
-        });
-        reconcilingLog.attachAdapter(adapter); 
-        store = adapter;
-        orderStore = new ShopifyOrderAdapter({
-          shop: config.shopify.shop,
-          accessToken: config.shopify.accessToken,
-          apiVersion: config.shopify.apiVersion,
-          timeoutMs: config.shopify.timeoutMs,
-          writeTimeoutMs: config.shopify.writeTimeoutMs,
-          retry: config.shopify.retry,
-          rateLimit: {
-            estimatedListPageCost: config.shopify.rateLimit.estimatedListPageCost,
-            maxBackoffMs: config.shopify.rateLimit.maxBackoffMs,
-          },
-          pagination: { defaultPageSize: config.order.defaultPageSize },
-          onProgress: (info) => ui.onNotice(orderProgressText(info)),
-          renewToken: async () => {
-            const result = await fetchShopifyToken({
-              shop: config.shopify.shop,
-              clientId: config.shopify.client_id,
-              clientSecret: config.shopify.client_secret,
-              timeoutMs: config.shopify.timeoutMs,
-            });
-            await setEnv('SHOPIFY_ACCESS_TOKEN', result.accessToken);
-            await setEnv(
-              'SHOPIFY_ACCESS_TOKEN_TIMEOUT_TIMESTAMP_MS',
-              (Date.now() + result.expiresIn * 1000).toString(),
-            );
-            process.env.SHOPIFY_ACCESS_TOKEN = result.accessToken;
-            return result.accessToken; 
-          },
-        });
-        storeLabel = 'real(shopify)';
-      } else {
-        store = await makeMock();
-        orderStore = new MockOrderStore(); 
-        log = new OperationLog(config.logFile);
-        storeLabel = 'mock(shopify creds missing)';
-      }
-      break;
-    }
-    default: {
-      store = await makeMock();
-      orderStore = new MockOrderStore();
-      log = new OperationLog(config.logFile);
-      storeLabel = 'mock';
-    }
+  // 只支持 Shopify（临时状态，v0.6.1 后改为 AliExpress）
+  if (config.platform !== 'shopify' || config.shopify.shop === '' || config.shopify.accessToken === '') {
+    console.error('Error: Shopify credentials required (SHOPIFY_SHOP and SHOPIFY_ACCESS_TOKEN).');
+    console.error('Mock platform has been removed. Please configure Shopify dev store.');
+    process.exit(1);
   }
-  console.error(`Platform store: ${storeLabel}`);
+
+  const reconcilingLog = new ReconcilingOperationLog(config.logFile);
+  const store = new ShopifyAdapter({
+    shop: config.shopify.shop,
+    accessToken: config.shopify.accessToken,
+    apiVersion: config.shopify.apiVersion,
+    timeoutMs: config.shopify.timeoutMs,
+    writeTimeoutMs: config.shopify.writeTimeoutMs,
+    retry: config.shopify.retry,
+    rateLimit: config.shopify.rateLimit,
+    pagination: config.shopify.pagination,
+    onProgress: (info) => ui.onNotice(progressText(info)),
+    renewToken: async () => {
+      const result = await fetchShopifyToken({
+        shop: config.shopify.shop,
+        clientId: config.shopify.client_id,
+        clientSecret: config.shopify.client_secret,
+        timeoutMs: config.shopify.timeoutMs,
+      });
+      await setEnv('SHOPIFY_ACCESS_TOKEN', result.accessToken);
+      await setEnv(
+        'SHOPIFY_ACCESS_TOKEN_TIMEOUT_TIMESTAMP_MS',
+        (Date.now() + result.expiresIn * 1000).toString(),
+      );
+      return result.accessToken;
+    },
+    appendReconcile: (info) => reconcilingLog.appendReconcile(info),
+  });
+  reconcilingLog.attachAdapter(store);
+
+  const orderStore = new ShopifyOrderAdapter({
+    shop: config.shopify.shop,
+    accessToken: config.shopify.accessToken,
+    apiVersion: config.shopify.apiVersion,
+    timeoutMs: config.shopify.timeoutMs,
+    writeTimeoutMs: config.shopify.writeTimeoutMs,
+    retry: config.shopify.retry,
+    rateLimit: {
+      estimatedListPageCost: config.shopify.rateLimit.estimatedListPageCost,
+      maxBackoffMs: config.shopify.rateLimit.maxBackoffMs,
+    },
+    pagination: { defaultPageSize: config.order.defaultPageSize },
+    onProgress: (info) => ui.onNotice(orderProgressText(info)),
+    renewToken: async () => {
+      const result = await fetchShopifyToken({
+        shop: config.shopify.shop,
+        clientId: config.shopify.client_id,
+        clientSecret: config.shopify.client_secret,
+        timeoutMs: config.shopify.timeoutMs,
+      });
+      await setEnv('SHOPIFY_ACCESS_TOKEN', result.accessToken);
+      await setEnv(
+        'SHOPIFY_ACCESS_TOKEN_TIMEOUT_TIMESTAMP_MS',
+        (Date.now() + result.expiresIn * 1000).toString(),
+      );
+      process.env.SHOPIFY_ACCESS_TOKEN = result.accessToken;
+      return result.accessToken;
+    },
+  });
+
+  const log = reconcilingLog;
+  console.error('Platform store: shopify');
 
   const sessionStore = new JsonlSessionStore(config.session.sessionFile);
 
