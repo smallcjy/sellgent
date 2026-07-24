@@ -473,3 +473,128 @@ test('checkShopifyConfig：续期失败不日志化凭证（错误 message 不�
     globalThis.fetch = original;
   }
 });
+
+// ── Browser 配置段 ──
+
+test('browser：无 BROWSER_* 环境变量 → browser 字段 undefined（NF-7.1 tech-neutral）', () => {
+  withEnv(
+    {
+      ...BASE,
+      BROWSER_ENGINE: undefined,
+      BROWSER_PROFILE_PATH: undefined,
+      BROWSER_SESSION_FILE: undefined,
+      BROWSER_HEADLESS: undefined,
+      BROWSER_COMMAND_TIMEOUT: undefined,
+    },
+    () => {
+      const config = loadConfig();
+      assert.equal(config.browser, undefined);
+    },
+  );
+});
+
+test('browser：所有 BROWSER_* 环境变量设置 → browser 对象包含所有字段', () => {
+  withEnv(
+    {
+      ...BASE,
+      BROWSER_ENGINE: 'chromium',
+      BROWSER_PROFILE_PATH: '/path/to/profile',
+      BROWSER_SESSION_FILE: '/custom/session.json',
+      BROWSER_HEADLESS: 'true',
+      BROWSER_COMMAND_TIMEOUT: '30000',
+    },
+    () => {
+      const config = loadConfig();
+      assert.ok(config.browser);
+      assert.equal(config.browser.engine, 'chromium');
+      assert.equal(config.browser.profilePath, '/path/to/profile');
+      assert.equal(config.browser.sessionFile, '/custom/session.json');
+      assert.equal(config.browser.headless, true);
+      assert.equal(config.browser.commandTimeout, 30000);
+    },
+  );
+});
+
+test('browser：只设置 BROWSER_ENGINE → browser 对象包含 engine + sessionFile 默认值', () => {
+  withEnv(
+    {
+      ...BASE,
+      BROWSER_ENGINE: 'firefox',
+      BROWSER_PROFILE_PATH: undefined,
+      BROWSER_SESSION_FILE: undefined,
+      BROWSER_HEADLESS: undefined,
+      BROWSER_COMMAND_TIMEOUT: undefined,
+    },
+    () => {
+      const config = loadConfig();
+      assert.ok(config.browser);
+      assert.equal(config.browser.engine, 'firefox');
+      assert.equal(config.browser.sessionFile, '.claude/browser_session.json');
+      assert.equal(config.browser.profilePath, undefined);
+      assert.equal(config.browser.headless, undefined);
+      assert.equal(config.browser.commandTimeout, undefined);
+    },
+  );
+});
+
+test('browser：BROWSER_HEADLESS=true → headless: true', () => {
+  withEnv({ ...BASE, BROWSER_HEADLESS: 'true' }, () => {
+    const config = loadConfig();
+    assert.ok(config.browser);
+    assert.equal(config.browser.headless, true);
+  });
+});
+
+test('browser：BROWSER_HEADLESS=false 或其他值 → headless: undefined', () => {
+  withEnv({ ...BASE, BROWSER_HEADLESS: 'false' }, () => {
+    const config = loadConfig();
+    assert.ok(config.browser);
+    assert.equal(config.browser.headless, undefined);
+  });
+  withEnv({ ...BASE, BROWSER_HEADLESS: '1' }, () => {
+    const config = loadConfig();
+    assert.ok(config.browser);
+    assert.equal(config.browser.headless, undefined);
+  });
+  withEnv({ ...BASE, BROWSER_HEADLESS: 'yes' }, () => {
+    const config = loadConfig();
+    assert.ok(config.browser);
+    assert.equal(config.browser.headless, undefined);
+  });
+});
+
+test('browser：BROWSER_COMMAND_TIMEOUT 有效数值 → 正确解析', () => {
+  withEnv({ ...BASE, BROWSER_COMMAND_TIMEOUT: '60000' }, () => {
+    const config = loadConfig();
+    assert.ok(config.browser);
+    assert.equal(config.browser.commandTimeout, 60000);
+  });
+});
+
+test('browser：BROWSER_COMMAND_TIMEOUT 无效值 → undefined', () => {
+  withEnv({ ...BASE, BROWSER_COMMAND_TIMEOUT: 'not-a-number' }, () => {
+    const config = loadConfig();
+    assert.ok(config.browser);
+    assert.equal(config.browser.commandTimeout, undefined);
+  });
+  withEnv({ ...BASE, BROWSER_COMMAND_TIMEOUT: '-1000' }, () => {
+    const config = loadConfig();
+    assert.ok(config.browser);
+    assert.equal(config.browser.commandTimeout, undefined);
+  });
+  withEnv({ ...BASE, BROWSER_COMMAND_TIMEOUT: '0' }, () => {
+    const config = loadConfig();
+    assert.ok(config.browser);
+    assert.equal(config.browser.commandTimeout, undefined);
+  });
+});
+
+test('browser：engine 非法值 → engine 字段 undefined', () => {
+  withEnv({ ...BASE, BROWSER_ENGINE: 'invalid-engine' }, () => {
+    const config = loadConfig();
+    assert.ok(config.browser);
+    assert.equal(config.browser.engine, undefined);
+    // sessionFile 仍应存在（有 BROWSER_ENGINE 环境变量）
+    assert.equal(config.browser.sessionFile, '.claude/browser_session.json');
+  });
+});

@@ -44,6 +44,14 @@ export interface Config {
   order: OrderConfig;
   /** 工作流模板层配置。只含 compute_response_price 的默认封顶跌幅比例。 */
   workflow: WorkflowConfig;
+  /** Browser automation configuration. Tech-neutral: all fields optional. */
+  browser?: {
+    engine?: 'chromium' | 'firefox' | 'webkit';
+    profilePath?: string;
+    sessionFile?: string;
+    headless?: boolean;
+    commandTimeout?: number;
+  };
 }
 
 /**
@@ -288,7 +296,45 @@ export function loadConfig(): Config {
     workflow: {
       responsePriceDropCapPct: numberEnv('WORKFLOW_RESPONSE_PRICE_DROP_CAP_PCT', 0.3),
     },
+    // Browser automation: tech-neutral (NF-7.1), only construct if ANY BROWSER_* env var exists.
+    ...loadBrowserConfig(),
   };
+}
+
+/** Load browser config from BROWSER_* env vars. Returns empty object if none set (NF-7.1). */
+function loadBrowserConfig(): Pick<Config, 'browser'> {
+  const engine = process.env.BROWSER_ENGINE;
+  const profilePath = process.env.BROWSER_PROFILE_PATH;
+  const sessionFile = process.env.BROWSER_SESSION_FILE;
+  const headlessRaw = process.env.BROWSER_HEADLESS;
+  const commandTimeoutRaw = process.env.BROWSER_COMMAND_TIMEOUT;
+
+  // Only construct browser object if ANY BROWSER_* env var exists (tech-neutral NF-7.1).
+  const hasBrowserConfig = engine || profilePath || sessionFile || headlessRaw || commandTimeoutRaw;
+  if (!hasBrowserConfig) return {};
+
+  const browser: NonNullable<Config['browser']> = {};
+
+  // engine: validate enum, undefined if invalid.
+  if (engine === 'chromium' || engine === 'firefox' || engine === 'webkit') {
+    browser.engine = engine;
+  }
+
+  if (profilePath) browser.profilePath = profilePath;
+
+  // sessionFile defaults to '.claude/browser_session.json' when ANY BROWSER_* var exists.
+  browser.sessionFile = sessionFile ?? '.claude/browser_session.json';
+
+  // headless: true only if BROWSER_HEADLESS === 'true' (case sensitive).
+  if (headlessRaw === 'true') browser.headless = true;
+
+  // commandTimeout: parseInt base 10, undefined if invalid.
+  if (commandTimeoutRaw) {
+    const parsed = Number.parseInt(commandTimeoutRaw, 10);
+    if (Number.isFinite(parsed) && parsed > 0) browser.commandTimeout = parsed;
+  }
+
+  return { browser };
 }
 
 /**
