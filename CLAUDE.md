@@ -6,6 +6,8 @@
 
 **产品最终目标**：构建一个具备运营能力、能管理**多平台多店铺**的电商运营智能体，能够将用户独特的运营思路落实到智能体实际执行当中。
 
+**核心理念——人机协同，解放重复性工作**：产品不是替代卖家，而是把重复性、机械性的运营操作托管给 agent，让卖家专注于决策与创意。agent 通过真实浏览器执行操作时，整个过程对卖家**可见、可介入**——长流程（如上品）中每一步浏览器动作都在可观测的工作台里实时展示，卖家能看到 agent 在后台"干什么"（哪个页面、填了什么、点了哪），遇到意外（验证码、布局变化）时可随时接手处理再交回。这种透明协作模式将 agent 定位为"会自主决策的助手"而非"不可见的黑盒自动化"，在提升效率的同时保持卖家对店铺运营的掌控感。
+
 ## 核心设计原则
 
 > 这六条不是抽象信条——前五条是从三个工业级 OSS agent（Claude Code、openclaw、openharness）的源码级调研里反推、再结合本项目代码落地的工程决策；第六条是本项目在「上品」验证场景里自我诘问「agent 凭什么强过写死的脚本」反推出的立身判据。每条都标了「为什么」与代码锚点。横向证据见 `doc/specs/notes/*_build_vs_reuse_study.md`，综合判据见 `build_vs_reuse_boundary.md`。
@@ -53,8 +55,9 @@
 
 ## 开发流程
 
-版本路线推进循环：**找最早未完成版本 → 需求规格 → 实现计划 → 代码实现 → 测试全绿 → 提交**。三件齐全（`doc/specs/version_specs/<vX>.md` + `doc/arch&plan/<vX>_implementation_plan.md` + git 提交）才算该版完成。
+版本路线推进循环：**（路线不存在/需重排时）切版本路线 → 找最早未完成版本 → 需求规格 → 实现计划 → 代码实现 → 测试全绿 → 提交**。三件齐全（`doc/specs/version_specs/<vX>.md` + `doc/arch&plan/<vX>_implementation_plan.md` + git 提交）才算该版完成。
 
+- 切**版本路线**（把一个重需求 / 最终产品效果切成小版本，产出路线图 + 讨论纪要）：用 `version-roadmap-planner` skill，落 `doc/specs/road_maps/` + `doc/specs/notes/<name>_discussion_log.md`。这是 `version-spec-writer` 的**上游**——路线图告诉 spec-writer 该给哪些版本写需求。当前无生效路线（见本文件末尾「开发路线已清空重审」注记），新路线需先用此 skill 拍定。
 - 写**需求规格**（写什么 / 验收）：用 `version-spec-writer` skill，落 `doc/specs/version_specs/`。
 - 写**实现计划**（技术选型 / 模块划分 / 任务分解）：用 `version-implementation-planner` skill，落 `doc/arch&plan/`。选型分歧用 `arch-reference-mining` skill 做源码级调研，结论带 `file:line`，落 `doc/specs/notes/<vX>_*_study.md`。
 - **代码正确性 = 不可妥协硬闸门（全档不豁免）**：实现完必须跑通构建 + 测试（注入式打桩 + `node:test`，不依赖真实网络）。代码对错靠测试，这一条与人工审查政策无关，任何版本都不打折。
