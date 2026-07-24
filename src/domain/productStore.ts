@@ -30,6 +30,11 @@ import type { OperationLogEntry } from '../logging/operationLog.js';
  * 不是修改既有条目的既有行为。`create` 引入的写安全语义重定义（无 before 用可区分标记、默认
  * 不可回滚、三态重解 unknown 绝不自动重发）详见 `ProductDraft`（`product.ts`）与 `create`
  * 方法自身 JSDoc。本版契约**扩展但不重新冻结**，重新冻结留 v0.6.4（路线收口段）。
+ *
+ * **变更记录 @v0.6.0**：执行变更规则第二条，新增 `close?` / `ensureSession?` 可选方法（浏览器
+ * 执行机制下的生命周期管理）。已有 7+1 方法签名 git diff 为零；两新方法均可选（TypeScript `?`），
+ * 已有实现（Shopify API 执行机制）不提供仍满足契约——API 机制无显式 session 过期、无需主动关闭。
+ * 本版契约**扩展但不重新冻结**，重新冻结留 v0.6.4（路线收口段）。
  */
 export interface ProductStore {
   /** 按 ID 查询商品；不存在返回 null（由上层转为失败安全反馈）。 */
@@ -89,4 +94,35 @@ export interface ProductStore {
    * 校验失败直接抛 `Error`（failed），不产生网络调用、不可能落入 unknown。
    */
   create(draft: ProductDraft): Promise<Product>;
+
+  /**
+   * 关闭 store 并释放资源（v0.6.0 可选）。
+   *
+   * **用途**：浏览器执行机制下，关闭浏览器窗口、清理临时文件、断开连接。
+   * API 执行机制下（Shopify），可不实现（无需显式关闭）。
+   *
+   * **语义**：
+   * - 调用后该 store 实例不再可用（后续调用已有方法行为未定义）。
+   * - 幂等：重复调用不抛错。
+   * - 不保证 session 持久化（session 由实现管理）。
+   *
+   * **错误**：关闭失败可抛错，但不影响后续程序运行（已关闭资源不可恢复）。
+   */
+  close?(): Promise<void>;
+
+  /**
+   * 确保 session 有效（v0.6.0 可选）。
+   *
+   * **用途**：浏览器执行机制下，检查 session 是否过期、是否需要重新登录。
+   * API 执行机制下（Shopify token），可不实现（token 续期走既有 renewToken）。
+   *
+   * **语义**：
+   * - 若 session 有效，静默返回。
+   * - 若 session 过期 / 无效，抛错提示 "Session expired, please re-login"
+   *   （本版不做自动登录，留 v0.6.3）。
+   *
+   * **调用时机**：上层可在长时间空闲后、或写操作前调用；也可不调用（由 get/setPrice
+   * 等方法内部自行检测 session，失败时抛错）。本版定义契约签名，不要求实际检查逻辑。
+   */
+  ensureSession?(): Promise<void>;
 }
