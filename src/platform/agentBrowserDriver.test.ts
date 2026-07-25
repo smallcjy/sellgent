@@ -1,7 +1,7 @@
 import { describe, it, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { AgentBrowserDriver } from './agentBrowserDriver.js';
-import * as browserExecModule from './browserExec.js';
+import { browserExec } from './browserExec.js';
 import type { BrowserResult } from './browser.js';
 
 describe('AgentBrowserDriver', () => {
@@ -24,7 +24,7 @@ describe('AgentBrowserDriver', () => {
 
   describe('navigate', () => {
     it('should navigate to a URL successfully', async () => {
-      const mockBrowserExec = mock.fn<typeof browserExecModule.browserExec>(
+      const mockBrowserExec = mock.fn<typeof browserExec>(
         async () =>
           ({
             success: true,
@@ -32,9 +32,7 @@ describe('AgentBrowserDriver', () => {
           }) satisfies BrowserResult,
       );
 
-      mock.method(browserExecModule, 'browserExec', mockBrowserExec);
-
-      const driver = new AgentBrowserDriver({ sessionName: 'test-session' });
+      const driver = new AgentBrowserDriver({ sessionName: 'test-session' }, mockBrowserExec);
       await driver.navigate('https://example.com');
 
       assert.strictEqual(mockBrowserExec.mock.callCount(), 1);
@@ -44,7 +42,7 @@ describe('AgentBrowserDriver', () => {
     });
 
     it('should throw error when navigation fails', async () => {
-      const mockBrowserExec = mock.fn<typeof browserExecModule.browserExec>(
+      const mockBrowserExec = mock.fn<typeof browserExec>(
         async () =>
           ({
             success: false,
@@ -52,9 +50,7 @@ describe('AgentBrowserDriver', () => {
           }) satisfies BrowserResult,
       );
 
-      mock.method(browserExecModule, 'browserExec', mockBrowserExec);
-
-      const driver = new AgentBrowserDriver({ sessionName: 'test-session' });
+      const driver = new AgentBrowserDriver({ sessionName: 'test-session' }, mockBrowserExec);
       await assert.rejects(
         async () => driver.navigate('https://example.com'),
         {
@@ -74,7 +70,7 @@ describe('AgentBrowserDriver', () => {
         },
       };
 
-      const mockBrowserExec = mock.fn<typeof browserExecModule.browserExec>(
+      const mockBrowserExec = mock.fn<typeof browserExec>(
         async () =>
           ({
             success: true,
@@ -82,9 +78,7 @@ describe('AgentBrowserDriver', () => {
           }) satisfies BrowserResult,
       );
 
-      mock.method(browserExecModule, 'browserExec', mockBrowserExec);
-
-      const driver = new AgentBrowserDriver({ sessionName: 'test-session' });
+      const driver = new AgentBrowserDriver({ sessionName: 'test-session' }, mockBrowserExec);
       const result = await driver.snapshot();
 
       assert.strictEqual(result.url, 'https://example.com');
@@ -94,7 +88,7 @@ describe('AgentBrowserDriver', () => {
     });
 
     it('should handle snapshot failure', async () => {
-      const mockBrowserExec = mock.fn<typeof browserExecModule.browserExec>(
+      const mockBrowserExec = mock.fn<typeof browserExec>(
         async () =>
           ({
             success: false,
@@ -102,9 +96,7 @@ describe('AgentBrowserDriver', () => {
           }) satisfies BrowserResult,
       );
 
-      mock.method(browserExecModule, 'browserExec', mockBrowserExec);
-
-      const driver = new AgentBrowserDriver({ sessionName: 'test-session' });
+      const driver = new AgentBrowserDriver({ sessionName: 'test-session' }, mockBrowserExec);
       await assert.rejects(
         async () => driver.snapshot(),
         {
@@ -125,7 +117,7 @@ describe('AgentBrowserDriver', () => {
         },
       };
 
-      const mockBrowserExec = mock.fn<typeof browserExecModule.browserExec>(
+      const mockBrowserExec = mock.fn<typeof browserExec>(
         async () =>
           ({
             success: true,
@@ -133,9 +125,7 @@ describe('AgentBrowserDriver', () => {
           }) satisfies BrowserResult,
       );
 
-      mock.method(browserExecModule, 'browserExec', mockBrowserExec);
-
-      const driver = new AgentBrowserDriver({ sessionName: 'test-session' });
+      const driver = new AgentBrowserDriver({ sessionName: 'test-session' }, mockBrowserExec);
       const result = await driver.find('submit button');
 
       assert.ok(result);
@@ -152,7 +142,7 @@ describe('AgentBrowserDriver', () => {
         },
       };
 
-      const mockBrowserExec = mock.fn<typeof browserExecModule.browserExec>(
+      const mockBrowserExec = mock.fn<typeof browserExec>(
         async () =>
           ({
             success: true,
@@ -160,9 +150,7 @@ describe('AgentBrowserDriver', () => {
           }) satisfies BrowserResult,
       );
 
-      mock.method(browserExecModule, 'browserExec', mockBrowserExec);
-
-      const driver = new AgentBrowserDriver({ sessionName: 'test-session' });
+      const driver = new AgentBrowserDriver({ sessionName: 'test-session' }, mockBrowserExec);
       const result = await driver.find('nonexistent element');
 
       assert.strictEqual(result, null);
@@ -177,7 +165,7 @@ describe('AgentBrowserDriver', () => {
         },
       };
 
-      const mockBrowserExec = mock.fn<typeof browserExecModule.browserExec>(
+      const mockBrowserExec = mock.fn<typeof browserExec>(
         async () =>
           ({
             success: true,
@@ -185,9 +173,7 @@ describe('AgentBrowserDriver', () => {
           }) satisfies BrowserResult,
       );
 
-      mock.method(browserExecModule, 'browserExec', mockBrowserExec);
-
-      const driver = new AgentBrowserDriver({ sessionName: 'test-session' });
+      const driver = new AgentBrowserDriver({ sessionName: 'test-session' }, mockBrowserExec);
       const result = await driver.find('email address textbox');
 
       assert.ok(result);
@@ -197,16 +183,14 @@ describe('AgentBrowserDriver', () => {
 
   describe('click', () => {
     it('should click element successfully', async () => {
-      const mockBrowserExec = mock.fn<typeof browserExecModule.browserExec>(
+      const mockBrowserExec = mock.fn<typeof browserExec>(
         async () =>
           ({
             success: true,
           }) satisfies BrowserResult,
       );
 
-      mock.method(browserExecModule, 'browserExec', mockBrowserExec);
-
-      const driver = new AgentBrowserDriver({ sessionName: 'test-session' });
+      const driver = new AgentBrowserDriver({ sessionName: 'test-session' }, mockBrowserExec);
       const elementRef = { ref: 'ref-1', role: 'button', name: 'Submit' };
       await driver.click(elementRef);
 
@@ -217,7 +201,7 @@ describe('AgentBrowserDriver', () => {
     });
 
     it('should throw error when click fails', async () => {
-      const mockBrowserExec = mock.fn<typeof browserExecModule.browserExec>(
+      const mockBrowserExec = mock.fn<typeof browserExec>(
         async () =>
           ({
             success: false,
@@ -225,9 +209,7 @@ describe('AgentBrowserDriver', () => {
           }) satisfies BrowserResult,
       );
 
-      mock.method(browserExecModule, 'browserExec', mockBrowserExec);
-
-      const driver = new AgentBrowserDriver({ sessionName: 'test-session' });
+      const driver = new AgentBrowserDriver({ sessionName: 'test-session' }, mockBrowserExec);
       const elementRef = { ref: 'ref-1', role: 'button', name: 'Submit' };
       await assert.rejects(
         async () => driver.click(elementRef),
@@ -240,16 +222,14 @@ describe('AgentBrowserDriver', () => {
 
   describe('fill', () => {
     it('should fill element with value successfully', async () => {
-      const mockBrowserExec = mock.fn<typeof browserExecModule.browserExec>(
+      const mockBrowserExec = mock.fn<typeof browserExec>(
         async () =>
           ({
             success: true,
           }) satisfies BrowserResult,
       );
 
-      mock.method(browserExecModule, 'browserExec', mockBrowserExec);
-
-      const driver = new AgentBrowserDriver({ sessionName: 'test-session' });
+      const driver = new AgentBrowserDriver({ sessionName: 'test-session' }, mockBrowserExec);
       const elementRef = { ref: 'ref-2', role: 'textbox', name: 'Email' };
       await driver.fill(elementRef, 'test@example.com');
 
@@ -260,7 +240,7 @@ describe('AgentBrowserDriver', () => {
     });
 
     it('should throw error when fill fails', async () => {
-      const mockBrowserExec = mock.fn<typeof browserExecModule.browserExec>(
+      const mockBrowserExec = mock.fn<typeof browserExec>(
         async () =>
           ({
             success: false,
@@ -268,9 +248,7 @@ describe('AgentBrowserDriver', () => {
           }) satisfies BrowserResult,
       );
 
-      mock.method(browserExecModule, 'browserExec', mockBrowserExec);
-
-      const driver = new AgentBrowserDriver({ sessionName: 'test-session' });
+      const driver = new AgentBrowserDriver({ sessionName: 'test-session' }, mockBrowserExec);
       const elementRef = { ref: 'ref-2', role: 'textbox', name: 'Email' };
       await assert.rejects(
         async () => driver.fill(elementRef, 'test@example.com'),
@@ -283,7 +261,7 @@ describe('AgentBrowserDriver', () => {
 
   describe('eval', () => {
     it('should evaluate JavaScript successfully', async () => {
-      const mockBrowserExec = mock.fn<typeof browserExecModule.browserExec>(
+      const mockBrowserExec = mock.fn<typeof browserExec>(
         async () =>
           ({
             success: true,
@@ -291,9 +269,7 @@ describe('AgentBrowserDriver', () => {
           }) satisfies BrowserResult,
       );
 
-      mock.method(browserExecModule, 'browserExec', mockBrowserExec);
-
-      const driver = new AgentBrowserDriver({ sessionName: 'test-session' });
+      const driver = new AgentBrowserDriver({ sessionName: 'test-session' }, mockBrowserExec);
       const result = await driver.eval('return { title: document.title }');
 
       assert.deepStrictEqual(result, { title: 'Example Page' });
@@ -303,7 +279,7 @@ describe('AgentBrowserDriver', () => {
     });
 
     it('should throw error when eval fails', async () => {
-      const mockBrowserExec = mock.fn<typeof browserExecModule.browserExec>(
+      const mockBrowserExec = mock.fn<typeof browserExec>(
         async () =>
           ({
             success: false,
@@ -311,9 +287,7 @@ describe('AgentBrowserDriver', () => {
           }) satisfies BrowserResult,
       );
 
-      mock.method(browserExecModule, 'browserExec', mockBrowserExec);
-
-      const driver = new AgentBrowserDriver({ sessionName: 'test-session' });
+      const driver = new AgentBrowserDriver({ sessionName: 'test-session' }, mockBrowserExec);
       await assert.rejects(
         async () => driver.eval('invalid javascript'),
         {
@@ -325,7 +299,7 @@ describe('AgentBrowserDriver', () => {
 
   describe('extract', () => {
     it('should extract data with text fields', async () => {
-      const mockBrowserExec = mock.fn<typeof browserExecModule.browserExec>(
+      const mockBrowserExec = mock.fn<typeof browserExec>(
         async () =>
           ({
             success: true,
@@ -333,9 +307,7 @@ describe('AgentBrowserDriver', () => {
           }) satisfies BrowserResult,
       );
 
-      mock.method(browserExecModule, 'browserExec', mockBrowserExec);
-
-      const driver = new AgentBrowserDriver({ sessionName: 'test-session' });
+      const driver = new AgentBrowserDriver({ sessionName: 'test-session' }, mockBrowserExec);
       const schema = {
         fields: [
           { name: 'title', type: 'text' as const, selector: 'h1' },
@@ -352,7 +324,7 @@ describe('AgentBrowserDriver', () => {
     });
 
     it('should extract data with number fields', async () => {
-      const mockBrowserExec = mock.fn<typeof browserExecModule.browserExec>(
+      const mockBrowserExec = mock.fn<typeof browserExec>(
         async () =>
           ({
             success: true,
@@ -360,9 +332,7 @@ describe('AgentBrowserDriver', () => {
           }) satisfies BrowserResult,
       );
 
-      mock.method(browserExecModule, 'browserExec', mockBrowserExec);
-
-      const driver = new AgentBrowserDriver({ sessionName: 'test-session' });
+      const driver = new AgentBrowserDriver({ sessionName: 'test-session' }, mockBrowserExec);
       const schema = {
         fields: [{ name: 'price', type: 'number' as const, selector: '.price' }],
       };
@@ -373,7 +343,7 @@ describe('AgentBrowserDriver', () => {
     });
 
     it('should extract data with array fields', async () => {
-      const mockBrowserExec = mock.fn<typeof browserExecModule.browserExec>(
+      const mockBrowserExec = mock.fn<typeof browserExec>(
         async () =>
           ({
             success: true,
@@ -381,9 +351,7 @@ describe('AgentBrowserDriver', () => {
           }) satisfies BrowserResult,
       );
 
-      mock.method(browserExecModule, 'browserExec', mockBrowserExec);
-
-      const driver = new AgentBrowserDriver({ sessionName: 'test-session' });
+      const driver = new AgentBrowserDriver({ sessionName: 'test-session' }, mockBrowserExec);
       const schema = {
         fields: [{ name: 'items', type: 'array' as const, selector: '.item' }],
       };
@@ -394,7 +362,7 @@ describe('AgentBrowserDriver', () => {
     });
 
     it('should throw error when extraction fails', async () => {
-      const mockBrowserExec = mock.fn<typeof browserExecModule.browserExec>(
+      const mockBrowserExec = mock.fn<typeof browserExec>(
         async () =>
           ({
             success: false,
@@ -402,9 +370,7 @@ describe('AgentBrowserDriver', () => {
           }) satisfies BrowserResult,
       );
 
-      mock.method(browserExecModule, 'browserExec', mockBrowserExec);
-
-      const driver = new AgentBrowserDriver({ sessionName: 'test-session' });
+      const driver = new AgentBrowserDriver({ sessionName: 'test-session' }, mockBrowserExec);
       const schema = {
         fields: [{ name: 'title', type: 'text' as const, selector: 'h1' }],
       };
@@ -420,16 +386,14 @@ describe('AgentBrowserDriver', () => {
 
   describe('close', () => {
     it('should close browser successfully', async () => {
-      const mockBrowserExec = mock.fn<typeof browserExecModule.browserExec>(
+      const mockBrowserExec = mock.fn<typeof browserExec>(
         async () =>
           ({
             success: true,
           }) satisfies BrowserResult,
       );
 
-      mock.method(browserExecModule, 'browserExec', mockBrowserExec);
-
-      const driver = new AgentBrowserDriver({ sessionName: 'test-session' });
+      const driver = new AgentBrowserDriver({ sessionName: 'test-session' }, mockBrowserExec);
       await driver.close();
 
       assert.strictEqual(mockBrowserExec.mock.callCount(), 1);
@@ -438,7 +402,7 @@ describe('AgentBrowserDriver', () => {
     });
 
     it('should throw error when close fails', async () => {
-      const mockBrowserExec = mock.fn<typeof browserExecModule.browserExec>(
+      const mockBrowserExec = mock.fn<typeof browserExec>(
         async () =>
           ({
             success: false,
@@ -446,9 +410,7 @@ describe('AgentBrowserDriver', () => {
           }) satisfies BrowserResult,
       );
 
-      mock.method(browserExecModule, 'browserExec', mockBrowserExec);
-
-      const driver = new AgentBrowserDriver({ sessionName: 'test-session' });
+      const driver = new AgentBrowserDriver({ sessionName: 'test-session' }, mockBrowserExec);
       await assert.rejects(
         async () => driver.close(),
         {

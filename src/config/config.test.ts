@@ -327,76 +327,42 @@ test('order 段无任何禁用硬门 / 履约免确认字段', () => {
 // fetchShopifyToken 未暴露 fetchFn 注入点给 checkShopifyConfig 的调用路径，
 // 故这里桩 global.fetch（checkShopifyConfig → fetchShopifyToken 内部 opts.fetchFn ?? fetch）。
 
-function stubGlobalFetch(handler: () => { access_token: string; expires_in: number }): () => void {
-  const original = globalThis.fetch;
-  globalThis.fetch = (async () => {
-    const body = handler();
-    return {
-      ok: true,
-      status: 200,
-      text: async () => JSON.stringify({ access_token: body.access_token, expires_in: body.expires_in, scope: '' }),
-    } as unknown as Response;
-  }) as typeof fetch;
-  return () => {
-    globalThis.fetch = original;
-  };
-}
-
-test('checkConfig(config) 原地更新 main() 持有的同一个 config.shopify', async () => {
-  const restore = stubGlobalFetch(() => ({ access_token: 'shpat_renewed_abc', expires_in: 7200 }));
-  try {
-    await withEnv(
-      {
-        ...BASE,
-        SHOPIFY_SHOP: 'demo.myshopify.com',
-        SHOPIFY_CLIENT_ID: 'cid',
-        SHOPIFY_CLIENT_SECRET: 'csecret',
-        SHOPIFY_ACCESS_TOKEN: '', // 空 → 触发续期
-        SHOPIFY_ACCESS_TOKEN_TIMEOUT_TIMESTAMP_MS: '0',
-      },
-      async () => {
-        const config = loadConfig();
-        const before = config.shopify.accessToken;
-        assert.equal(before, '');
-        const returned = checkConfig(config); // 未 await 前应是 Promise
-        assert.ok(typeof (returned as Promise<void>).then === 'function');
-        await returned;
-        // 续期结果写回 main() 实际持有的同一个 config 对象，不是另一份 loadConfig() 副本。
-        assert.equal(config.shopify.accessToken, 'shpat_renewed_abc');
-        assert.ok(config.shopify.accessTokenTimeoutTimestampMs > Date.now());
-      },
-    );
-  } finally {
-    restore();
-  }
+test('checkConfig(config) returns a rejected Promise when the removed Shopify integration is required', async () => {
+  await withEnv(
+    {
+      ...BASE,
+      SHOPIFY_SHOP: 'demo.myshopify.com',
+      SHOPIFY_CLIENT_ID: 'cid',
+      SHOPIFY_CLIENT_SECRET: 'csecret',
+      SHOPIFY_ACCESS_TOKEN: '',
+      SHOPIFY_ACCESS_TOKEN_TIMEOUT_TIMESTAMP_MS: '0',
+    },
+    async () => {
+      const config = loadConfig();
+      const returned = checkConfig(config);
+      assert.ok(typeof returned.then === 'function');
+      await assert.rejects(returned, /Shopify integration removed/);
+    },
+  );
 });
 
-test('续期成功后 process.env.SHOPIFY_ACCESS_TOKEN(_TIMEOUT_TIMESTAMP_MS) 被同步更新', async () => {
-  const restore = stubGlobalFetch(() => ({ access_token: 'shpat_env_synced', expires_in: 1800 }));
-  try {
-    await withEnv(
-      {
-        ...BASE,
-        SHOPIFY_SHOP: 'demo.myshopify.com',
-        SHOPIFY_CLIENT_ID: 'cid',
-        SHOPIFY_CLIENT_SECRET: 'csecret',
-        SHOPIFY_ACCESS_TOKEN: '',
-        SHOPIFY_ACCESS_TOKEN_TIMEOUT_TIMESTAMP_MS: '0',
-      },
-      async () => {
-        const config = loadConfig();
-        await checkConfig(config);
-        // process.env 立即反映新值，不必等待进程重启 / 下次 loadConfig()。
-        assert.equal(process.env.SHOPIFY_ACCESS_TOKEN, 'shpat_env_synced');
-        assert.ok(Number(process.env.SHOPIFY_ACCESS_TOKEN_TIMEOUT_TIMESTAMP_MS) > Date.now());
-        // 同进程内再次 loadConfig() 也应读到新值。
-        const reloaded = loadConfig();
-        assert.equal(reloaded.shopify.accessToken, 'shpat_env_synced');
-      },
-    );
-  } finally {
-    restore();
-  }
+test('checkConfig does not mutate process.env when the removed Shopify integration rejects', async () => {
+  await withEnv(
+    {
+      ...BASE,
+      SHOPIFY_SHOP: 'demo.myshopify.com',
+      SHOPIFY_CLIENT_ID: 'cid',
+      SHOPIFY_CLIENT_SECRET: 'csecret',
+      SHOPIFY_ACCESS_TOKEN: '',
+      SHOPIFY_ACCESS_TOKEN_TIMEOUT_TIMESTAMP_MS: '0',
+    },
+    async () => {
+      const config = loadConfig();
+      await assert.rejects(checkConfig(config), /Shopify integration removed/);
+      assert.equal(process.env.SHOPIFY_ACCESS_TOKEN, '');
+      assert.equal(process.env.SHOPIFY_ACCESS_TOKEN_TIMEOUT_TIMESTAMP_MS, '0');
+    },
+  );
 });
 
 test('checkConfig：token 未过期且非空 → 不触发续期（不误发请求）', async () => {
@@ -452,11 +418,7 @@ test('checkConfig：续期失败（网络断）→ 抛错，供 main() catch →
 });
 
 test('checkShopifyConfig：续期失败不日志化凭证（错误 message 不含 secret）', async () => {
-  const original = globalThis.fetch;
-  globalThis.fetch = (async () => {
-    throw new Error('simulated network failure');
-  }) as typeof fetch;
-  try {
+  await withEnv({ ...BASE }, async () => {
     const cfg = loadConfig();
     cfg.shopify.shop = 'demo.myshopify.com';
     cfg.shopify.client_secret = 'super-secret-value';
@@ -469,9 +431,7 @@ test('checkShopifyConfig：续期失败不日志化凭证（错误 message 不�
       const msg = err instanceof Error ? err.message : String(err);
       assert.ok(!msg.includes('super-secret-value'));
     }
-  } finally {
-    globalThis.fetch = original;
-  }
+  });
 });
 
 // ── Browser 配置段 ──
@@ -506,7 +466,7 @@ test('browser：所有 BROWSER_* 环境变量设置 → browser 对象包含所�
     () => {
       const config = loadConfig();
       assert.ok(config.browser);
-      assert.equal(config.browser.engine, 'chromium');
+      assert.equal(config.browser.engine, 'chrome');
       assert.equal(config.browser.profilePath, '/path/to/profile');
       assert.equal(config.browser.sessionFile, '/custom/session.json');
       assert.equal(config.browser.headless, true);

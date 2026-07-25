@@ -2,7 +2,7 @@
  * AgentBrowserDriver - BrowserDriver 的第一个实现
  *
  * 通过 agent-browser CLI 实现通用网页操作。
- * 封装 browserExec() 调用，提供 BrowserDriver 接口。
+ * 封装 this.execute() 调用，提供 BrowserDriver 接口。
  */
 
 import type {
@@ -34,14 +34,17 @@ export interface AgentBrowserDriverOptions {
  * 设计选择：
  * - 简单的关键词匹配用于元素查找（v0.7.0 M1 简化版）
  * - 动态 JavaScript 代码生成用于数据提取
- * - 所有操作通过 browserExec() 与 agent-browser CLI 交互
+ * - 所有操作通过 this.execute() 与 agent-browser CLI 交互
  */
 export class AgentBrowserDriver implements BrowserDriver {
   private options: Required<Omit<AgentBrowserDriverOptions, 'sessionName'>> & {
     sessionName: string;
   };
 
-  constructor(options: AgentBrowserDriverOptions) {
+  constructor(
+    options: AgentBrowserDriverOptions,
+    private readonly execute: typeof browserExec = browserExec,
+  ) {
     this.options = {
       sessionName: options.sessionName,
       timeout: options.timeout ?? 30000,
@@ -51,7 +54,7 @@ export class AgentBrowserDriver implements BrowserDriver {
   }
 
   async navigate(url: string): Promise<void> {
-    const result = await browserExec('open', [url], this.getExecOptions());
+    const result = await this.execute('open', [url], this.getExecOptions());
 
     if (!result.success) {
       throw new Error(`Failed to navigate to ${url}: ${result.error || 'unknown error'}`);
@@ -59,7 +62,7 @@ export class AgentBrowserDriver implements BrowserDriver {
   }
 
   async snapshot(): Promise<PageSnapshot> {
-    const result = await browserExec('snapshot', [], this.getExecOptions());
+    const result = await this.execute('snapshot', [], this.getExecOptions());
 
     if (!result.success) {
       throw new Error(`Failed to get page snapshot: ${result.error || 'unknown error'}`);
@@ -104,7 +107,7 @@ export class AgentBrowserDriver implements BrowserDriver {
   }
 
   async click(target: ElementRef): Promise<void> {
-    const result = await browserExec('click', [target.ref], this.getExecOptions());
+    const result = await this.execute('click', [target.ref], this.getExecOptions());
 
     if (!result.success) {
       throw new Error(`Failed to click element ${target.ref}: ${result.error || 'unknown error'}`);
@@ -112,7 +115,7 @@ export class AgentBrowserDriver implements BrowserDriver {
   }
 
   async fill(target: ElementRef, value: string): Promise<void> {
-    const result = await browserExec('fill', [target.ref, value], this.getExecOptions());
+    const result = await this.execute('fill', [target.ref, value], this.getExecOptions());
 
     if (!result.success) {
       throw new Error(`Failed to fill element ${target.ref}: ${result.error || 'unknown error'}`);
@@ -120,7 +123,7 @@ export class AgentBrowserDriver implements BrowserDriver {
   }
 
   async eval(code: string): Promise<any> {
-    const result = await browserExec('eval', [code], this.getExecOptions());
+    const result = await this.execute('eval', [code], this.getExecOptions());
 
     if (!result.success) {
       throw new Error(`Failed to evaluate JavaScript: ${result.error || 'unknown error'}`);
@@ -133,7 +136,7 @@ export class AgentBrowserDriver implements BrowserDriver {
     // 动态构建 JavaScript 代码来提取数据
     const extractCode = this.buildExtractionCode(schema);
 
-    const result = await browserExec('eval', [extractCode], this.getExecOptions());
+    const result = await this.execute('eval', [extractCode], this.getExecOptions());
 
     if (!result.success) {
       throw new Error(`Failed to extract data: ${result.error || 'unknown error'}`);
@@ -143,7 +146,7 @@ export class AgentBrowserDriver implements BrowserDriver {
   }
 
   async close(): Promise<void> {
-    const result = await browserExec('close', [], this.getExecOptions());
+    const result = await this.execute('close', [], this.getExecOptions());
 
     if (!result.success) {
       throw new Error(`Failed to close browser: ${result.error || 'unknown error'}`);
