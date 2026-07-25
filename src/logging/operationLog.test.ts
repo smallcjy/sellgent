@@ -109,6 +109,21 @@ test('lastExecutedWrite：取最近一条 executed；空 / 无 executed 返回 n
   await rm(dir, { recursive: true, force: true });
 });
 
+test('legacy JSONL normalizes write records and excludes browser control records', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'oplog-'));
+  const path = join(dir, 'ops.jsonl');
+  const { appendFile } = await import('node:fs/promises');
+  await appendFile(path, JSON.stringify(entry('executed', 'OLD', null, null)) + '\n', 'utf-8');
+  await appendFile(path, JSON.stringify({ recordType: 'browser_control', timestamp: '2026-01-01T00:00:00.000Z', eventId: 'event-1', sessionId: 'session-1', generation: 1, actor: 'system', event: 'ready' }) + '\n', 'utf-8');
+  const log = new OperationLog(path);
+  const records = await log.load();
+  assert.equal(records.length, 2);
+  assert.equal(records[0].recordType, 'write_operation');
+  assert.equal(records[1].recordType, 'browser_control');
+  assert.equal((await log.executedWrites()).length, 1);
+  await rm(dir, { recursive: true, force: true });
+});
+
 test('向后兼容：旧记录（无 rolledback 状态）可被读取', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'oplog-'));
   const path = join(dir, 'ops.jsonl');

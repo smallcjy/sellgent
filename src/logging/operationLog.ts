@@ -20,8 +20,40 @@ export type OperationStatus =
   | 'refused'
   | 'reconciled';
 
+export interface ActionSource {
+  kind: 'conversation' | 'skill';
+  goalDigest: string;
+}
+
+interface WriteOperationFields {
+  recordType?: 'write_operation';
+  actionId?: string;
+  runId?: string;
+  source?: ActionSource;
+}
+
+export interface BrowserControlLogEntry {
+  recordType: 'browser_control';
+  timestamp: string;
+  eventId: string;
+  sessionId: string;
+  runId?: string;
+  generation: number;
+  actor: 'agent' | 'human' | 'system';
+  event: string;
+  fromState?: string;
+  toState?: string;
+  reason?: string;
+  page?: { originDigest: string; pathDigest: string; signalKinds: string[] };
+  /** Write-only fields are absent for browser control records. */
+  status?: OperationStatus;
+  toolCall?: { name: string; args: unknown };
+  before?: unknown;
+  after?: unknown;
+}
+
 /** 一条操作日志记录。绝不含凭证。 */
-export interface OperationLogEntry {
+export interface OperationLogEntry extends WriteOperationFields {
   timestamp: string;
   /** 触发本次操作的原始自然语言指令。 */
   rawInstruction: string;
@@ -56,6 +88,8 @@ export interface OperationLogEntry {
   reconciledStatus?: OperationStatus;
 }
 
+export type OperationLogRecord = OperationLogEntry | BrowserControlLogEntry;
+
 /**
  * 操作日志 —— 写类操作 append JSONL。
  * 单 append、人类可读、进程退出后仍在。
@@ -63,7 +97,7 @@ export interface OperationLogEntry {
 export class OperationLog {
   constructor(private readonly filePath: string) {}
 
-  async append(entry: OperationLogEntry): Promise<void> {
+  async append(entry: OperationLogRecord): Promise<void> {
     await mkdir(dirname(this.filePath), { recursive: true });
     await appendFile(this.filePath, JSON.stringify(entry) + '\n', 'utf-8');
   }
@@ -73,18 +107,23 @@ export class OperationLog {
    * 逐行 JSON.parse、坏行 / 半截尾行跳过（仿 JsonlSessionStore.load 容错）；
    * 文件缺失返回 []。读同一份 JSONL，不新建独立读取器类。
    */
-  async load(): Promise<OperationLogEntry[]> {
+  async load(): Promise<OperationLogRecord[]> {
     let raw: string;
     try {
       raw = await readFile(this.filePath, 'utf-8');
     } catch {
       return [];
     }
-    const out: OperationLogEntry[] = [];
+    const out: OperationLogRecord[] = [];
     for (const line of raw.split('\n')) {
       if (!line.trim()) continue;
       try {
-        out.push(JSON.parse(line) as OperationLogEntry);
+        const parsed = JSON.parse(line) as OperationLogRecord;
+        out.push(
+          'recordType' in parsed && parsed.recordType === 'browser_control'
+            ? parsed
+            : { ...parsed, recordType: 'write_operation' } as OperationLogEntry,
+        );
       } catch {
         /* 坏行跳过 */
       }
@@ -101,12 +140,13 @@ export class OperationLog {
    */
   async executedWrites(): Promise<OperationLogEntry[]> {
     const all = await this.load();
+    const writes = all.filter((entry): entry is OperationLogEntry => entry.recordType === 'write_operation');
     const reconciledTo = new Map<string, OperationStatus>(); // 原条目 ts → 对账后态
-    for (const e of all) {
+    for (const e of writes) {
       if (e.status === 'reconciled' && e.reconciledOf)
         reconciledTo.set(e.reconciledOf, e.reconciledStatus ?? 'unknown');
     }
-    return all.filter((e) => {
+    return writes.filter((e) => {
       if (e.status === 'reconciled') return false; // 对账条目本身不算独立写
       const finalStatus = reconciledTo.get(e.timestamp) ?? e.status; // 被对账则取对账后态
       return finalStatus === 'executed';

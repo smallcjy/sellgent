@@ -5,8 +5,10 @@
  * 提示函数 (ask) 注入，便于单测注入可控输入。
  */
 
-/** 操作预览四要素。 */
-export interface OperationPreview {
+/** 商品操作预览四要素。 */
+export interface ProductOperationPreview {
+  /** Preserves existing product literals while making browser previews discriminated. */
+  kind?: 'product';
   /** 操作类型，如「修改价格」「修改库存」。 */
   action: string;
   /** 目标商品 ID。 */
@@ -21,6 +23,17 @@ export interface OperationPreview {
   targetValue: string;
 }
 
+/** Browser previews only retain semantic, redacted facts. */
+export interface BrowserOperationPreview {
+  kind: 'browser';
+  action: string;
+  page: string;
+  target: string;
+  change: string;
+}
+
+export type OperationPreview = ProductOperationPreview | BrowserOperationPreview;
+
 /** 取一行用户输入的函数（CLI 注入真实 readline，测试注入桩）。 */
 export type AskFn = (prompt: string) => Promise<string>;
 
@@ -30,6 +43,16 @@ import { rule, dim, yellow, cyan, glyph } from '../cli/style.js';
 
 export function renderPreview(p: OperationPreview): string {
   const line = rule(50);
+  if ('kind' in p && p.kind === 'browser') {
+    return [
+      line,
+      `${yellow(glyph.warn)} Pending operation: ${p.action}`,
+      `  Page: ${cyan(p.page)}`,
+      `  Target: ${p.target}`,
+      `  Change: ${p.change}`,
+      line,
+    ].join('\n');
+  }
   return [
     line,
     `${yellow(glyph.warn)} Pending operation: ${p.action}`,
@@ -111,8 +134,11 @@ export function renderBatchSummary(previews: OperationPreview[]): string {
   const line = rule(50);
   const items = previews.map(
     (p, i) =>
-      `  ${dim(`${i + 1}.`)} ${p.action} ${dim('·')} ${cyan(p.productId)} ${p.productTitle}` +
-      `\n     ${p.field}: ${p.currentValue}  ${dim(glyph.arrow)}  ${p.targetValue}`,
+      'kind' in p && p.kind === 'browser'
+        ? `  ${dim(`${i + 1}.`)} ${p.action} ${dim('·')} ${cyan(p.page)}` +
+          `\n     ${p.target}: ${p.change}`
+        : `  ${dim(`${i + 1}.`)} ${p.action} ${dim('·')} ${cyan(p.productId)} ${p.productTitle}` +
+          `\n     ${p.field}: ${p.currentValue}  ${dim(glyph.arrow)}  ${p.targetValue}`,
   );
   return [
     line,

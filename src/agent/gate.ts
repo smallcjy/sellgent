@@ -35,6 +35,21 @@ export interface RiskThresholds {
   stockChangeHighPct: number;
 }
 
+export interface RedactedPageSummary {
+  origin: string;
+  path: string;
+}
+
+export interface RedactedElementSummary {
+  description: string;
+  role?: string;
+}
+
+export type GateSubject =
+  | { kind: 'product'; current?: Product }
+  | { kind: 'browser'; page: RedactedPageSummary; element?: RedactedElementSummary }
+  | { kind: 'unknown' };
+
 const ORDER: Record<RiskLevel, number> = { low: 0, medium: 1, high: 2 };
 
 /** 单调上调：取较高的一档，绝不降级。 */
@@ -49,6 +64,15 @@ function targetStock(args: any, current: Product): number {
     : current.stock + Number(args.value);
 }
 
+function productCurrent(subject: Product | GateSubject | undefined): Product | undefined {
+  if (!subject || !('kind' in subject)) return subject as Product | undefined;
+  return subject.kind === 'product' ? subject.current : undefined;
+}
+
+function uncertainSubject(subject: Product | GateSubject | undefined): boolean {
+  return !!subject && 'kind' in subject && subject.kind !== 'product';
+}
+
 /**
  * 风险定级器（纯函数）：取 baseRisk 基线，跑确定性规则只上调。
  * fail-closed：缺省 baseRisk → medium；current 查不到（store 无此商品）→ 按更高档兜底。
@@ -56,25 +80,26 @@ function targetStock(args: any, current: Product): number {
 export function classifyRisk(
   tool: Tool<any>,
   args: any,
-  current: Product | undefined,
+  current: Product | GateSubject | undefined,
   th: RiskThresholds,
 ): RiskLevel {
   if (tool.kind === 'read') return 'low';
   let risk: RiskLevel = tool.baseRisk ?? 'medium'; // 写默认 ≥ medium（最危险假设兜底）
-  if (!current) return escalate(risk, 'high'); // 拿不准当前值 → 偏严兜底（fail-closed）
+  const product = productCurrent(current);
+  if (uncertainSubject(current) || !product) return escalate(risk, 'high'); // fail-closed
 
   if (tool.name === 'update_price') {
     const newPrice = Number(args.newPrice);
-    if (current.price > 0) {
-      const drop = (current.price - newPrice) / current.price; // 跌幅占比
+    if (product.price > 0) {
+      const drop = (product.price - newPrice) / product.price; // 跌幅占比
       if (drop > th.priceDropHighPct) risk = escalate(risk, 'high'); // 大幅降价 → high
     }
   } else if (tool.name === 'update_stock') {
-    const target = targetStock(args, current);
+    const target = targetStock(args, product);
     if (target <= 0) {
       risk = escalate(risk, 'high'); // 库存归零 → high
-    } else if (current.stock > 0) {
-      const delta = Math.abs(target - current.stock) / current.stock;
+    } else if (product.stock > 0) {
+      const delta = Math.abs(target - product.stock) / product.stock;
       if (delta > th.stockChangeHighPct) risk = escalate(risk, 'high'); // 库存大幅波动 → high
     }
   }
@@ -88,20 +113,31 @@ export function classifyRisk(
 export function isSensitive(
   tool: Tool<any>,
   args: any,
-  current: Product | undefined,
+  current: Product | GateSubject | undefined,
   th: RiskThresholds,
 ): boolean {
   if (tool.kind === 'read') return false;
-  if (!current) return true; // 拿不准 → 当作敏感（fail-closed）
+  const product = productCurrent(current);
+  if (uncertainSubject(current) || !product) return true; // fail-closed
   if (tool.name === 'update_stock') {
-    const target = targetStock(args, current);
-    if (target <= 0 && current.stock > 0) return true; // 库存清零（红线）
+    const target = targetStock(args, product);
+    if (target <= 0 && product.stock > 0) return true; // 库存清零（红线）
   }
-  if (tool.name === 'update_price' && current.price > 0) {
-    const drop = (current.price - Number(args.newPrice)) / current.price;
+  if (tool.name === 'update_price' && product.price > 0) {
+    const drop = (product.price - Number(args.newPrice)) / product.price;
     if (drop > th.priceDropGatePct) return true; // 降价超硬门阈值（红线）
   }
   return false;
+}
+
+function isRiskLevel(value: unknown): value is RiskLevel {
+  return value === 'low' || value === 'medium' || value === 'high';
+}
+
+function toGateSubject(subject: Product | GateSubject | undefined): GateSubject {
+  if (!subject) return { kind: 'unknown' };
+  if ('kind' in subject) return subject;
+  return { kind: 'product', current: subject };
 }
 
 function isValidDecision(d: unknown): d is Decision {
@@ -123,9 +159,36 @@ export function gateDecision(
   current: Product | undefined,
   policy: Policy,
   th: RiskThresholds,
+): GateResult;
+export function gateDecision(
+  tool: Tool<any>,
+  args: any,
+  subject: GateSubject,
+  policy: Policy,
+  th: RiskThresholds,
+): GateResult;
+export function gateDecision(
+  tool: Tool<any>,
+  args: any,
+  subject: Product | GateSubject | undefined,
+  policy: Policy,
+  th: RiskThresholds,
 ): GateResult {
-  const effectiveRisk = classifyRisk(tool, args, current, th);
-  const sensitive = isSensitive(tool, args, current, th);
+  let effectiveRisk = classifyRisk(tool, args, subject, th);
+  let sensitive = isSensitive(tool, args, subject, th);
+  try {
+    const assessed = tool.assessRisk?.(args, toGateSubject(subject), th);
+    if (!assessed || !isRiskLevel(assessed.risk) || typeof assessed.sensitive !== 'boolean') {
+      throw new Error('Malformed risk assessment');
+    }
+    effectiveRisk = escalate(effectiveRisk, assessed.risk);
+    sensitive ||= assessed.sensitive;
+  } catch {
+    if (tool.assessRisk) {
+      effectiveRisk = 'high';
+      sensitive = true;
+    }
+  }
   const ctx: PolicyContext = {
     toolName: tool.name,
     args,

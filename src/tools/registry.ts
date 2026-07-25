@@ -3,6 +3,7 @@ import type { ProductStore } from '../domain/productStore.js';
 import type { OrderStore } from '../domain/orderStore.js';
 import type { RiskLevel } from '../agent/types.js';
 import type { OperationPreview } from '../confirm/confirm.js';
+import type { GateSubject, RiskThresholds } from '../agent/gate.js';
 import type { LlmClient } from '../llm/client.js';
 import type { BrowserCommandContext, BrowserDriver } from '../platform/browserDriver.js';
 
@@ -64,10 +65,18 @@ export interface Tool<A = unknown> {
    * 订单写（fulfill_order）设 ()=>undefined → 裁决管线走 fail-closed 偏严（不拿 current 当放行依据）。
    */
   loadCurrent?: (args: A, deps: ToolDeps) => Promise<unknown | undefined>;
+  /** Loads a redacted gate subject. loadCurrent remains for temporary compatibility. */
+  loadSubject?: (args: A, deps: ToolDeps) => Promise<GateSubject>;
+  /** Optional evidence which may only escalate the shared gate result. */
+  assessRisk?: (
+    args: A,
+    subject: GateSubject,
+    thresholds: RiskThresholds,
+  ) => { risk: RiskLevel; sensitive: boolean };
   /**
    * 可选：自定义确认预览。缺省 → 循环用既有 buildPreview（商品价 / 库存）。
    */
-  buildPreview?: (args: A, current: unknown) => OperationPreview;
+  buildPreview?: (args: A, subject: GateSubject | unknown) => OperationPreview;
   /**
    * 可选：自定义审计快照。缺省 → 循环用既有 snapshot({price,stock})。
    */
