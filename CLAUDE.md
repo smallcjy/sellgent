@@ -1,269 +1,63 @@
-# CLAUDE.md
+# Sellgent Coding Instructions
 
-## 项目
+## Project Identity
 
-**Web Operator Agent —— 对话式网页操作智能助手**
+**Web Operator Agent** is a conversational, general-purpose agent for goal-driven web operations. Conversation is the primary interface; Skills are reusable enhancements. The agent must sense the current page, decide the next action dynamically, execute through controlled tools, and integrate results.
 
-一个让用户通过**自然语言对话**控制网页操作的智能系统。用户在对话中表达意图（"帮我填写这个表单"、"检查一下这个页面"），agent 理解当前页面状态、自主决定操作步骤、执行网页操作、在关键点请求人工确认。
+E-commerce is the initial application scenario, not a core-domain dependency.
 
-**产品核心价值**：
-1. **对话式交互**：用户无需写代码或配置，通过自然语言对话即可完成网页操作
-2. **动态决策**：Agent 根据实时页面状态决定操作，而非执行固定脚本
-3. **人机协作**：关键操作前主动确认，保障安全性
-4. **Skill 复用**：可将常用流程固化为 Skill，在对话中一键调用
+## Non-Negotiable Invariants
 
-**与类似产品的本质区别**：
+1. **Misoperation protection is fail-closed.** Every state-changing browser action uses the shared confirmation path. `src/agent/gate.ts` applies risk classification, hard gates, policy, and post-policy enforcement. Sensitive actions require human confirmation even when policy would auto-approve. When uncertain, choose the stricter outcome.
 
-| | RPA/脚本工具 | 本产品 |
-|---|---|---|
-| 交互方式 | 录制/编程 | **对话式，类似 Claude Code** |
-| 适应性 | DOM 变化即失效 | **动态理解页面，适应变化** |
-| 可复用性 | 脚本文件 | **Skill 系统（目标+约束+领域知识）** |
-| 安全保障 | 盲目执行 | **人工确认门控** |
+2. **The LLM is the planner, not the executor.** The LLM understands page state and goals, then chooses high-level semantic actions. Deterministic code locates elements, executes browser operations, verifies results, and handles failures. Tool schemas expose semantic parameters, never raw selectors or browser commands.
 
-**与 Claude Code 的类比**：
-- **Claude Code**：对话中执行文件操作、运行命令、编写代码
-- **Web Operator Agent**：对话中执行网页操作、填写表单、提取数据
-- **共同点**：对话是基础，工具调用是手段，动态决策是核心
+3. **Skills are goal-oriented, not scripts.** A Skill contains goals, constraints, and domain knowledge. It must not encode fixed executable steps, state machines, or a workflow DSL. Every write action inside a Skill still uses the shared gate.
 
-**架构定位**：
-```
-用户 ←→ 对话循环 (agent/loop.ts) ←→ LLM
-           ↓
-    ┌──────┴──────┐
-    ↓             ↓
-网页操作工具    Skill 调用
-(navigate,    (execute_skill)
- fill, click, 
- extract)
+4. **CLI first; UI later.** Validate the dynamic decision loop, confirmation behavior, and browser operations through the CLI before adding presentation layers.
+
+5. **Keep the core domain-neutral.** Core code works with pages, elements, actions, and goals. Platform- and domain-specific knowledge belongs in Skills, not in core abstractions.
+
+6. **The agent dynamically orchestrates and integrates results.** Natural-language input, open task composition, and contextual confirmation must remain meaningful. Do not reduce the product to an LLM-wrapped fixed workflow or a button that launches a script.
+
+## Architecture Boundaries
+
+```text
+CLI
+  -> conversational agent / Skill execution
+  -> kernel controls: loop, tool registry, gate, confirmation, audit
+  -> browser abstraction
+  -> browser executor / agent-browser
 ```
 
-**第一应用场景**：电商运营（但架构设计是通用的，可扩展到任何需要频繁网页操作的领域）
+- **Self-owned control plane:** agent loop, tool contracts and registry, confirmation and safety controls, audit semantics, and Skill execution semantics.
+- **Reused integration plane:** LLM SDKs, browser/CDP execution, and infrastructure libraries.
+- All write paths must preserve the shared gate, confirmation, logging, rollback, and trace boundaries. Do not introduce a bypass.
+- Do not use `agent-browser chat`; it violates the LLM-plans/deterministic-code-executes boundary.
+- Do not introduce a fixed-step workflow engine, state-machine DSL, or heavyweight agent orchestration framework without an explicit architecture decision.
 
----
+## Development Workflow
 
-## 核心设计原则
+1. Define the version requirement in `doc/specs/version_specs/`.
+2. Create the technical implementation plan in `doc/arch&plan/`.
+3. Implement within the approved scope.
+4. Run required verification before reporting completion:
+   - `npm run typecheck`
+   - `npm test`
+   - `npm run test:smoke` when browser or network behavior changes and its external prerequisites are available.
+5. Commit only after required checks pass, unless the user explicitly accepts an unresolved failure.
 
-> 这六条原则从工业级 agent（Claude Code、openclaw、openharness）源码调研中提炼，并结合本产品"网页操作 + 人机协作"的特性定制。
+Changes that touch `gate`, confirmation, `OperationLog`, rollback, trace, or the Skill execution engine are guardrail-adjacent. Add focused invariant tests and treat their design review as mandatory. Element-location strategy and domain-knowledge representation require explicit self-review; CLI presentation and mechanical configuration changes use normal review.
 
-### 1. **误操作防护优先（第一原则，唯一不可妥协项）**
+## Security And Runtime Conventions
 
-**为什么是红线**：网页操作的写操作可能直接改变真实业务数据（价格、库存、订单、用户信息等），一次误操作的代价可能是真金白银且常不可逆。
+- All runtime-visible product text, including CLI output, prompts, confirmation previews, and errors, must be English.
+- API keys, tokens, and secrets enter only through environment variables. Never hardcode them or write them to source, logs, traces, or UI.
+- Preserve unrelated working-tree changes. Keep edits scoped to the requested behavior.
 
-**怎么落地**：
-- 写操作的唯一通路是确认节点（fail-closed）
-- Skill 定义中明确标记哪些操作需要人工确认（`require_confirmation`）
-- `src/agent/gate.ts` 的裁决管线：定级 → 硬门 → 策略 → 后置强制改写
-- 命中敏感操作（`isSensitive`）时，即使策略判了 `auto_approve`，也被**后置强制改写**为人工二次确认
-- 拿不准一律偏严兜底
+## Documentation Map
 
-**代码落点**：`src/confirm/`、`src/agent/gate.ts`、`src/agent/policy.ts`、`src/agent/rollback.ts`
-
-### 2. **LLM 做大脑不做手**
-
-**为什么**：让 LLM 直接生成选择器、拼接操作序列会导致不可控、不可测、难以防护。确定性代码可单测、可在确认节点前拦截审查。
-
-**怎么落地**：
-- **LLM 负责**：理解当前页面状态 → 理解 skill 目标 → 决定下一步高层动作（"填写价格输入框"而非"#price"）→ 整合多步结果
-- **确定性代码负责**：元素定位（选择器策略）、浏览器操作执行、结果验证、失败降级
-- 工具注册表的 schema 只暴露高层语义参数（如 `element_description`、`value`），不暴露选择器、浏览器命令
-
-**代码落点**：`src/platform/browserDriver.ts`（待建）、`src/tools/`（重构为网页操作工具）
-
-### 3. **Skill 系统是核心价值**
-
-**为什么**：单次网页操作任何自动化工具都能做，护城河在于让用户能**定义可复用的目标导向工作流**——不是固定脚本，而是"目标 + 约束 + 领域知识"，agent 动态编排执行。
-
-**Skill = 目标定义 + 约束（确认点/禁止操作）+ 领域知识（页面识别/元素语义）**
-
-**现状**：v0.7.0 之后才建设，当前专注验证底层能力。
-
-### 4. **CLI 先行，UI 后补**
-
-**为什么**：先用 CLI 把核心能力（动态决策循环、确认机制、浏览器操作）压熟，UI 只是最外缘的呈现层。
-
-### 5. **通用网页能力优先，垂直领域后加厚**
-
-**为什么**：产品本质是"网页操作 agent"，不是"电商 agent"。底层能力应该是通用的（理解任意网页、执行任意操作），领域知识（电商术语、运营流程）通过 Skill 系统沉淀，不污染核心。
-
-**怎么落地**：
-- 核心架构围绕"通用网页操作"设计（navigate、find、click、fill、extract）
-- 平台特定逻辑（如速卖通页面结构）封装在 Skill 的 `domain_knowledge` 中
-- 不在核心代码里硬编码电商概念（Product、Order、Price 等）
-
-### 6. **Agent 是动态编排 + 结果整合，不是被 LLM 包装的脚本（立身判据）**
-
-**为什么是红线**：这是 agent 存在的唯一理由。如果流程被固化、LLM 只是执行预定步骤，那它只是"更慢、更贵、会幻觉的脚本"。
-
-**Agent 相对脚本的优势只在三个维度成立**：
-1. **输入多变/非结构化**：LLM 翻译自然语言意图，而非程序员堆 if-else
-2. **任务空间开放**：Agent 接管编排决策本身（"根据当前页面状态决定下一步做什么"），而非人决定"此刻跑哪个脚本"
-3. **操作高风险/不可逆**：有可理解语境的确认门，而非脚本式"忠实执行包括忠实执行灾难"
-
-**怎么落地**：
-- Skill 不是 DSL 状态机（预定义步骤序列），而是"目标 + 约束 + 领域知识"
-- 决策循环每轮都调用 LLM：理解当前状态 → 决定下一步动作 → 执行 → 检查目标达成
-- 确定性的归确定性工具（元素定位、操作执行），翻译/编排/整合的归 LLM
-- **警惕"固定套路化"滑坡**：当流程退化成无分支线性序列时，要么保住三个维度之一，要么承认它该是脚本
-
----
-
-## 架构
-
-### 概念分层
-
-```
-用户层（CLI）
-  ↓
-Skill 执行引擎（目标理解 + 动态决策循环）
-  ↓
-Agent 内核层（循环 / 确认 / 管控 / 回滚 / trace）
-  ↓
-网页操作抽象层（BrowserDriver 契约）
-  ↓
-执行层（agent-browser CLI）
-```
-
-### 护城河是"Skill 系统 + 动态决策循环"
-
-- 核心不认具体页面/平台，全经 Skill 定义的领域知识理解
-- 换场景（电商 → HR系统 → 财务系统）只换 Skill 定义，核心零改动
-- LLM 根据 Skill 的目标和当前页面状态动态决定操作，不是执行固定步骤
-
-### 代码落点（`src/`）
-
-**保留并继续演进**：
-- `kernel/` —— 内核门面 + 唯一装配工厂 `createKernel`
-- `agent/` —— 循环 `loop.ts`、确认门控 `gate.ts`、策略 `policy.ts`、回滚 `rollback.ts`、中断 `interrupt.ts`、会话历史 `history.ts`、拒绝累计 `rejectStreak.ts`
-- `confirm/` —— 人工确认原语
-- `llm/` —— OpenAI 兼容 client + 韧性重试 + 流式
-- `cli/` —— CLI 交互界面
-- `logging/` —— 操作审计 `OperationLog`
-- `session/` —— 会话持久化
-- `trace/` —— 内核运行轨迹
-- `config/` —— 统一配置
-- `platform/browserExec.ts` + `browser.ts` —— 浏览器执行基础能力（v0.6.0 已建）
-
-**待重构**（v0.7.0+）：
-- `tools/` —— 从"电商工具"重构为"网页操作工具"（navigate_to、fill_form、click_element、extract_data 等）
-- `platform/` —— 从"平台适配器"重构为"BrowserDriver"（通用网页操作契约）
-- `skill/`（待建）—— Skill 定义加载、解析、执行引擎
-- `domain/`（待建）—— 领域知识表示（页面识别、元素定位策略），**不再是电商领域模型**
-
-**已删除**（与新方向不符）：
-- `domain/productStore.ts` / `orderStore.ts` / `product.ts` / `order.ts` —— 电商领域模型
-- `platform/shopify/` —— Shopify 特定适配器
-- `tools/createProduct.ts` / `updatePrice.ts` / `updateStock.ts` 等 —— 电商特定工具
-
----
-
-## 开发流程
-
-版本路线推进循环：**需求规格 → 实现计划 → 代码实现 → 测试全绿 → 提交**
-
-- 写**需求规格**：明确"做什么 / 验收标准"，落 `doc/specs/version_specs/`
-- 写**实现计划**：技术选型 / 模块划分 / 任务分解，落 `doc/arch&plan/`
-- **代码正确性 = 不可妥协硬闸门**：实现完必须跑通构建 + 测试（注入式打桩 + `node:test`）
-- **设计正确性 = 按"护城河邻近度"分档审查**：
-  - **护城河档**（人工强制审查）：触及 gate / 确认 / OperationLog / 回滚 / Skill 执行引擎
-  - **邻近档**（自检强制）：领域知识表示、元素定位策略
-  - **通货档**（自动放行）：CLI 呈现、配置、纯机械改动
-
-**命令**：
-- `npm start` —— CLI 启动
-- `npm test` —— 单元测试
-- `npm run test:smoke` —— 真实浏览器冒烟测试（需网络）
-- `npm run typecheck` —— 类型检查
-
----
-
-## 关键文档
-
-- [核心设计边界](doc/specs/notes/build_vs_reuse_boundary.md) —— 自研 vs 复用的横切工程决策原则
-- [降级功能总账](doc/specs/deferred_features.md) —— 各版"显式降级 / 本版不做"的单一台账
-
----
-
-## 产品演进路线
-
-### v0.6.0（已完成）：浏览器执行能力验证
-- 目标：验证"agent 能可靠地通过浏览器执行网页操作 + 在关键点确认"
-- 交付：browser 执行机制（browserExec.ts + agent-browser 集成）
-- 验收：用硬编码方式完成一个完整流程，证明技术可行性
-
-### v0.7.0（已完成）：Skill 系统基础架构
-- 目标：实现 Skill 定义、加载、执行引擎
-- 核心能力：
-  - Skill 定义格式（YAML）+ Schema 校验
-  - Skill 加载器和执行引擎
-  - 元素定位策略（hint 匹配 + 语义搜索）
-  - 动态决策循环（感知 → 决策 → 执行 → 检查）
-- 交付：Skill 系统核心模块（types, schema, loader, executor, locator）
-- 问题：**错误地禁用了对话能力，只能执行预定义 Skill**
-
-### v0.7.1（当前）：对话能力恢复 + Skill 集成
-- **紧急修正**：恢复对话式 agent，将 Skill 作为工具集成
-- 目标：回归正确的产品定位 —— **对话是基础，Skill 是增强**
-- 核心能力：
-  - **对话式交互**：用户通过自然语言对话控制 agent
-  - **网页操作工具**：navigate_to, fill_field, click_element, extract_data
-  - **Skill 调用工具**：list_skills, execute_skill（在对话中调用预定义流程）
-  - **人工确认门控**：关键操作前主动请求确认
-- 验收：
-  - 用户在对话中直接说"帮我填写表单" → agent 调用工具完成
-  - 用户说"执行 test_form Skill" → agent 调用 execute_skill 工具
-  - 用户说"这个页面有什么" → agent 调用 snapshot 工具并解释
-- 架构修正：
-  - 恢复 agent/loop.ts 对话循环为主入口
-  - Skill executor 作为工具被对话循环调用
-  - 移除纯 Skill 执行器的 CLI 入口
-
-### v0.8.0：交互式 Skill 构建器
-- 目标：让用户通过对话创建和编辑 Skill
-- 工作流：
-  - 用户在对话中说"我想创建一个 Skill"
-  - Agent 提问澄清目标、页面、操作步骤
-  - 用户在实际页面上演示 → agent 记录元素和操作
-  - 生成 Skill YAML 文件
-- 验收：用户从零创建一个 Skill 并成功在对话中调用
-
-### v0.9.0：领域知识学习
-- 目标：agent 从执行历史中学习和积累经验
-- 能力：
-  - 记录"有效的操作模式"（哪些元素定位策略成功了）
-  - 下次遇到类似页面时参考历史经验
-  - 自动优化 Skill 的 page_hints
-- 验收：同一个 Skill 执行第二次时更快（利用学到的元素定位经验）
-
-### v1.0.0：生产硬化
-- 目标：系统达到生产可用标准
-- 能力：
-  - 完整错误恢复（网络错误、页面失败、元素定位失败）
-  - 会话中断恢复（断线重连、状态恢复）
-  - 完整审计追溯（操作日志、回滚能力）
-  - 用户友好的错误提示
-- 验收：用户敢在生产环境使用
-
----
-
-## 约定
-
-- **产品运行时呈现给用户的文本一律用英文**：CLI 输出、提示、确认预览、错误信息等
-- **凭证安全（NF-3.1）**：API Key / token / Secret 只经环境变量注入，绝不硬编码、不入日志 / trace / UI
-- **文件变动**：文件过大时分段写入，每次 100-200 行，避免整文件写入大文件（易触发输出截断）
-- **代码改动**：优先用局部编辑（search-and-replace）做小范围修改
-
----
-
-## 与原"电商运营 Agent"的关系
-
-本产品最初定位为"电商运营 Agent"，但经过深入思考发现：
-- **真正要解决的问题**：电商运营者在网页上的频繁重复性操作
-- **本质手段**：理解网页、执行操作、动态适应
-- **电商只是第一应用场景**：架构设计是通用的
-
-因此进行了产品重定位：
-- **从**："懂电商运营的 agent"（需要硬编码大量领域知识）
-- **到**："能学会任何网页操作流程的 agent"（通过 Skill 系统）
-
-原代码库中的电商特定部分（ProductStore、OrderStore、Shopify 适配器、电商工具）已全部删除，核心能力（确认机制、动态循环、浏览器操作）得以保留并继续演进。
+- [Version specifications](doc/specs/version_specs/): version-specific behavior and acceptance criteria.
+- [Implementation plans](doc/arch&plan/): technical design, module changes, and task breakdown.
+- [Deferred-feature ledger](doc/specs/deferred_features.md): explicitly deferred, rejected, and partially delivered work.
+- [Build-vs-reuse boundary](doc/specs/notes/build_vs_reuse_boundary.md): ownership rules and integration policy.

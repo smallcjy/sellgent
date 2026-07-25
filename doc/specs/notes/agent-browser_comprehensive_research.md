@@ -1,4 +1,4 @@
-# agent-browser 浏览器控制能力完整调研报告
+`# agent-browser 浏览器控制能力完整调研报告
 
 **调研时间**: 2026-07-24  
 **调研人**: Claude (via Ryan Cai)  

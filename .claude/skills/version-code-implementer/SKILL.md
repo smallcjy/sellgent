@@ -1,18 +1,14 @@
 ---
 name: version-code-implementer
-description: 按已写好的「实现计划」文档（doc/arch&plan/<version>_implementation_plan.md）落地某个小版本的代码，直到构建 + 测试全绿并提交。当用户说「实现 v0.x.y」「按实现计划开始写代码」「把这版的实现计划落成代码」「开始编码这一版」「实现计划审完了开始写代码」，或需要把 doc/arch&plan/ 里的任务分解转成真实 src/ 代码时，使用这个 skill。它固化了三条防线以解决实现期的老大难问题：①主 agent 只做薄编排、把探索式读文件和独立模块的读→写→测整段甩给子 agent，从根上防「上下文太长导致 400 / session 报废」；②每个 checkpoint 测绿即自动提交到工作分支，即使 session 炸了工作也在 git 里；③测试按「验收标准 + 关键不变量」组织而非每个源文件配一个测试文件。注意这是「代码实现」阶段——上游的「实现计划」(技术选型/模块划分/任务分解) 用 version-implementation-planner，「需求规格」(写什么/验收) 用 version-spec-writer。⚠️ 仅限 Sonnet 模型使用；当前模型不是 Sonnet 系列时必须拒绝执行并提示用户切换模型。
+description: 按已写好的「实现计划」文档（doc/arch&plan/<version>_implementation_plan.md）落地某个小版本的代码，直到构建 + 测试全绿并提交。当用户说「实现 v0.x.y」「按实现计划开始写代码」「把这版的实现计划落成代码」「开始编码这一版」「实现计划审完了开始写代码」，或需要把 doc/arch&plan/ 里的任务分解转成真实 src/ 代码时，使用这个 skill。它固化了三条防线以解决实现期的老大难问题：①主 agent 只做薄编排、把探索式读文件和独立模块的读→写→测整段甩给子 agent，从根上防「上下文太长导致 400 / session 报废」；②每个 checkpoint 测绿即自动提交到工作分支，即使 session 炸了工作也在 git 里；③测试按「验收标准 + 关键不变量」组织而非每个源文件配一个测试文件。注意这是「代码实现」阶段——上游的「实现计划」(技术选型/模块划分/任务分解) 用 version-implementation-planner，「需求规格」(写什么/验收) 用 version-spec-writer。⚠️ 仅限 Sonnet 和 gpt-5.6-terra 模型使用；当前模型不是 Sonnet 系列或者gpt-5.6-terra时必须拒绝执行并提示用户切换模型。
 metadata:
-  required_model_family: sonnet
+  required_model_family: sonnet、gpt-5.6-terra
 ---
 
 ## 模型门控（先检查，再往下读）
 
-本 skill 只允许在 **Sonnet** 系列模型下执行。这不是偏好，是硬性前置检查——呼应项目 `CLAUDE.md` 核心原则 1「拿不准一律偏严兜底」：不确定当前模型是否满足要求时，按不满足处理，而不是放行。
+本 skill 只允许在 **Sonnet** 或者 **gpt-5.6-terra** 系列模型下执行。这不是偏好，是硬性前置检查——呼应项目 `CLAUDE.md` 核心原则 1「拿不准一律偏严兜底」：不确定当前模型是否满足要求时，按不满足处理，而不是放行。
 
-1. 先确认当前会话的模型（看系统提示里"你是由 XXX 模型驱动"这类信息，或用户/环境明确告知的模型名）。
-2. 如果当前模型**不属于 Sonnet 系列**（例如 Opus、Haiku，或任何非 Sonnet 命名的模型）：**立即停止，不执行本 skill 下面的任何步骤**，直接回复用户："`version-code-implementer` 仅限 Sonnet 模型使用，请切换到 Sonnet 后重试。"然后结束，不要继续往下读工作流。
-3. 如果确认是 Sonnet 系列，正常继续下面的流程。
-4. 如果确实无法判断当前模型（系统提示未透露、且用户未告知），不要默认放行——向用户询问当前使用的模型，拿到明确答案后再按上面规则判断。
 
 # 版本代码实现
 

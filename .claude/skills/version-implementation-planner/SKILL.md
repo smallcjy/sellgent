@@ -1,17 +1,19 @@
 ---
 name: version-implementation-planner
-description: 为本项目（Web Operator Agent）编写单个小版本的「实现计划」文档（放在 doc/arch&plan/，如 v0.7.0_M1_implementation_plan.md）。当用户说「写 v0.x.y 的实现计划/设计方案」「给这版需求出实现方案」「需求审完了开始设计方案」，或在 doc/arch&plan/ 下新建 <version>_implementation_plan.md 时，使用这个 skill。它固化了实现计划方法论：先核实前序版本是否已落地为代码（决定写「目录结构」还是「改动落点 diff + 关键不变量」）、判断是否涉及 agent 内核架构决策（是则用 arch-reference-mining 做源码级调研并落到 file:line，否则标注「基于边界文档」）、平台适配版本另用 api-doc-browser 把协议形态事实（字段名/响应体形状/单位）在动笔期核实而非全推给冒烟、把需求规格的开放问题 [ ] 在动笔前定档、每条验收映射到模块、已知简化点与需求 §4.7 对账。注意这是「实现计划」(技术选型/模块划分/任务分解)，不是「需求规格」(写什么/验收)——后者用 version-spec-writer。⚠️ 仅限 Opus 模型使用；当前模型不是 Opus 系列时必须拒绝执行并提示用户切换模型。
+description: 为本项目（Web Operator Agent）编写单个小版本的「实现计划」文档（放在 doc/arch&plan/，如 v0.7.0_M1_implementation_plan.md）。当用户说「写 v0.x.y 的实现计划/设计方案」「给这版需求出实现方案」「需求审完了开始设计方案」，或在 doc/arch&plan/ 下新建 <version>_implementation_plan.md 时，使用这个 skill。它固化了实现计划方法论：先核实前序版本是否已落地为代码（决定写「目录结构」还是「改动落点 diff + 关键不变量」）、判断是否涉及 agent 内核架构决策（是则用 arch-reference-mining 做源码级调研并落到 file:line，否则标注「基于边界文档」）、平台适配版本另用 api-doc-browser 把协议形态事实（字段名/响应体形状/单位）在动笔期核实而非全推给冒烟、把需求规格的开放问题 [ ] 在动笔前定档、每条验收映射到模块、已知简化点与需求 §4.7 对账。注意这是「实现计划」(技术选型/模块划分/任务分解)，不是「需求规格」(写什么/验收)——后者用 version-spec-writer。⚠️ 仅限 Opus 系列或 gpt-5.6-sol 使用；其他模型必须拒绝执行并提示用户切换模型。
 metadata:
-  required_model_family: opus
+  allowed_models:
+    - opus
+    - gpt-5.6-sol
 ---
 
 ## 模型门控（先检查，再往下读）
 
-本 skill 只允许在 **Opus** 系列模型下执行。实现计划涉及技术选型、架构改动落点判断，需要更强的推理档位；这不是偏好，是硬性前置检查——呼应项目 `CLAUDE.md` 核心原则 1「拿不准一律偏严兜底」：不确定当前模型是否满足要求时，按不满足处理，而不是放行。
+本 skill 只允许在 **Opus 系列或 `gpt-5.6-sol`** 下执行。实现计划涉及技术选型、架构改动落点判断，需要更强的推理档位；这不是偏好，是硬性前置检查——呼应项目 `CLAUDE.md` 核心原则 1「拿不准一律偏严兜底」：不确定当前模型是否满足要求时，按不满足处理，而不是放行。
 
 1. 先确认当前会话的模型（看系统提示里"你是由 XXX 模型驱动"这类信息，或用户/环境明确告知的模型名）。
-2. 如果当前模型**不属于 Opus 系列**（例如 Sonnet、Haiku，或任何非 Opus 命名的模型）：**立即停止，不执行本 skill 下面的任何步骤**，直接回复用户："`version-implementation-planner` 仅限 Opus 模型使用，请切换到 Opus 后重试。"然后结束，不要继续往下读工作流。
-3. 如果确认是 Opus 系列，正常继续下面的流程。
+2. 如果当前模型**既不属于 Opus 系列，也不是 `gpt-5.6-sol`**（例如 Sonnet、Haiku 或其他模型）：**立即停止，不执行本 skill 下面的任何步骤**，直接回复用户："`version-implementation-planner` 仅限 Opus 系列或 gpt-5.6-sol 使用，请切换模型后重试。"然后结束，不要继续往下读工作流。
+3. 如果确认是 Opus 系列或 `gpt-5.6-sol`，正常继续下面的流程。
 4. 如果确实无法判断当前模型（系统提示未透露、且用户未告知），不要默认放行——向用户询问当前使用的模型，拿到明确答案后再按上面规则判断。
 
 # 版本实现计划编写
