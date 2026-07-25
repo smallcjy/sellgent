@@ -1,59 +1,49 @@
 /**
- * navigate_to - 导航到指定 URL
+ * navigate_to - Navigate to a specified URL
  *
- * 通用网页操作工具之一。让 agent 能够打开任意网页。
+ * One of the generic web operation tools. Allows agent to open any web page.
  */
 
 import { z } from 'zod';
 import type { Tool } from './registry.js';
-import type { BrowserDriver } from '../platform/browserDriver.js';
+import { browserExec } from '../platform/browserExec.js';
 
-const navigateArgsSchema = z.object({
+const NavigateArgsSchema = z.object({
   url: z.string().url('Invalid URL format'),
 });
 
-type NavigateArgs = z.infer<typeof navigateArgsSchema>;
+type NavigateArgs = z.infer<typeof NavigateArgsSchema>;
 
-export interface NavigateDeps {
-  browser: BrowserDriver;
-}
-
-/**
- * 创建 navigate_to 工具。
- *
- * 工具定义遵循「LLM 做大脑不做手」原则（CLAUDE.md 原则 2）：
- * - LLM 决定「去哪个页面」（高层决策）
- * - 确定性代码执行导航（BrowserDriver.navigate）
- */
-export function createNavigateTool(deps: NavigateDeps): Tool<NavigateArgs> {
-  return {
-    name: 'navigate_to',
-    kind: 'read',
-    description: 'Navigate to a URL to start working on a web page',
-    jsonSchema: {
-      type: 'object',
-      properties: {
-        url: {
-          type: 'string',
-          description: 'The URL to navigate to (must be a valid http/https URL)',
-        },
+export const navigateTool: Tool<NavigateArgs> = {
+  name: 'navigate_to',
+  description: 'Navigate to a URL',
+  kind: 'read',
+  baseRisk: 'low',
+  jsonSchema: {
+    type: 'object',
+    properties: {
+      url: {
+        type: 'string',
+        description: 'The URL to navigate to (must be valid http/https URL)',
       },
-      required: ['url'],
     },
-    argsSchema: navigateArgsSchema,
+    required: ['url'],
+  },
+  argsSchema: NavigateArgsSchema,
 
-    async handler(args: NavigateArgs): Promise<string> {
-      // URL 协议校验
-      const parsedUrl = new URL(args.url);
-      if (!['http:', 'https:'].includes(parsedUrl.protocol)) {
-        throw new Error(`Unsupported protocol: ${parsedUrl.protocol}. Only http and https are supported.`);
-      }
+  async handler(args, stores) {
+    // URL protocol validation
+    const parsedUrl = new URL(args.url);
+    if (!['http:', 'https:'].includes(parsedUrl.protocol)) {
+      throw new Error(`Unsupported protocol: ${parsedUrl.protocol}`);
+    }
 
-      // 执行导航
-      await deps.browser.navigate(args.url);
+    // Execute navigation
+    const result = await browserExec('navigate', [args.url]);
+    if (!result.success) {
+      throw new Error(`Navigation failed: ${result.error || 'unknown error'}`);
+    }
 
-      // 返回简洁的成功消息
-      return `Navigated to ${args.url}`;
-    },
-  };
-}
+    return { success: true, url: args.url };
+  },
+};
