@@ -1,6 +1,6 @@
 ---
 name: version-implementation-planner
-description: 为本电商运营 Agent 项目编写单个小版本的「实现计划」文档（放在 doc/arch&plan/，如 v0.0.2_implementation_plan.md）。当用户说「写 v0.x.y 的实现计划/设计方案」「给这版需求出实现方案」「按 v0.0.1 那套写实现计划」「需求审完了开始设计方案」，或在 doc/arch&plan/ 下新建 <version>_implementation_plan.md 时，使用这个 skill。它固化了 v0.0.1/v0.0.2 实现计划那套方法论：先核实前序版本是否已落地为代码（决定写「目录结构」还是「改动落点 diff + 关键不变量」）、判断是否涉及 agent 内核架构决策（是则用 arch-reference-mining 做源码级调研并落到 file:line，否则标注「基于边界文档」）、平台适配版本另用 api-doc-browser 把协议形态事实（字段名/响应体形状/单位）在动笔期核实而非全推给冒烟、把需求规格的开放问题 [ ] 在动笔前定档、每条验收映射到模块、已知简化点与需求 §4.7 对账。注意这是「实现计划」(技术选型/模块划分/任务分解)，不是「需求规格」(写什么/验收)——后者用 version-spec-writer。⚠️ 仅限 Opus 模型使用；当前模型不是 Opus 系列时必须拒绝执行并提示用户切换模型。
+description: 为本项目（Web Operator Agent）编写单个小版本的「实现计划」文档（放在 doc/arch&plan/，如 v0.7.0_M1_implementation_plan.md）。当用户说「写 v0.x.y 的实现计划/设计方案」「给这版需求出实现方案」「需求审完了开始设计方案」，或在 doc/arch&plan/ 下新建 <version>_implementation_plan.md 时，使用这个 skill。它固化了实现计划方法论：先核实前序版本是否已落地为代码（决定写「目录结构」还是「改动落点 diff + 关键不变量」）、判断是否涉及 agent 内核架构决策（是则用 arch-reference-mining 做源码级调研并落到 file:line，否则标注「基于边界文档」）、平台适配版本另用 api-doc-browser 把协议形态事实（字段名/响应体形状/单位）在动笔期核实而非全推给冒烟、把需求规格的开放问题 [ ] 在动笔前定档、每条验收映射到模块、已知简化点与需求 §4.7 对账。注意这是「实现计划」(技术选型/模块划分/任务分解)，不是「需求规格」(写什么/验收)——后者用 version-spec-writer。⚠️ 仅限 Opus 模型使用；当前模型不是 Opus 系列时必须拒绝执行并提示用户切换模型。
 metadata:
   required_model_family: opus
 ---
@@ -16,7 +16,7 @@ metadata:
 
 # 版本实现计划编写
 
-为本项目（电商运营 Agent）写单个小版本的**实现计划**。产物放在 `doc/arch&plan/<version>_implementation_plan.md`，参照系是 `doc/arch&plan/v0.0.1_implementation_plan.md` 与 `v0.0.2_implementation_plan.md`——本 skill 是把这两份文档的写法提炼成可复用方法论。
+为本项目（Web Operator Agent）写单个小版本的**实现计划**。产物放在 `doc/arch&plan/<version>_implementation_plan.md`。本 skill 是实现计划方法论的固化。
 
 ## 这份文档要回答什么（也要回答它不回答什么）
 

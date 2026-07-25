@@ -17,8 +17,8 @@
   - 内核装配（`kernel/`）与依赖注入边界
 
 - ❌ **不需要内核调研（但平台层另有协议事实核实，见下）**：本版仅涉及以下"外围层"时
-  - 平台适配实现（`platform/shopify/`、新平台接入）——这些是**垂直领域接入**，参考项目不涉及电商平台。**但这不等于"无需任何调研"**：平台官方 API 文档就是事实源，协议形态事实须用 `api-doc-browser` 核实（见「平台适配分支」）。
-  - 电商领域抽象层（工作流模板、领域工具实现）
+  - 平台适配实现（`platform/`、新平台接入）——这些是**垂直领域接入**，参考项目不涉及具体业务平台。**但这不等于"无需任何调研"**：平台官方 API 文档就是事实源，协议形态事实须用 `api-doc-browser` 核实（见「平台适配分支」）。
+  - 领域抽象层（工作流模板、领域工具实现）
   - CLI 界面/交互（`cli/`）
   - 配置文件格式（`config/`）
   - 测试工具/脚手架
@@ -41,9 +41,9 @@
 
 ## 平台适配分支（主角层是平台接口对接时，无论是否传 `--no-reference-mining` 都要做）
 
-参考仓库挖不出电商平台的分页/限流/字段，但**平台官方 API 文档是确定的协议事实源**。这一步的目的，是把「这版接口对不对」的地基钉死在动笔期，而不是堆一句「Shopify 文档事实基线」就把可查的字段名推给冒烟臆断。教训来自 v0.2.2：`LIST_QUERY` 的 `nodes`/`pageInfo`、`extensions.cost.throttleStatus` 字段名、`restoreRate` 单位本是 2026-04 官方文档逐字可查的，却一度被整包列为「冒烟核实」——这类协议形态事实应当动笔期就核。
+参考仓库挖不出具体业务平台的分页/限流/字段，但**平台官方 API 文档是确定的协议事实源**。这一步的目的，是把「这版接口对不对」的地基钉死在动笔期，而不是堆一句「平台文档事实基线」就把可查的字段名推给冒烟臆断。教训：`LIST_QUERY` 的 `nodes`/`pageInfo`、`extensions.cost.throttleStatus` 字段名、`restoreRate` 单位本是官方文档逐字可查的，却一度被整包列为「冒烟核实」——这类协议形态事实应当动笔期就核。
 
-> ⚠️ **核字段时必须核到 required / nullable（`!` 标记），不止字段名。** 教训来自 v0.5.1→v0.5.3：`platform_api_reference.md` 记了 `ProductVariantSetInput` 有 `optionValues` 字段，却漏了它是 `[VariantOptionValueInput!]!`（**每个 variant 必带非空**）。代码只在多 variant 时生成它，单 variant 漏发 → 平台 `INVALID_VARIABLE` 在**类型层**直接拒绝，早于任何业务校验、早于 userErrors。`INVALID_VARIABLE` / `argument … is required` 这类错误的头号成因就是「漏发一个 required input 字段」或「required 字段只在部分分支产出」。核 mutation 输入对象时，**逐字段记下其 required/nullable**，并回答一句：「这个 required 字段在我代码的**每一条分支**（含单元素 / 空集合 / 无自定义配置的默认场景）都产出了吗？」——required 字段的默认场景兜底（如无自定义选项时退回平台隐式默认 `Title`/`Default Title`）属确定性翻译代码的职责，不能靠调用方或 LLM 补。
+> ⚠️ **核字段时必须核到 required / nullable（`!` 标记），不止字段名。** 教训：`platform_api_reference.md` 记了某输入对象有某字段，却漏了它是必需非空的。代码只在特定分支生成它，其他分支漏发 → 平台 `INVALID_VARIABLE` 在**类型层**直接拒绝，早于任何业务校验。`INVALID_VARIABLE` / `argument … is required` 这类错误的头号成因就是「漏发一个 required input 字段」或「required 字段只在部分分支产出」。核输入对象时，**逐字段记下其 required/nullable**，并回答一句：「这个 required 字段在我代码的**每一条分支**（含单元素 / 空集合 / 无自定义配置的默认场景）都产出了吗？」——required 字段的默认场景兜底属确定性翻译代码的职责，不能靠调用方或 LLM 补。
 
 先把本版要写进代码的接口事实**按可核实性二分**：
 

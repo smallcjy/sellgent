@@ -1,6 +1,6 @@
 ---
 name: version-spec-writer
-description: 为本电商运营 Agent 项目编写单个小版本的「需求规格」文档（放在 doc/specs/version_specs/，如 v0.0.2.md）。当用户说「写 v0.x.y 的需求/规格」「给下个版本写需求文档」「按 v0.0.1 那套写新版本需求」「细化路线里某版的需求」，或在 doc/specs/version_specs/ 下新建版本规格时，使用这个 skill。它固化了 v0.0.1 需求规格那套方法论：功能是载体、架构原则是重点、非功能需求按 P0/P1/降级三档分级且只对 P0 写判据、显式列「本版不做」、开放问题用 [x] 定档。注意这是「需求规格」(写什么/验收)，不是「实现计划」(技术选型/模块划分)——后者另写。⚠️ 仅限 Sonnet 模型使用；当前模型不是 Sonnet 系列时必须拒绝执行并提示用户切换模型。
+description: 项目编写单个小版本的「需求规格」文档（放在 doc/specs/version_specs/，如 v0.0.2.md）。当用户说「写 v0.x.y 的需求/规格」「给下个版本写需求文档」「按 v0.0.1 那套写新版本需求」「细化路线里某版的需求」，或在 doc/specs/version_specs/ 下新建版本规格时，使用这个 skill。它固化了 v0.0.1 需求规格那套方法论：功能是载体、架构原则是重点、非功能需求按 P0/P1/降级三档分级且只对 P0 写判据、显式列「本版不做」、开放问题用 [x] 定档。注意这是「需求规格」(写什么/验收)，不是「实现计划」(技术选型/模块划分)——后者另写。⚠️ 仅限 Sonnet 模型使用；当前模型不是 Sonnet 系列时必须拒绝执行并提示用户切换模型。
 metadata:
   required_model_family: sonnet
 ---
@@ -24,7 +24,7 @@ metadata:
 
 # 版本需求规格编写
 
-为本项目（电商运营 Agent）写单个小版本的**需求规格**。产物放在 `doc/specs/version_specs/<version>.md`，参照系是 `doc/specs/version_specs/v0.0.1.md`——本 skill 是把那份文档的写法提炼成可复用方法论。
+为本项目写单个小版本的**需求规格**。产物放在 `doc/specs/version_specs/<version>.md`
 
 ## 这份文档要回答什么（也要回答它不回答什么）
 
