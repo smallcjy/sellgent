@@ -1,32 +1,36 @@
 /**
- * 工具注册表构建 —— 重构为通用网页操作工具。
+ * 工具注册表构建 —— 通用网页操作工具。
  *
  * v0.7.0：从电商特定工具迁移到通用网页操作工具。
- * 当前状态：空注册表，等待新工具实现。
  */
 
 import { ToolRegistry } from './registry.js';
+import type { BrowserDriver } from '../platform/browserDriver.js';
+import { createNavigateTool } from './navigate.js';
+import { createClickElementTool } from './clickElement.js';
+import { createFillFormTool } from './fillForm.js';
+import { createExtractDataTool } from './extractData.js';
+import { createWaitForTool } from './waitFor.js';
+
+export interface BuildRegistryDeps {
+  browser: BrowserDriver;
+}
 
 /**
  * 构建工具注册表。
  *
- * 当前返回空注册表（过渡期）。
- * v0.7.0 将添加：
- * - navigate_to
- * - fill_form
- * - click_element
- * - extract_data
- * - wait_for
+ * v0.7.0 M1：注册通用网页操作工具。
+ * 所有工具依赖 BrowserDriver 抽象，不依赖具体实现。
  */
-export function buildRegistry(): ToolRegistry {
+export function buildRegistry(deps: BuildRegistryDeps): ToolRegistry {
   const registry = new ToolRegistry();
 
-  // TODO(v0.7.0): 注册通用网页操作工具
-  // registry.register(navigateToTool);
-  // registry.register(fillFormTool);
-  // registry.register(clickElementTool);
-  // registry.register(extractDataTool);
-  // registry.register(waitForTool);
+  // 注册通用网页操作工具
+  registry.register(createNavigateTool({ browser: deps.browser }));
+  registry.register(createClickElementTool({ browser: deps.browser }));
+  registry.register(createFillFormTool({ browser: deps.browser }));
+  registry.register(createExtractDataTool({ browser: deps.browser }));
+  registry.register(createWaitForTool({ browser: deps.browser }));
 
   return registry;
 }
