@@ -71,6 +71,21 @@ async function activeSession() {
 }
 
 describe('BrowserSessionManager', () => {
+  it('publishes startup and ready transitions with the active run ID', async () => {
+    const events: Array<{ state: string; runId?: string }> = [];
+    const driver = new FakeDriver();
+    const session = new BrowserSessionManager({
+      driver,
+      dependencies: {
+        launcher: async () => owned(), cleanup: async () => {}, randomId: () => 'session-1',
+        onState: (state, _generation, _reason, runId) => events.push({ state, runId }),
+      },
+    });
+    session.setActiveRun('run-123');
+    await session.ensureReady();
+    assert.deepEqual(events, [{ state: 'STARTING', runId: 'run-123' }, { state: 'READY', runId: 'run-123' }]);
+  });
+
   it('enforces the state matrix and permits agent actions only while active', async () => {
     const { session, driver } = manager();
     await assert.rejects(() => session.run({ kind: 'open', url: 'https://example.test' }, {

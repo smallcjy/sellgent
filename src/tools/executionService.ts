@@ -109,8 +109,9 @@ export class ToolExecutionService {
     const browser = this.deps.browser;
 
     try {
-      await browser.session.ensureReady(request.signal);
+      browser.session.setActiveRun(request.runId);
       browser.registerRun?.(browser.session.getSessionId(), request.runId);
+      await browser.session.ensureReady(request.signal);
       browser.session.activateAgent();
       const permit = browser.session.issueAgentActionPermit();
       this.deps.toolDeps.browser = browser.driver;
@@ -199,6 +200,8 @@ export class ToolExecutionService {
       if (request.signal?.aborted) return this.terminal(request, this.result('cancelled', 'user_interrupted'), tool, args, subject, gate);
       const handlerDeps: ToolDeps = { ...this.deps.toolDeps, execution: { runId: request.runId, signal: request.signal } };
       const value = await tool.handler(args, handlerDeps);
+      const handlerResult = classifyHandlerResult(value);
+      if (handlerResult) return this.terminal(request, handlerResult, tool, args, subject, gate);
       const after = await this.assessPostAction(request, tool);
       if (after) return this.terminal(request, after, tool, args, subject, gate);
       return this.terminal(request, { status: 'executed', content: JSON.stringify(value) }, tool, args, subject, gate);
@@ -238,6 +241,7 @@ export class ToolExecutionService {
   }
 
   private async terminal(request: ToolExecutionRequest, result: ToolExecutionResult, tool?: Tool<any>, args?: unknown, subject?: GateSubject, gate?: ReturnType<typeof gateDecision>): Promise<ToolExecutionResult> {
+    result = withBrowserOutcome(result, tool);
     await this.deps.log.append({
       recordType: 'write_operation', actionId: request.actionId, runId: request.runId, source: request.source,
       timestamp: new Date().toISOString(), rawInstruction: request.rawInstructionDigest,
@@ -278,7 +282,48 @@ function redactedPage(url: string): { origin: string; path: string } {
 }
 
 function redactToolArgs(toolName: string, args: unknown): unknown {
-  if (toolName !== 'fill_field' || !args || typeof args !== 'object') return args;
-  const { value: _value, ...safe } = args as Record<string, unknown>;
-  return { ...safe, value: '<REDACTED VALUE>' };
+  const sanitized = sanitizeToolArgs(args);
+  if (toolName !== 'navigate_to' || !sanitized || typeof sanitized !== 'object') return sanitized;
+  const record = sanitized as Record<string, unknown>;
+  return { ...record, url: redactUrl(record.url) };
+}
+
+function withBrowserOutcome(result: ToolExecutionResult, tool: Tool<any> | undefined): ToolExecutionResult {
+  if (!tool || (!isBrowserTool(tool) && tool.name !== 'execute_skill') || result.browserOutcome) return result;
+  if (result.status === 'executed') return { ...result, ...(isBrowserTool(tool) ? { browserOutcome: { status: 'completed', reason: 'completed' } } : {}) };
+  if (result.status === 'unknown') return { ...result, browserOutcome: { status: 'unknown', reason: 'write_outcome_unknown' } };
+  if (result.status === 'cancelled') return { ...result, browserOutcome: { status: 'cancelled', reason: 'user_interrupted' } };
+  return { ...result, browserOutcome: { status: 'failed', reason: 'target_not_achieved' } };
+}
+
+function classifyHandlerResult(value: unknown): ToolExecutionResult | undefined {
+  if (!value || typeof value !== 'object' || !('success' in value) || (value as { success?: unknown }).success !== false) return undefined;
+  const result = value as { error?: unknown; status?: unknown };
+  const reason = typeof result.error === 'string' && result.error ? result.error : 'Tool reported failure';
+  return result.status === 'unknown'
+    ? { status: 'unknown', reason, content: 'The operation outcome is unknown. Do not retry automatically.' }
+    : { status: 'failed', reason, content: reason };
+}
+
+function sanitizeToolArgs(value: unknown, key?: string): unknown {
+  if (key && /(?:token|code|password|passcode|secret|otp|captcha|verification.?code|auth(?:orization)?|credential|api.?key)/i.test(key)) return '<REDACTED VALUE>';
+  if (Array.isArray(value)) return value.map((item) => sanitizeToolArgs(item));
+  if (!value || typeof value !== 'object') return value;
+  return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([name, child]) => [name, sanitizeToolArgs(child, name)]));
+}
+
+function redactUrl(value: unknown): unknown {
+  if (typeof value !== 'string') return '<REDACTED URL>';
+  try {
+    const parsed = new URL(value);
+    return `${parsed.origin}${parsed.pathname || '/'}#${digestUrlPath(parsed.pathname || '/')}`;
+  } catch {
+    return '<REDACTED URL>';
+  }
+}
+
+function digestUrlPath(path: string): string {
+  let hash = 2166136261;
+  for (const char of path) hash = Math.imul(hash ^ char.charCodeAt(0), 16777619);
+  return (hash >>> 0).toString(16);
 }

@@ -176,6 +176,49 @@ test('unknown write has one handler attempt and one terminal audit', async () =>
   await rm(setup.dir, { recursive: true, force: true });
 });
 
+test('handler false result is failed and never audited as executed', async () => {
+  const setup = await service(writeTool(async () => ({ success: false, error: 'Click failed' })), { authorize: () => ({ ok: true }) });
+  const result = await setup.service.execute(request());
+  assert.equal(result.status, 'failed');
+  assert.equal((await setup.log.load())[0].status, 'failed');
+  await rm(setup.dir, { recursive: true, force: true });
+});
+
+test('click and fill false results fail the browser task', async () => {
+  for (const tool of [clickElementTool, fillFieldTool]) {
+    const driver = new BrowserFake(browserPage(), browserPage(), browserPage());
+    (driver as any).click = async () => ({ status: 'failed', error: 'click failed' });
+    (driver as any).fill = async () => ({ status: 'failed', error: 'fill failed' });
+    const setup = await browserService(tool, driver);
+    const args = tool.name === 'fill_field'
+      ? { element_description: 'email input', value: 'secret@example.test' }
+      : { element_description: 'save button' };
+    const result = await setup.service.execute(request({ toolName: tool.name, rawArguments: args }));
+    assert.equal(result.status, 'failed');
+    assert.deepEqual(result.browserOutcome, { status: 'failed', reason: 'target_not_achieved' });
+    await rm(setup.dir, { recursive: true, force: true });
+  }
+});
+
+test('audit redacts navigation credentials and sensitive argument fields', async () => {
+  const tool: Tool<any> = { name: 'navigate_to', description: 'Navigate', kind: 'read', baseRisk: 'low', jsonSchema: {}, argsSchema: z.object({ url: z.string(), token: z.string(), otp: z.string() }), handler: async () => ({ success: true }) };
+  const setup = await service(tool, { authorize: () => ({ ok: true }) });
+  await setup.service.execute(request({ toolName: 'navigate_to', rawArguments: { url: 'https://user:password@example.test/path?token=sentinel-query', token: 'sentinel-token', otp: 'sentinel-otp' } }));
+  const jsonl = JSON.stringify(await setup.log.load());
+  for (const sentinel of ['password', 'sentinel-query', 'sentinel-token', 'sentinel-otp']) assert.doesNotMatch(jsonl, new RegExp(sentinel));
+  assert.match(jsonl, /https:\/\/example\.test\/path#/);
+  await rm(setup.dir, { recursive: true, force: true });
+});
+
+
+test('execute_skill false result is terminal failure, not executed', async () => {
+  const tool: Tool<any> = { name: 'execute_skill', description: 'Run skill', kind: 'read', baseRisk: 'low', jsonSchema: {}, argsSchema: z.object({}), handler: async () => ({ success: false, error: 'Skill goal was not achieved' }) };
+  const setup = await service(tool, { authorize: () => ({ ok: true }) });
+  const result = await setup.service.execute(request({ toolName: 'execute_skill' }));
+  assert.equal(result.status, 'failed');
+  assert.equal((await setup.log.load())[0].status, 'failed');
+  await rm(setup.dir, { recursive: true, force: true });
+});
 test('execute_skill is read orchestration and does not request confirmation', async () => {
   let confirms = 0;
   let calls = 0;

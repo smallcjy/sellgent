@@ -54,10 +54,10 @@ export async function executeSkill(
         context.currentPage = result.freshObservation as any;
         continue;
       }
-      if (result.status !== 'executed') return failed(context, result.content);
+      if (result.status !== 'executed') return failed(context, result.content, result.status === 'unknown' ? 'target_not_achieved' : 'failed');
       if (await checkGoal(context, deps.llm, deps.signal)) return { success: true, reason: 'goal_achieved', rounds: context.roundCount, history: context.executionHistory };
     }
-    return { success: false, reason: 'max_rounds', rounds: context.roundCount, history: context.executionHistory };
+    return { success: false, reason: 'target_not_achieved', rounds: context.roundCount, history: context.executionHistory, error: 'Skill goal was not achieved before the round limit.' };
   } catch (error) {
     return { success: false, reason: 'error', rounds: 0, history: [], error: error instanceof Error ? error.message : 'Unknown error' };
   }
@@ -90,17 +90,21 @@ async function decide(context: SkillExecutionContext, llm: LlmClient, registry: 
 
 async function checkGoal(context: SkillExecutionContext, llm: LlmClient, signal?: AbortSignal): Promise<boolean> {
   throwIfAborted(signal);
-  const response = await llm.chat([{ role: 'system', content: 'You are checking if a goal has been achieved.' }, { role: 'user', content: `Goal: ${context.skillDef.goal}\nAnswer YES or NO.` }], []);
+  const page = context.currentPage as { url?: string; refs?: unknown } | undefined;
+  const response = await llm.chat([
+    { role: 'system', content: 'You are checking whether a Skill goal has been achieved. Answer YES only when the current page observation directly supports it.' },
+    { role: 'user', content: `Goal: ${context.skillDef.goal}\nCurrent page URL: ${page?.url ?? 'unknown'}\nCurrent page references: ${JSON.stringify(page?.refs ?? {})}\nAnswer YES or NO.` },
+  ], []);
   throwIfAborted(signal);
-  return response.text?.toUpperCase().includes('YES') ?? false;
+  return response.text?.trim().toUpperCase() === 'YES';
 }
 
 function throwIfAborted(signal?: AbortSignal): void {
   if (signal?.aborted) throw new Error('Skill execution was cancelled');
 }
 
-function failed(context: SkillExecutionContext, error: string): SkillResult {
-  return { success: false, reason: 'error', rounds: context.roundCount, history: context.executionHistory, error };
+function failed(context: SkillExecutionContext, error: string, reason: 'failed' | 'target_not_achieved' | 'error' = 'error'): SkillResult {
+  return { success: false, reason, rounds: context.roundCount, history: context.executionHistory, error };
 }
 
 function matchesUrlPattern(url: string, pattern: string): boolean {

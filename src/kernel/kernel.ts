@@ -110,11 +110,13 @@ export class Kernel {
     return this.agent.runTurn(session, instruction, signal);
   }
 
-  async closeBrowserTask(outcome: BrowserTaskOutcome = { status: 'completed', reason: 'completed' }): Promise<BrowserTaskOutcome | undefined> {
-    if (!this.browserSession) return undefined;
-    if (outcome.status === 'completed') this.browserSession.complete();
+  async closeBrowserTask(outcome?: BrowserTaskOutcome): Promise<BrowserTaskOutcome | undefined> {
+    if (!this.browserSession) return outcome;
+    const terminal = outcome ?? { status: 'completed', reason: 'completed' };
+    if (terminal.status === 'completed') this.browserSession.complete();
+    else this.browserSession.fail();
     await this.browserSession.close();
-    return outcome;
+    return terminal;
   }
 
   // ── 回滚（转调 RollbackService，不旁路控制流）──

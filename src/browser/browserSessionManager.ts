@@ -33,7 +33,7 @@ export interface BrowserSessionManagerDependencies {
   launcher?: (config?: ChromeLauncherConfig, signal?: AbortSignal) => Promise<OwnedChrome>;
   cleanup?: (owned: OwnedChrome, config?: ChromeLauncherConfig) => Promise<void>;
   randomId?: () => string;
-  onState?: (state: BrowserSessionState, generation: number, reason?: string) => void;
+  onState?: (state: BrowserSessionState, generation: number, reason?: string, runId?: string) => void;
 }
 
 export interface BrowserSessionManagerOptions {
@@ -60,6 +60,7 @@ export class BrowserSessionManager {
   private humanWaitRequested = false;
   private disconnected = false;
   private cleanupPromise: Promise<void> | undefined;
+  private activeRunId: string | undefined;
 
   constructor(options: BrowserSessionManagerOptions) {
     this.driver = options.driver;
@@ -76,6 +77,7 @@ export class BrowserSessionManager {
   getGeneration(): number { return this.generation; }
   getSessionId(): string { return this.sessionId; }
   getSessionName(): string { return this.sessionName; }
+  setActiveRun(runId: string | undefined): void { this.activeRunId = runId; }
 
   async ensureReady(signal?: AbortSignal): Promise<void> {
     if (this.state === 'READY' || this.state === 'AGENT_ACTIVE') return;
@@ -232,7 +234,7 @@ export class BrowserSessionManager {
     };
     if (next !== this.state && !allowed[this.state].includes(next)) throw new BrowserSessionError('state_invalid');
     this.state = next;
-    this.onState?.(next, this.generation);
+    this.onState?.(next, this.generation, undefined, this.activeRunId);
   }
 
   private async disconnectAndCleanup(): Promise<void> {

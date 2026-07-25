@@ -128,6 +128,7 @@ export class Agent {
       this.deps;
     session.addUser(rawInstruction);
     const tools = registry.toOpenAITools();
+    let browserTaskObserved = false;
 
     // 旁路：本轮开始（指令脱敏摘要后入轨迹，凭证绝不入 trace）。
     this.trace.emit({
@@ -189,11 +190,18 @@ export class Agent {
       // 停止条件：LLM 不再调用工具 → 正常终止。
       if (response.toolCalls.length === 0) {
         await this.persistTurn(session);
+        if (browserTaskObserved) {
+          const browserOutcome = { status: 'failed', reason: 'target_not_achieved' } as const;
+          this.trace.emit({ type: 'turn_stop', stopReason: 'error' });
+          return { stopReason: 'error', browserOutcome, message: browserOutcome.reason };
+        }
         this.trace.emit({ type: 'turn_stop', stopReason: 'completed' }); // 旁路
         return { stopReason: 'completed' };
       }
 
-      const browserOutcome = await this.dispatchTurn(response.toolCalls, session, rawInstruction, signal);
+      const dispatch = await this.dispatchTurn(response.toolCalls, session, rawInstruction, signal);
+      browserTaskObserved ||= dispatch.browserTaskObserved;
+      const browserOutcome = dispatch.browserOutcome;
       if (browserOutcome && browserOutcome.status !== 'completed') {
         await this.persistTurn(session);
         this.trace.emit({ type: 'turn_stop', stopReason: browserOutcome.status === 'cancelled' ? 'aborted' : 'error' });
@@ -210,7 +218,7 @@ export class Agent {
     );
     await this.persistTurn(session);
     this.trace.emit({ type: 'turn_stop', stopReason: 'max_rounds' }); // 旁路
-    return { stopReason: 'max_rounds' };
+    return { stopReason: 'max_rounds', ...(browserTaskObserved ? { browserOutcome: { status: 'failed', reason: 'target_not_achieved' } } : {}) };
   }
 
   /**
@@ -249,13 +257,15 @@ export class Agent {
     session: Session,
     rawInstruction: string,
     signal?: AbortSignal,
-  ): Promise<import('../browser/browserTask.js').BrowserTaskOutcome | undefined> {
+  ): Promise<{ browserOutcome?: import('../browser/browserTask.js').BrowserTaskOutcome; browserTaskObserved: boolean }> {
     const results = new Map<string, string>();
     const service = this.executionService();
     const runId = `conversation-${randomUUID()}`;
     let browserOutcome: import('../browser/browserTask.js').BrowserTaskOutcome | undefined;
+    let browserTaskObserved = false;
     const requests = toolCalls.map((call) => {
       const tool = this.deps.registry.get(call.name);
+      browserTaskObserved ||= call.name === 'navigate_to' || call.name === 'click_element' || call.name === 'fill_field' || call.name === 'execute_skill';
       if (tool) this.trace.emit({ type: 'tool_dispatch', toolName: tool.name, kind: tool.kind });
       this.deps.ui.onToolCall(call.name, redactCliToolArguments(call.name, call.rawArguments));
       return {
@@ -278,7 +288,7 @@ export class Agent {
       results.set(toolCalls[index].id, result.content);
     }
     this.writeBackResults(toolCalls, session, results);
-    return browserOutcome;
+    return { browserOutcome, browserTaskObserved };
   }
 
   private executionService(): ToolExecutionService {

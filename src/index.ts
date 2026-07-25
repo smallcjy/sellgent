@@ -84,16 +84,14 @@ async function main(): Promise<void> {
   const trace = config.trace.enabled ? new NoopTraceSink() : new NoopTraceSink(); // Simplified for v0.7.1
   const browserTrace = new TraceEmitter(trace, (message) => ui.onNotice(message));
 
-  const browserRunIds = new Map<string, string>();
   const browserDriver = new AgentBrowserDriver({ commandTimeout: config.browser?.commandTimeout });
   const browserSession = new BrowserSessionManager({
     driver: browserDriver,
     dependencies: {
-      onState: (state) => {
+      onState: (state, _generation, _reason, runId) => {
         browserTrace.emit({ type: 'browser_session', sessionId: browserSession.getSessionId(), state });
         const event = state === 'STARTING' ? 'starting' : state === 'READY' ? 'ready' : state === 'COMPLETED' ? 'completed' : state === 'CLOSED' ? 'closed' : state === 'FAILED' ? 'failed' : undefined;
         if (event) {
-          const runId = browserRunIds.get(browserSession.getSessionId());
           void log.append({ recordType: 'browser_control', timestamp: new Date().toISOString(), eventId: crypto.randomUUID(), sessionId: browserSession.getSessionId(), generation: browserSession.getGeneration(), actor: 'system', ...(runId ? { runId } : {}), event }).catch(() => ui.onNotice('Browser audit could not be recorded.'));
         }
       },
@@ -137,7 +135,7 @@ async function main(): Promise<void> {
         return { ok: true };
       },
     },
-    browser: { session: browserSession, driver: browserDriver, coordinator, registerRun: (sessionId, runId) => browserRunIds.set(sessionId, runId) },
+    browser: { session: browserSession, driver: browserDriver, coordinator },
     trace: browserTrace,
   });
   toolDeps.executionService = executionService;
