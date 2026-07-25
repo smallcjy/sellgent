@@ -5,6 +5,7 @@ import { UnknownWriteError } from '../platform/writeOutcome.js';
 import type { BrowserCommandPermit } from '../browser/sessionTypes.js';
 import { BrowserSessionManager } from '../browser/browserSessionManager.js';
 import { assessBlocking } from '../browser/blockingStateDetector.js';
+import { locateElement } from '../skill/locator.js';
 import { BrowserControlCoordinator } from '../browser/browserControlCoordinator.js';
 import type { BrowserDriver } from '../platform/browserDriver.js';
 import { OperationLog, type ActionSource } from '../logging/operationLog.js';
@@ -80,6 +81,9 @@ export class ToolExecutionService {
     if (prepared.tool.kind === 'read') return this.executeHandler(request, prepared.tool, prepared.args);
 
     const subject = await this.loadSubject(prepared.tool, prepared.args);
+    if (subject.kind === 'unknown') {
+      return this.terminal(request, this.result('blocked', 'browser_target_unavailable'), prepared.tool, prepared.args, subject);
+    }
     const gate = gateDecision(prepared.tool, prepared.args, subject, this.deps.policy, this.deps.thresholds);
     const preview = decoratePreviewWithRisk(
       this.buildPreview(prepared.tool, prepared.args, subject),
@@ -114,7 +118,9 @@ export class ToolExecutionService {
 
       const observation = await browser.session.observe(permit, request.signal);
       const assessment = assessBlocking(observation);
-      if (assessment.kind === 'clear') return { permit };
+      // A fresh session may legitimately be parked at about:blank. The first navigation
+      // establishes the page identity that later actions must assess fail-closed.
+      if (assessment.kind === 'clear' || tool.name === 'navigate_to' && isInitialBlank(observation)) return { permit };
 
       const outcome = await browser.coordinator.coordinate(assessment, request.signal, request.runId);
       if (outcome.status === 'replan_required') {
@@ -140,6 +146,22 @@ export class ToolExecutionService {
 
   private async loadSubject(tool: Tool<any>, args: any): Promise<GateSubject> {
     try {
+      if (isBrowserWriteTool(tool) && this.deps.browser) {
+        const permit = this.deps.toolDeps.browserPermit;
+        if (!permit) return { kind: 'unknown' };
+        const page = await this.deps.browser.session.observe(permit);
+        const element = await locateElement(
+          args.element_description,
+          { url_pattern: '*' },
+          { origin: page.origin ?? page.url, refs: { ...page.refs } },
+        );
+        if (!element) return { kind: 'unknown' };
+        return {
+          kind: 'browser',
+          page: redactedPage(page.url),
+          element: { description: element.name ?? element.description, role: element.role },
+        };
+      }
       if (tool.loadSubject) return await tool.loadSubject(args, this.deps.toolDeps);
       if (tool.loadCurrent) return { kind: 'product', current: await tool.loadCurrent(args, this.deps.toolDeps) as any };
       const productId = args?.productId;
@@ -169,6 +191,8 @@ export class ToolExecutionService {
       if (request.signal?.aborted) return this.terminal(request, this.result('cancelled', 'user_interrupted'), tool, args, subject, gate);
       const handlerDeps: ToolDeps = { ...this.deps.toolDeps, execution: { runId: request.runId, signal: request.signal } };
       const value = await tool.handler(args, handlerDeps);
+      const after = await this.assessPostAction(request, tool);
+      if (after) return this.terminal(request, after, tool, args, subject, gate);
       return this.terminal(request, { status: 'executed', content: JSON.stringify(value) }, tool, args, subject, gate);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -176,6 +200,23 @@ export class ToolExecutionService {
         ? this.result('unknown', message)
         : this.result('failed', message);
       return this.terminal(request, result, tool, args, subject, gate);
+    }
+  }
+
+  private async assessPostAction(request: ToolExecutionRequest, tool: Tool<any>): Promise<ToolExecutionResult | undefined> {
+    if (!isBrowserTool(tool) || !this.deps.browser) return undefined;
+    try {
+      const permit = this.deps.browser.session.issueAgentActionPermit();
+      const observation = await this.deps.browser.session.observe(permit, request.signal);
+      const assessment = assessBlocking(observation);
+      if (assessment.kind === 'clear') return undefined;
+      const outcome = await this.deps.browser.coordinator.coordinate(assessment, request.signal, request.runId);
+      if (outcome.status === 'replan_required') {
+        return { status: 'replan_required', reason: 'human_intervention_resumed', freshObservation: outcome.observation, content: 'Browser state changed after the action. Reassess the page before taking another action.' };
+      }
+      return this.result(outcome.status === 'cancelled' ? 'cancelled' : 'failed', outcome.status === 'cancelled' ? 'human_cancelled' : 'browser_session_lost');
+    } catch (error) {
+      return this.result('failed', error instanceof Error ? error.message : 'Browser observation failed after action');
     }
   }
 
@@ -203,7 +244,24 @@ export class ToolExecutionService {
 }
 
 function isBrowserTool(tool: Tool<any>): boolean {
-  return tool.name === 'navigate_to' || tool.name === 'click_element' || tool.name === 'fill_field';
+  return tool.name === 'navigate_to' || isBrowserWriteTool(tool);
+}
+
+function isBrowserWriteTool(tool: Tool<any>): boolean {
+  return tool.name === 'click_element' || tool.name === 'fill_field';
+}
+
+function isInitialBlank(observation: { url?: string }): boolean {
+  return observation.url === 'about:blank';
+}
+
+function redactedPage(url: string): { origin: string; path: string } {
+  try {
+    const parsed = new URL(url);
+    return { origin: parsed.origin, path: parsed.pathname || '/' };
+  } catch {
+    throw new Error('Browser page identity was unavailable');
+  }
 }
 
 function redactToolArgs(toolName: string, args: unknown): unknown {

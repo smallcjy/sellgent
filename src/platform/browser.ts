@@ -28,8 +28,15 @@ export interface BrowserResult {
  * suitable for LLM understanding and element location.
  */
 export interface BrowserSnapshot {
-  /** Current page origin (protocol + host). */
-  origin: string;
+  /** Current page origin (protocol + host). Legacy snapshots may omit this when url is present. */
+  origin?: string;
+
+  /** Current page URL and title when supplied by the managed observer. */
+  url?: string;
+  title?: string;
+
+  /** Redacted visible/accessibility text supplied by managed observation. */
+  text?: readonly string[];
 
   /** Element references map (ref id -> node). */
   refs: Record<string, SnapshotNode>;

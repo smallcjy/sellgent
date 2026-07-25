@@ -10,6 +10,15 @@ import { UnknownWriteError } from '../platform/writeOutcome.js';
 import type { Tool, ToolDeps } from './registry.js';
 import { ToolRegistry } from './registry.js';
 import { ToolExecutionService, type ToolExecutionControl, type ToolExecutionRequest, type ToolExecutionResult } from './executionService.js';
+import { BrowserSessionManager } from '../browser/browserSessionManager.js';
+import { BrowserControlCoordinator } from '../browser/browserControlCoordinator.js';
+import type { BrowserDriver, PageObservation } from '../platform/browserDriver.js';
+import { EventEmitter } from 'node:events';
+import type { ChildProcess } from 'node:child_process';
+import type { OwnedChrome } from '../browser/chromeLauncher.js';
+import { navigateTool } from './navigate.js';
+import { clickElementTool } from './clickElement.js';
+import { fillFieldTool } from './fillField.js';
 
 const thresholds = { priceDropHighPct: 0.5, priceDropGatePct: 0.7, stockChangeHighPct: 0.5 };
 const request = (overrides: Partial<ToolExecutionRequest> = {}): ToolExecutionRequest => ({
@@ -35,12 +44,98 @@ async function service(tool: Tool<any>, control: ToolExecutionControl, ask: (pro
   };
 }
 
+function browserPage(overrides: Partial<PageObservation> = {}): PageObservation {
+  return { complete: true, url: 'https://shop.example.test/products', refs: { action: { role: 'button', name: 'Save changes' }, email: { role: 'textbox', name: 'Email address' } }, ...overrides };
+}
+
+class BrowserFake implements BrowserDriver {
+  readonly observations: PageObservation[];
+  readonly calls: string[] = [];
+  constructor(...observations: PageObservation[]) { this.observations = observations; }
+  async connect(): Promise<void> { this.calls.push('connect'); }
+  async getConnectedEndpoint() { return { port: 45678, browserPath: '/devtools/browser/owned' }; }
+  async observe(): Promise<PageObservation> { this.calls.push('observe'); return this.observations.shift() ?? browserPage(); }
+  async open(): Promise<{ status: 'executed' }> { this.calls.push('open'); return { status: 'executed' }; }
+  async click(): Promise<{ status: 'executed' }> { this.calls.push('click'); return { status: 'executed' }; }
+  async fill(): Promise<{ status: 'executed' }> { this.calls.push('fill'); return { status: 'executed' }; }
+  async disconnect(): Promise<void> { this.calls.push('disconnect'); }
+}
+
+async function browserService(tool: Tool<any>, driver: BrowserFake, ask: (prompt: string) => Promise<string> = async () => 'yes') {
+  const dir = await mkdtemp(join(tmpdir(), 'execution-browser-'));
+  const registry = new ToolRegistry(); registry.register(tool);
+  const log = new OperationLog(join(dir, 'operations.jsonl'));
+  const process = new EventEmitter() as ChildProcess;
+  Object.assign(process, { pid: 42, exitCode: null, killed: false });
+  const owned: OwnedChrome = { instanceId: 'owned', process, pid: 42, profileDir: 'private-profile', endpoint: { port: 45678, browserPath: '/devtools/browser/owned' } };
+  const session = new BrowserSessionManager({ driver, dependencies: { launcher: async () => owned, cleanup: async () => {}, randomId: () => 'session-1' } });
+  const coordinator = new BrowserControlCoordinator(session, { decisionSource: { waitForDecision: async () => 'resume' } });
+  return {
+    dir,
+    service: new ToolExecutionService({ registry, toolDeps: { product: { get: async () => null }, order: {} } as unknown as ToolDeps, policy: makeLenientPolicy(), thresholds, ask, log, control: { authorize: () => ({ ok: true }) }, browser: { session, driver, coordinator } }),
+  };
+}
+
 function writeTool(handler: () => Promise<unknown>, overrides: Partial<Tool<any>> = {}): Tool<any> {
   return {
     name: 'write', description: 'Write', kind: 'write', baseRisk: 'medium', jsonSchema: {}, argsSchema: z.object({}), handler,
     loadSubject: async () => ({ kind: 'browser', page: { origin: 'https://example.test', path: '/account' }, element: { description: 'Password field' } }),
     ...overrides,
   };
+}
+
+
+test('initial blank observation permits the first navigation and fresh blocked landing waits for human replan', async () => {
+  const driver = new BrowserFake(
+    { complete: true, url: 'about:blank', refs: {} },
+    { complete: true, url: 'about:blank', refs: {} },
+    { complete: true, url: 'https://shop.example.test/login', refs: { password: { role: 'textbox', name: 'Password' } } },
+    browserPage(),
+  );
+  const setup = await browserService(navigateTool, driver);
+  const result = await setup.service.execute(request({ toolName: 'navigate_to', rawArguments: { url: 'https://shop.example.test/login' } }));
+  assert.equal(result.status, 'replan_required');
+  assert.equal(driver.calls.includes('open'), true);
+  await rm(setup.dir, { recursive: true, force: true });
+});
+
+test('browser write preview uses observed page and located target with redacted fill value', async () => {
+  let prompt = '';
+  const driver = new BrowserFake(browserPage(), browserPage(), browserPage(), browserPage());
+  const setup = await browserService(fillFieldTool, driver, async (value) => { prompt = value; return 'yes'; });
+  const result = await setup.service.execute(request({ toolName: 'fill_field', rawArguments: { element_description: 'email input', value: 'secret@example.test' } }));
+  assert.equal(result.status, 'executed');
+  assert.match(prompt, /https:\/\/shop\.example\.test\/products/);
+  assert.match(prompt, /Email address/);
+  assert.match(prompt, /<REDACTED VALUE>/);
+  assert.doesNotMatch(prompt, /secret@example\.test/);
+  await rm(setup.dir, { recursive: true, force: true });
+});
+
+test('browser write denial uses observed preview and does not execute the action', async () => {
+  let prompt = '';
+  const driver = new BrowserFake(browserPage(), browserPage());
+  const setup = await browserService(clickElementTool, driver, async (value) => { prompt = value; return 'no'; });
+  const result = await setup.service.execute(request({ toolName: 'click_element', rawArguments: { element_description: 'save button' } }));
+  assert.equal(result.status, 'cancelled');
+  assert.match(prompt, /Save changes/);
+  assert.equal(driver.calls.includes('click'), false);
+  await rm(setup.dir, { recursive: true, force: true });
+});
+
+for (const [label, page] of [
+  ['login', { complete: true, url: 'https://shop.example.test/login', refs: { password: { role: 'textbox', name: 'Password' } } }],
+  ['captcha', browserPage({ text: ['Complete CAPTCHA challenge'] })],
+  ['OTP', browserPage({ text: ['Enter one-time passcode'] })],
+  ['expired session', browserPage({ text: ['Your session has expired. Sign in again.'] })],
+] as const) {
+  test(`fresh ${label} signal after navigation routes through human replan`, async () => {
+    const driver = new BrowserFake(browserPage(), page, browserPage());
+    const setup = await browserService(navigateTool, driver);
+    const result = await setup.service.execute(request({ toolName: 'navigate_to', rawArguments: { url: 'https://shop.example.test/next' } }));
+    assert.equal(result.status, 'replan_required');
+    await rm(setup.dir, { recursive: true, force: true });
+  });
 }
 
 test('denial, stale permit, and replan prevent handler execution', async () => {
