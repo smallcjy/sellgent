@@ -1,0 +1,122 @@
+import {
+  assessBlocking,
+  type BlockingAssessment,
+  type BlockingReason,
+  type UncertainBlockingReason,
+} from './blockingStateDetector.js';
+import { BrowserSessionManager } from './browserSessionManager.js';
+import type { PageObservation } from '../platform/browserDriver.js';
+
+export type HumanControlDecision = 'resume' | 'cancel';
+export type HumanInterventionReason = BlockingReason | UncertainBlockingReason;
+
+export type HumanControlEvent =
+  | { type: 'waiting_for_human'; generation: number; reason: HumanInterventionReason; instruction: string }
+  | { type: 'resuming'; generation: number }
+  | { type: 'replan_required'; generation: number }
+  | { type: 'cancelled'; generation: number }
+  | { type: 'session_lost'; generation: number };
+
+export interface HumanControlDecisionSource {
+  waitForDecision(signal?: AbortSignal): Promise<HumanControlDecision>;
+}
+
+export interface BrowserControlCoordinatorDependencies {
+  decisionSource: HumanControlDecisionSource;
+  onEvent?: (event: HumanControlEvent) => void;
+  audit?: (event: HumanControlEvent) => void;
+}
+
+export type BrowserControlResult =
+  | { status: 'replan_required'; observation: PageObservation }
+  | { status: 'cancelled' }
+  | { status: 'session_lost' };
+
+/** Builds safe CLI-facing text without coupling this coordinator to a CLI. */
+export function buildHumanInterventionInstruction(): string {
+  return 'Complete the required browser step, then choose resume to reassess the page or cancel to stop this session.';
+}
+
+/** Coordinates a blocked session and never replays the original action. */
+export class BrowserControlCoordinator {
+  constructor(
+    private readonly session: BrowserSessionManager,
+    private readonly dependencies: BrowserControlCoordinatorDependencies,
+  ) {}
+
+  async coordinate(initial: BlockingAssessment, signal?: AbortSignal): Promise<BrowserControlResult> {
+    let assessment = initial;
+
+    while (assessment.kind !== 'clear') {
+      const generation = await this.session.enterHumanWait(assessment.reason);
+      this.publish({
+        type: 'waiting_for_human', generation, reason: assessment.reason,
+        instruction: buildHumanInterventionInstruction(),
+      });
+
+      if (await this.awaitDecision(signal) !== 'resume') {
+        this.session.fail();
+        this.publish({ type: 'cancelled', generation: this.session.getGeneration() });
+        return { status: 'cancelled' };
+      }
+
+      try {
+        throwIfAborted(signal);
+        this.session.beginResume();
+        this.publish({ type: 'resuming', generation: this.session.getGeneration() });
+        const permit = this.session.issueResumeObservationPermit();
+        const observation = await this.session.observe(permit, signal);
+        throwIfAborted(signal);
+        assessment = assessBlocking(observation);
+        if (assessment.kind === 'clear') {
+          this.session.activateAgent();
+          this.publish({ type: 'replan_required', generation: this.session.getGeneration() });
+          return { status: 'replan_required', observation };
+        }
+      } catch (error) {
+        if (isAbort(error, signal)) {
+          this.session.fail();
+          this.publish({ type: 'cancelled', generation: this.session.getGeneration() });
+          return { status: 'cancelled' };
+        }
+        this.session.fail();
+        this.publish({ type: 'session_lost', generation: this.session.getGeneration() });
+        return { status: 'session_lost' };
+      }
+    }
+
+    throw new Error('A clear observation does not require human intervention');
+  }
+
+  private publish(event: HumanControlEvent): void {
+    this.dependencies.onEvent?.(event);
+    this.dependencies.audit?.(event);
+  }
+
+  private async awaitDecision(signal?: AbortSignal): Promise<HumanControlDecision> {
+    if (signal?.aborted) return 'cancel';
+    return new Promise<HumanControlDecision>((resolve) => {
+      let settled = false;
+      const finish = (decision: HumanControlDecision) => {
+        if (settled) return;
+        settled = true;
+        signal?.removeEventListener('abort', onAbort);
+        resolve(decision);
+      };
+      const onAbort = () => finish('cancel');
+      signal?.addEventListener('abort', onAbort, { once: true });
+      void this.dependencies.decisionSource.waitForDecision(signal).then(
+        (decision) => finish(decision),
+        () => finish('cancel'),
+      );
+    });
+  }
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) throw new Error('aborted');
+}
+
+function isAbort(error: unknown, signal?: AbortSignal): boolean {
+  return signal?.aborted || error instanceof Error && error.message === 'aborted';
+}

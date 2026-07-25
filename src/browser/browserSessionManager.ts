@@ -9,7 +9,7 @@ import {
   type BrowserCommandPermit,
   type BrowserSessionState,
 } from './sessionTypes.js';
-import type { BlockingReason } from './blockingStateDetector.js';
+import type { BlockingReason, UncertainBlockingReason } from './blockingStateDetector.js';
 import type {
   BrowserActionResult,
   BrowserCommandContext,
@@ -118,7 +118,7 @@ export class BrowserSessionManager {
   }
 
   activateAgent(): void {
-    if (this.state !== 'READY') throw new BrowserSessionError('state_invalid');
+    if (this.state !== 'READY' && this.state !== 'RESUMING') throw new BrowserSessionError('state_invalid');
     this.transition('AGENT_ACTIVE');
   }
 
@@ -153,7 +153,7 @@ export class BrowserSessionManager {
   }
 
   /** Waits for the in-flight command, invalidates pending commands, then publishes WAITING. */
-  async enterHumanWait(_reason: BlockingReason): Promise<number> {
+  async enterHumanWait(_reason: BlockingReason | UncertainBlockingReason): Promise<number> {
     if (this.state !== 'READY' && this.state !== 'AGENT_ACTIVE' && this.state !== 'RESUMING') {
       throw new BrowserSessionError('state_invalid');
     }
