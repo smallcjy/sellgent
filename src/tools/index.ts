@@ -5,32 +5,22 @@
  */
 
 import { ToolRegistry } from './registry.js';
-import type { BrowserDriver } from '../platform/browserDriver.js';
-import { createNavigateTool } from './navigate.js';
-import { createClickElementTool } from './clickElement.js';
-import { createFillFormTool } from './fillForm.js';
-import { createExtractDataTool } from './extractData.js';
-import { createWaitForTool } from './waitFor.js';
-
-export interface BuildRegistryDeps {
-  browser: BrowserDriver;
-}
+import { navigateTool } from './navigate.js';
+import { clickElementTool } from './clickElement.js';
+import { fillFieldTool } from './fillField.js';
 
 /**
  * 构建工具注册表。
  *
- * v0.7.0 M1：注册通用网页操作工具。
- * 所有工具依赖 BrowserDriver 抽象，不依赖具体实现。
+ * v0.7.0 CP4：注册通用网页操作工具（直接导出，不用工厂）。
  */
-export function buildRegistry(deps: BuildRegistryDeps): ToolRegistry {
+export function buildRegistry(): ToolRegistry {
   const registry = new ToolRegistry();
 
   // 注册通用网页操作工具
-  registry.register(createNavigateTool({ browser: deps.browser }));
-  registry.register(createClickElementTool({ browser: deps.browser }));
-  registry.register(createFillFormTool({ browser: deps.browser }));
-  registry.register(createExtractDataTool({ browser: deps.browser }));
-  registry.register(createWaitForTool({ browser: deps.browser }));
+  registry.register(navigateTool);
+  registry.register(clickElementTool);
+  registry.register(fillFieldTool);
 
   return registry;
 }
