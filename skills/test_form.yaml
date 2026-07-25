@@ -1,0 +1,13 @@
+name: test_form
+goal: Fill in the product form and submit it
+page_hints:
+  url_pattern: https://example.com/products/*
+  key_elements:
+    - description: price input
+      hint: role=textbox, text contains 'price'
+    - description: submit button
+      hint: role=button, text contains 'Submit'
+constraints:
+  require_confirmation:
+    - click_submit
+  forbidden_actions: []
