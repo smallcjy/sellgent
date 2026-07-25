@@ -1,13 +1,64 @@
 name: test_form
-goal: Fill in the product form and submit it
-page_hints:
-  url_pattern: https://example.com/products/*
-  key_elements:
-    - description: price input
-      hint: role=textbox, text contains 'price'
-    - description: submit button
-      hint: role=button, text contains 'Submit'
-constraints:
-  require_confirmation:
-    - click_submit
-  forbidden_actions: []
+goal: Fill out and submit the test form with provided information
+description: |
+  This skill demonstrates basic form filling capabilities for v0.7.1 acceptance testing.
+  It navigates to a local test form, fills in name, email, and message fields, then submits.
+
+steps:
+  - action: navigate
+    description: Open the test form page
+    page_hints:
+      - title_contains: "Test Form"
+      - has_element: "form#testForm"
+
+  - action: fill
+    description: Fill in the name field
+    element_hints:
+      - label_text: "Name"
+      - id: "name"
+      - placeholder: "Enter your name"
+    value: "{{name}}"
+
+  - action: fill
+    description: Fill in the email field
+    element_hints:
+      - label_text: "Email"
+      - id: "email"
+      - type: "email"
+    value: "{{email}}"
+
+  - action: fill
+    description: Fill in the message field
+    element_hints:
+      - label_text: "Message"
+      - id: "message"
+      - tag: "textarea"
+    value: "{{message}}"
+
+  - action: click
+    description: Click the submit button
+    element_hints:
+      - text: "Submit"
+      - id: "submitBtn"
+      - type: "submit"
+    require_confirmation: true
+    confirmation_preview: "Submit form with name={{name}}, email={{email}}"
+
+parameters:
+  - name: name
+    type: string
+    required: true
+    description: Name to fill in the form
+  - name: email
+    type: string
+    required: true
+    description: Email address to fill in the form
+  - name: message
+    type: string
+    required: true
+    description: Message content to fill in the form
+
+expected_outcome:
+  success_indicators:
+    - page_contains: "Form Submitted Successfully"
+    - element_visible: "#result"
