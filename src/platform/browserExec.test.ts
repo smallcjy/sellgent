@@ -54,12 +54,11 @@ function fakeSpawnSnapshot(): SpawnFunction {
       const snapshot: BrowserResult = {
         success: true,
         data: {
-          url: 'https://example.com',
-          title: 'Example Page',
-          nodes: [
-            { ref: 'e1', role: 'button', name: 'Submit' },
-            { ref: 'e2', role: 'textbox', name: 'Username', value: '' },
-          ],
+          origin: 'https://example.com',
+          refs: {
+            e1: { role: 'button', name: 'Submit' },
+            e2: { role: 'textbox', name: 'Username', value: '' },
+          },
         } as BrowserSnapshot,
       };
       child.triggerStdout(JSON.stringify(snapshot));
@@ -144,12 +143,12 @@ test('browserExec - snapshot JSON parsed correctly (B-02)', async () => {
 
   assert.strictEqual(result.success, true);
   assert.ok(result.data);
-  assert.strictEqual(result.data.url, 'https://example.com');
-  assert.strictEqual(result.data.title, 'Example Page');
-  assert.strictEqual(result.data.nodes.length, 2);
-  assert.strictEqual(result.data.nodes[0].ref, 'e1');
-  assert.strictEqual(result.data.nodes[0].role, 'button');
-  assert.strictEqual(result.data.nodes[0].name, 'Submit');
+  const snapshot = result.data as any;
+  assert.strictEqual(snapshot.origin, 'https://example.com');
+  assert.ok(snapshot.refs);
+  assert.strictEqual(Object.keys(snapshot.refs).length, 2);
+  assert.strictEqual(snapshot.refs.e1.role, 'button');
+  assert.strictEqual(snapshot.refs.e1.name, 'Submit');
 });
 
 test('browserExec - invalid JSON throws error (B-03)', async () => {
@@ -246,7 +245,7 @@ test('browserExec - headless flag only added when true', async () => {
   assert.ok(!args.includes('--headless'), 'Should not include --headless when false');
 });
 
-test('browserExec - default engine is chromium', async () => {
+test('browserExec - default engine is chrome', async () => {
   const captured: { cmd: string; args: string[] }[] = [];
 
   await browserExec('open', ['https://example.com'], {
@@ -256,7 +255,7 @@ test('browserExec - default engine is chromium', async () => {
   const args = captured[0].args;
   const engineIndex = args.indexOf('--engine');
   assert.ok(engineIndex !== -1, 'Should include --engine flag');
-  assert.strictEqual(args[engineIndex + 1], 'chromium', 'Default engine should be chromium');
+  assert.strictEqual(args[engineIndex + 1], 'chrome', 'Default engine should be chrome');
 });
 
 test('browserExec - default timeout is 30000ms', async () => {

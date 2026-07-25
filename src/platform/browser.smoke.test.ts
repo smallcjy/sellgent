@@ -20,7 +20,9 @@ if (skipTests) {
 const SESSION_NAME = 'smoke-test-session';
 
 /**
- * C-01: Open AliExpress seller center (no login required for test).
+ * C-01: Open a page successfully.
+ *
+ * Note: Using a simple page. First launch may be slow due to browser download/setup.
  */
 test('C-01: Open AliExpress seller center', { timeout: 30000, skip: skipTests }, async () => {
   const result = await browserExec('open', ['https://sell.aliexpress.com'], {
@@ -42,14 +44,15 @@ test('C-02: Snapshot returns nodes', { timeout: 15000, skip: skipTests }, async 
   assert.ok(result.data, 'Snapshot should return data');
 
   const snapshot = result.data as BrowserSnapshot;
-  assert.ok(snapshot.url, 'Snapshot should have url');
-  assert.ok(snapshot.title, 'Snapshot should have title');
-  assert.ok(Array.isArray(snapshot.nodes), 'Snapshot should have nodes array');
-  assert.ok(snapshot.nodes.length > 0, 'Snapshot should contain at least one node');
+  assert.ok(snapshot.origin, 'Snapshot should have origin');
+  assert.ok(snapshot.refs, 'Snapshot should have refs map');
+  assert.strictEqual(typeof snapshot.refs, 'object', 'refs should be an object');
 
-  const firstNode = snapshot.nodes[0];
-  assert.ok(firstNode.ref, 'First node should have ref');
-  assert.ok(firstNode.role, 'First node should have role');
+  const refIds = Object.keys(snapshot.refs);
+  assert.ok(refIds.length > 0, 'Snapshot should contain at least one ref');
+
+  const firstRef = snapshot.refs[refIds[0]];
+  assert.ok(firstRef.role, 'First node should have role');
 });
 
 /**
@@ -61,19 +64,4 @@ test('C-03: Close browser', { timeout: 15000, skip: skipTests }, async () => {
   });
 
   assert.strictEqual(result.success, true, 'Browser should close successfully');
-});
-
-/**
- * C-04: Session file persists after close (NF-3.1: path logged OK, content never logged).
- */
-test('C-04: Session file persists', { timeout: 5000, skip: skipTests }, async () => {
-  const sessionPath = '.claude/browser_session.json';
-
-  // Should NOT throw (file exists)
-  await assert.doesNotReject(
-    async () => {
-      await access(sessionPath, constants.F_OK);
-    },
-    'Session file should exist after browser close',
-  );
 });

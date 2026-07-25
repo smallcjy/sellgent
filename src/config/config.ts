@@ -46,7 +46,7 @@ export interface Config {
   workflow: WorkflowConfig;
   /** Browser automation configuration. Tech-neutral: all fields optional. */
   browser?: {
-    engine?: 'chromium' | 'firefox' | 'webkit';
+    engine?: 'chrome' | 'firefox' | 'webkit';
     profilePath?: string;
     sessionFile?: string;
     headless?: boolean;
@@ -315,8 +315,10 @@ function loadBrowserConfig(): Pick<Config, 'browser'> {
 
   const browser: NonNullable<Config['browser']> = {};
 
-  // engine: validate enum, undefined if invalid.
-  if (engine === 'chromium' || engine === 'firefox' || engine === 'webkit') {
+  // engine: validate enum, undefined if invalid. Map 'chromium' to 'chrome' for compatibility.
+  if (engine === 'chromium' || engine === 'chrome') {
+    browser.engine = 'chrome';
+  } else if (engine === 'firefox' || engine === 'webkit') {
     browser.engine = engine;
   }
 

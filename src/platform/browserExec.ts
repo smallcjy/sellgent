@@ -16,8 +16,8 @@ export interface BrowserExecOptions {
   /** Run in headless mode (default false, visible browser for user intervention). */
   headless?: boolean;
 
-  /** Browser engine to use (default 'chromium'). */
-  engine?: 'chromium' | 'firefox' | 'webkit';
+  /** Browser engine to use (default 'chrome'). */
+  engine?: 'chrome' | 'firefox' | 'webkit';
 
   /** Injection point for testing (stub spawn to avoid real npx execution). */
   spawnFn?: SpawnFunction;
@@ -44,7 +44,7 @@ export async function browserExec(
     sessionName,
     timeout = 30000,
     headless = false,
-    engine = 'chromium',
+    engine = 'chrome',
     spawnFn = spawn as SpawnFunction,
   } = options;
 
@@ -65,7 +65,8 @@ export async function browserExec(
     let stdout = '';
     let stderr = '';
 
-    const child: ChildProcess = spawnFn('npx', cmdArgs, { timeout });
+    // Windows: spawn needs shell: true to find .cmd executables like npx.cmd
+    const child: ChildProcess = spawnFn('npx', cmdArgs, { timeout, shell: true });
 
     // Collect stdout/stderr (agent-browser --json outputs to stdout)
     child.stdout?.on('data', (chunk: Buffer) => {

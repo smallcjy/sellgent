@@ -18,6 +18,12 @@
       "description": "Python agent 工具。自研单文件 async 循环 + BaseTool(pydantic) + PermissionChecker + 数据驱动探测表，无中间层。轻量落地与 vendor 策略样本。",
       "tech_stack": "Python",
       "good_for": "轻量重试/退避落地、错误分类、注入式打桩测试、vendor 策略、流式实现"
+    },
+    {
+      "path": "C:/D盘/Project/agents/agent-browser",
+      "description": "agent 浏览器控制客户端cli工具",
+      "tech_stack": "Python",
+      "good_for": "浏览器控制、agent-browser"
     }
   ]
 }

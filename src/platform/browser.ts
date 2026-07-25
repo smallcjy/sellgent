@@ -28,14 +28,26 @@ export interface BrowserResult {
  * suitable for LLM understanding and element location.
  */
 export interface BrowserSnapshot {
-  /** Current page URL. */
-  url: string;
+  /** Current page origin (protocol + host). */
+  origin: string;
 
-  /** Page title. */
-  title: string;
+  /** Element references map (ref id -> node). */
+  refs: Record<string, SnapshotNode>;
 
-  /** Flattened accessibility tree nodes (depth-first traversal). */
-  nodes: SnapshotNode[];
+  /** Lifecycle metadata (browser launch/restore status). */
+  lifecycle?: {
+    effectiveLaunch?: {
+      browserLaunched: boolean;
+      engine: string;
+      launchHash: number;
+    };
+    launched: boolean;
+    relaunchedBrowser: boolean;
+    restartedBackground: boolean;
+    restoreStatus: string;
+    reused: boolean;
+    saveStatus: string;
+  };
 }
 
 /**
@@ -45,9 +57,6 @@ export interface BrowserSnapshot {
  * The ref field is used by click/fill commands to target specific elements.
  */
 export interface SnapshotNode {
-  /** Node reference ID for targeting in click/fill commands (e.g., "e123"). */
-  ref: string;
-
   /** ARIA role (e.g., "button", "textbox", "link"). */
   role: string;
 
@@ -59,7 +68,4 @@ export interface SnapshotNode {
 
   /** Bounding box [x, y, width, height] in CSS pixels (only with --boxes flag). */
   box?: [number, number, number, number];
-
-  /** Child nodes (preserves tree structure for context understanding). */
-  children?: SnapshotNode[];
 }

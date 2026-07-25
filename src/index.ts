@@ -1,182 +1,29 @@
-import { loadConfig, checkConfig, contextBudget } from './config/config.js';
-import { OpenAiClient } from './llm/client.js';
-import { buildRegistry } from './tools/index.js';
-import { ShopifyAdapter } from './platform/shopify/adapter.js';
-import type { ProgressInfo } from './platform/shopify/adapter.js';
-import { ShopifyOrderAdapter } from './platform/shopify/orderAdapter.js';
-import type { OrderProgressInfo } from './platform/shopify/orderAdapter.js';
-import { ReconcilingOperationLog } from './platform/shopify/reconcileWiring.js';
-import { fetchShopifyToken } from './platform/shopify/token.js';
-import { setEnv } from './env/writter.js';
-import type { ProductStore } from './domain/productStore.js';
-import type { OrderStore } from './domain/orderStore.js';
-import { OperationLog } from './logging/operationLog.js';
-import { JsonlSessionStore } from './session/jsonlSessionStore.js';
-import { makeDefaultPolicy, makeLenientPolicy } from './agent/policy.js';
-import { RejectStreak } from './agent/rejectStreak.js';
-import type { RiskThresholds } from './agent/gate.js';
-import { MemoryTraceSink, NoopTraceSink } from './trace/sinks.js';
-import type { TraceSink } from './trace/types.js';
-import { createKernel } from './kernel/kernel.js';
-import { Cli } from './cli/cli.js';
+/**
+ * 入口文件 —— 重构中
+ *
+ * ⚠️ 当前状态：不可运行
+ * 原因：产品重定位，从"电商运营 agent"转向"网页操作 agent"
+ *
+ * 等待 v0.7.0 完成以下工作：
+ * 1. 实现 BrowserDriver
+ * 2. 重构 kernel 装配逻辑
+ * 3. 实现新的工具集
+ *
+ * 详见：REFACTOR_TODO.md
+ */
 
-/** 入口: 加载 config, 构建 store 实现, createKernel, 启动 CLI. */
+import { loadConfig } from './config/config.js';
+
 async function main(): Promise<void> {
-  let config;
-  try {
-    config = loadConfig();
-    await checkConfig(config);
-  } catch (err) {
-    console.error(err instanceof Error ? err.message : String(err));
-    process.exit(1);
-  }
+  console.error('⚠️  Application is being refactored.');
+  console.error('');
+  console.error('Product repositioning: E-commerce Agent → Web Operator Agent');
+  console.error('');
+  console.error('The codebase is in transition. See REFACTOR_TODO.md for details.');
+  console.error('');
+  console.error('Expected completion: v0.7.0');
 
-  // 构建 CLI/UI 线: store construction
-  const cli = new Cli(config.ctrlCExitWindowMs, config.session.inputHistoryFile);
-  const ui = cli.buildUI();
-
-  // 只支持 Shopify（临时状态，v0.6.1 后改为 AliExpress）
-  if (config.platform !== 'shopify' || config.shopify.shop === '' || config.shopify.accessToken === '') {
-    console.error('Error: Shopify credentials required (SHOPIFY_SHOP and SHOPIFY_ACCESS_TOKEN).');
-    console.error('Mock platform has been removed. Please configure Shopify dev store.');
-    process.exit(1);
-  }
-
-  const reconcilingLog = new ReconcilingOperationLog(config.logFile);
-  const store = new ShopifyAdapter({
-    shop: config.shopify.shop,
-    accessToken: config.shopify.accessToken,
-    apiVersion: config.shopify.apiVersion,
-    timeoutMs: config.shopify.timeoutMs,
-    writeTimeoutMs: config.shopify.writeTimeoutMs,
-    retry: config.shopify.retry,
-    rateLimit: config.shopify.rateLimit,
-    pagination: config.shopify.pagination,
-    onProgress: (info) => ui.onNotice(progressText(info)),
-    renewToken: async () => {
-      const result = await fetchShopifyToken({
-        shop: config.shopify.shop,
-        clientId: config.shopify.client_id,
-        clientSecret: config.shopify.client_secret,
-        timeoutMs: config.shopify.timeoutMs,
-      });
-      await setEnv('SHOPIFY_ACCESS_TOKEN', result.accessToken);
-      await setEnv(
-        'SHOPIFY_ACCESS_TOKEN_TIMEOUT_TIMESTAMP_MS',
-        (Date.now() + result.expiresIn * 1000).toString(),
-      );
-      return result.accessToken;
-    },
-    appendReconcile: (info) => reconcilingLog.appendReconcile(info),
-  });
-  reconcilingLog.attachAdapter(store);
-
-  const orderStore = new ShopifyOrderAdapter({
-    shop: config.shopify.shop,
-    accessToken: config.shopify.accessToken,
-    apiVersion: config.shopify.apiVersion,
-    timeoutMs: config.shopify.timeoutMs,
-    writeTimeoutMs: config.shopify.writeTimeoutMs,
-    retry: config.shopify.retry,
-    rateLimit: {
-      estimatedListPageCost: config.shopify.rateLimit.estimatedListPageCost,
-      maxBackoffMs: config.shopify.rateLimit.maxBackoffMs,
-    },
-    pagination: { defaultPageSize: config.order.defaultPageSize },
-    onProgress: (info) => ui.onNotice(orderProgressText(info)),
-    renewToken: async () => {
-      const result = await fetchShopifyToken({
-        shop: config.shopify.shop,
-        clientId: config.shopify.client_id,
-        clientSecret: config.shopify.client_secret,
-        timeoutMs: config.shopify.timeoutMs,
-      });
-      await setEnv('SHOPIFY_ACCESS_TOKEN', result.accessToken);
-      await setEnv(
-        'SHOPIFY_ACCESS_TOKEN_TIMEOUT_TIMESTAMP_MS',
-        (Date.now() + result.expiresIn * 1000).toString(),
-      );
-      process.env.SHOPIFY_ACCESS_TOKEN = result.accessToken;
-      return result.accessToken;
-    },
-  });
-
-  const log = reconcilingLog;
-  console.error('Platform store: shopify');
-
-  const sessionStore = new JsonlSessionStore(config.session.sessionFile);
-
-  const sessionStartIndex = (await log.executedWrites()).length;
-
-  const policy =
-    config.gate.policy === 'lenient'
-      ? makeLenientPolicy()
-      : makeDefaultPolicy(config.gate.lowAutoApprove);
-  const thresholds: RiskThresholds = {
-    priceDropHighPct: config.gate.priceDropHighPct,
-    priceDropGatePct: config.gate.priceDropGatePct,
-    stockChangeHighPct: config.gate.stockChangeHighPct,
-  };
-  const rejectStreak = new RejectStreak(config.gate.rejectThreshold);
-
-  // Trace is a read-only sidecar, gated by config: enabled = MemoryTraceSink (collected
-  // in-process, discardable); disabled = NoopTraceSink (same control flow, just skips the emit).
-  const trace: TraceSink = config.trace.enabled
-    ? new MemoryTraceSink()
-    : new NoopTraceSink();
-
-  const kernel = createKernel(
-    {
-      llm: new OpenAiClient({ ...config.llm, retry: config.retry }),
-      registry: buildRegistry(config.workflow.responsePriceDropCapPct),
-      stores: { product: store, order: orderStore },
-      log,
-      ask: cli.ask,
-      ui,
-      sessionStore,
-      maxRounds: config.maxRounds,
-      budget: contextBudget(config.session),
-      minKeepTurns: config.session.minKeepTurns,
-      charsPerToken: config.session.charsPerToken,
-      policy,
-      thresholds,
-      rejectStreak,
-      trace,
-    },
-    sessionStartIndex,
-  );
-
-  await cli.start(kernel); 
-}
-
-function progressText(info: ProgressInfo): string {
-  switch (info.kind) {
-    case 'throttled':
-      return 'Shopify rate limited, backing off…';
-    case 'page_retry':
-      return `Network hiccup, retrying page ${info.page}…`;
-    case 'token_renew':
-      return 'Renewing Shopify access token…';
-    case 'reconcile':
-      return `Reconciled previous write: ${info.outcome ?? 'unknown'}`;
-    case 'page':
-    default:
-      return `Fetching products (page ${info.page})…`;
-  }
-}
-
-function orderProgressText(info: OrderProgressInfo): string {
-  switch (info.kind) {
-    case 'throttled':
-      return 'Shopify rate limited, backing off…';
-    case 'page_retry':
-      return `Network hiccup, retrying page ${info.page}…`;
-    case 'token_renew':
-      return 'Renewing Shopify access token…';
-    case 'page':
-    default:
-      return `Fetching orders (page ${info.page})…`;
-  }
+  process.exit(1);
 }
 
 main().catch((err) => {

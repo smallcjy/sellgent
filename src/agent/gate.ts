@@ -13,7 +13,7 @@
  */
 
 import type { Tool } from '../tools/registry.js';
-import type { Product } from '../domain/product.js';
+import type { Product } from '../domain/pageContext.js';
 import type { Policy } from './policy.js';
 import type {
   RiskLevel,

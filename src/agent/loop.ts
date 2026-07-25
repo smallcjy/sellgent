@@ -1,7 +1,7 @@
 import type { LlmClient } from '../llm/client.js';
 import type { ChatCompletionMessageParam } from 'openai/resources/chat/completions';
 import type { ToolRegistry, Tool, StoreBundle } from '../tools/registry.js';
-import type { Product } from '../domain/product.js';
+import type { Product } from '../domain/pageContext.js';
 import { OperationLog } from '../logging/operationLog.js';
 import {
   confirmOperation,

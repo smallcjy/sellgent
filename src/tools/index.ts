@@ -1,41 +1,33 @@
+/**
+ * 工具注册表构建 —— 重构为通用网页操作工具。
+ *
+ * v0.7.0：从电商特定工具迁移到通用网页操作工具。
+ * 当前状态：空注册表，等待新工具实现。
+ */
+
 import { ToolRegistry } from './registry.js';
-import { queryProductTool } from './queryProduct.js';
-import { updatePriceTool } from './updatePrice.js';
-import { updateStockTool } from './updateStock.js';
-import { listProductsTool } from './listProducts.js';
-import { findProductsTool } from '../domain/intent/findProducts.js';
-import { findOrdersTool } from '../domain/intent/orderIntent.js';
-import { queryOrderTool } from './queryOrder.js';
-import { listOrdersTool } from './listOrders.js';
-import { fulfillOrderTool } from './fulfillOrder.js';
-import { createProductTool } from './createProduct.js';
-import { getWorkflowTemplateTool } from '../workflow/getWorkflowTemplate.js';
-import { makeComputeResponsePriceTool } from '../workflow/computeResponsePrice.js';
-import { assessStockImpactTool } from '../workflow/assessStockImpact.js';
-import { assessOrderImpactTool } from '../workflow/assessOrderImpact.js';
 
 /**
- * 构建含全部工具的注册表。
+ * 构建工具注册表。
  *
- * responsePriceDropCapPct：compute_response_price 的默认封顶跌幅比例，与 gate 硬门阈值
- * 物理独立——两条独立生效的红线，谁更严按谁。
+ * 当前返回空注册表（过渡期）。
+ * v0.7.0 将添加：
+ * - navigate_to
+ * - fill_form
+ * - click_element
+ * - extract_data
+ * - wait_for
  */
-export function buildRegistry(responsePriceDropCapPct: number): ToolRegistry {
+export function buildRegistry(): ToolRegistry {
   const registry = new ToolRegistry();
-  registry.register(queryProductTool);
-  registry.register(updatePriceTool);
-  registry.register(updateStockTool);
-  registry.register(listProductsTool); // 批量 / 全量查询（kind:read）
-  registry.register(findProductsTool); // 领域筛选 + 候选规划（kind:read，零写能力）
-  registry.register(queryOrderTool); // 单笔订单查询（kind:read）
-  registry.register(listOrdersTool); // 列订单 + 状态 / 时间过滤（kind:read）
-  registry.register(fulfillOrderTool); // 履约订单（kind:write，baseRisk:high）
-  registry.register(createProductTool); // 创建商品（kind:write，baseRisk:high）
-  registry.register(findOrdersTool); // 领域筛选订单 + 履约候选规划（kind:read，零写能力）
-  registry.register(getWorkflowTemplateTool); // 模板查表（kind:read，零写能力）
-  registry.register(makeComputeResponsePriceTool(responsePriceDropCapPct)); // 封顶算术（kind:read）
-  registry.register(assessStockImpactTool); // 商品域内库存快照（kind:read）
-  registry.register(assessOrderImpactTool); // 跨域受影响未履约订单清单（kind:read，只读两域零写）
+
+  // TODO(v0.7.0): 注册通用网页操作工具
+  // registry.register(navigateToTool);
+  // registry.register(fillFormTool);
+  // registry.register(clickElementTool);
+  // registry.register(extractDataTool);
+  // registry.register(waitForTool);
+
   return registry;
 }
 

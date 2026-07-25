@@ -14,7 +14,7 @@
 
 import type { ProductStore } from '../domain/productStore.js';
 import type { OrderStore } from '../domain/orderStore.js';
-import type { Product } from '../domain/product.js';
+import type { Product } from '../domain/pageContext.js';
 import type { OperationLog, OperationLogEntry } from '../logging/operationLog.js';
 import {
   confirmOperation,
@@ -329,10 +329,16 @@ export class RollbackService {
   ): Promise<'rolledback' | 'failed' | 'unknown'> {
     const { store, log, ui } = this.deps;
     try {
-      const restored =
+      const result =
         p.field === 'price'
           ? await store.setPrice(p.productId, p.targetValue) // 绝对设值，绝不用 adjustStock
           : await store.setStock(p.productId, p.targetValue);
+
+      // result 是 OperationResult<Product>，需要提取 data
+      if (result.status !== 'executed' || !result.data) {
+        throw new Error(result.error || 'Operation failed without data');
+      }
+
       ui.onToolResult(
         'rollback',
         `Reverted ${p.productId} ${p.field}: ${p.currentDisplay} -> ${p.targetDisplay}.`,
@@ -345,7 +351,7 @@ export class RollbackService {
           args: { productId: p.productId },
         },
         before: p.currentSnapshot, // 回滚前实时查得的当前值
-        after: snapshot(restored), // 还原后的实际值
+        after: snapshot(result.data), // 还原后的实际值
         status: 'rolledback', // 新增状态
       });
       return 'rolledback';
