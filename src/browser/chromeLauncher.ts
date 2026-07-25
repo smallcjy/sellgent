@@ -58,8 +58,13 @@ export async function launchVisibleChrome(
     const endpoint = await waitForDevToolsActivePort(profileDir, child, config.startupTimeoutMs ?? 15_000, signal, dependencies);
     return { instanceId: randomUUID(), process: child, pid: child.pid, profileDir, endpoint };
   } catch (error) {
-    if (child) child.kill();
-    await removeProfile(profileDir, dependencies);
+    try {
+      if (child && await terminateChrome(child, config.cleanupTimeoutMs ?? 5_000)) {
+        await removeProfile(profileDir, dependencies);
+      }
+    } catch {
+      // Startup errors take precedence over best-effort cleanup failures.
+    }
     throw error;
   }
 }
@@ -100,22 +105,34 @@ export async function cleanupOwnedChrome(
 ): Promise<void> {
   if (owned.process.pid !== owned.pid) return;
   const remove = dependencies.remove ?? rm;
-  if (!owned.process.killed) {
-    owned.process.kill();
-    await waitForExit(owned.process, config.cleanupTimeoutMs ?? 5_000, dependencies);
+  if (await terminateChrome(owned.process, config.cleanupTimeoutMs ?? 5_000)) {
+    await remove(owned.profileDir, { recursive: true, force: true });
   }
-  if (owned.process.exitCode !== null || owned.process.killed) await remove(owned.profileDir, { recursive: true, force: true });
 }
 
 async function removeProfile(profileDir: string, dependencies: ChromeLauncherDependencies): Promise<void> {
   await (dependencies.remove ?? rm)(profileDir, { recursive: true, force: true });
 }
 
-function waitForExit(child: ChildProcess, timeoutMs: number, dependencies: ChromeLauncherDependencies): Promise<void> {
-  if (child.exitCode !== null) return Promise.resolve();
+async function terminateChrome(
+  child: ChildProcess,
+  timeoutMs: number,
+): Promise<boolean> {
+  if (child.exitCode !== null) return true;
+  child.kill();
+  if (await waitForExit(child, timeoutMs)) return true;
+  child.kill('SIGKILL');
+  return waitForExit(child, timeoutMs);
+}
+
+function waitForExit(child: ChildProcess, timeoutMs: number): Promise<boolean> {
+  if (child.exitCode !== null) return Promise.resolve(true);
   return new Promise((resolve) => {
-    const timer = setTimeout(() => { child.kill('SIGKILL'); resolve(); }, timeoutMs);
-    child.once('exit', () => { clearTimeout(timer); resolve(); });
+    const timer = setTimeout(() => resolve(false), timeoutMs);
+    child.once('exit', () => {
+      clearTimeout(timer);
+      resolve(true);
+    });
   });
 }
 
