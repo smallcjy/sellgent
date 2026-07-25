@@ -3,6 +3,7 @@ import type { ProductStore } from '../domain/productStore.js';
 import type { OrderStore } from '../domain/orderStore.js';
 import type { RiskLevel } from '../agent/types.js';
 import type { OperationPreview } from '../confirm/confirm.js';
+import type { LlmClient } from '../llm/client.js';
 
 /** 工具读写分类：决定是否走人工确认节点。 */
 export type ToolKind = 'read' | 'write';
@@ -22,6 +23,17 @@ export interface StoreBundle {
 }
 
 /**
+ * 工具执行依赖（扩展包，包含 stores + LLM + registry）。
+ * 用于需要调用 LLM 或其他工具的高阶工具（如 execute_skill）。
+ */
+export interface ToolDeps extends StoreBundle {
+  /** LLM 客户端（用于 Skill 执行等需要 LLM 决策的工具）。 */
+  llm: LlmClient;
+  /** 工具注册表（用于需要调用其他工具的元工具）。 */
+  registry: ToolRegistry;
+}
+
+/**
  * 工具定义。schema 暴露给 LLM（JSON Schema，不含实现细节）；
  * argsSchema 做运行时校验；handler 是确定性执行函数。
  */
@@ -38,15 +50,15 @@ export interface Tool<A = unknown> {
   jsonSchema: Record<string, unknown>;
   /** 运行时参数校验（与 jsonSchema 对应）。 */
   argsSchema: z.ZodType<A>;
-  /** 执行函数。stores 为执行层依赖包。 */
-  handler: (args: A, stores: StoreBundle) => Promise<unknown>;
+  /** 执行函数。deps 为执行层依赖包（包含 stores + llm + registry）。 */
+  handler: (args: A, deps: ToolDeps) => Promise<unknown>;
 
   /**
    * 可选：加载「写前当前值」，供裁决定级 / 预览 / 审计使用。
    * 缺省（商品写工具）→ 循环用既有 stores.product.get(args.productId)。
    * 订单写（fulfill_order）设 ()=>undefined → 裁决管线走 fail-closed 偏严（不拿 current 当放行依据）。
    */
-  loadCurrent?: (args: A, stores: StoreBundle) => Promise<unknown | undefined>;
+  loadCurrent?: (args: A, deps: ToolDeps) => Promise<unknown | undefined>;
   /**
    * 可选：自定义确认预览。缺省 → 循环用既有 buildPreview（商品价 / 库存）。
    */

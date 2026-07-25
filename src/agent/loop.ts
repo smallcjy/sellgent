@@ -362,9 +362,9 @@ export class Agent {
 
   /** read 工具：直接执行，不记日志、不确认。total 函数，永不外抛（Promise.all 安全前提）。 */
   private async executeRead(tool: Tool<any>, args: any): Promise<string> {
-    const { stores, ui } = this.deps;
+    const { stores, llm, registry, ui } = this.deps;
     try {
-      const result = await tool.handler(args, stores);
+      const result = await tool.handler(args, { ...stores, llm, registry });
       const text = JSON.stringify(result);
       ui.onToolResult(tool.name, text);
       return text;
@@ -400,7 +400,7 @@ export class Agent {
           // 自供 current（订单）：current 可能为 undefined（fail-closed 偏严），仍进 valid → 裁决门。
           return {
             w,
-            current: (await w.tool.loadCurrent(w.args, this.deps.stores)) as
+            current: (await w.tool.loadCurrent(w.args, { ...this.deps.stores, llm: this.deps.llm, registry: this.deps.registry })) as
               | Product
               | undefined,
             hasOwnCurrent: true,
@@ -584,10 +584,10 @@ export class Agent {
     rawInstruction: string,
     gate?: GateResult,
   ): Promise<string> {
-    const { stores, ui, log } = this.deps;
+    const { stores, llm, registry, ui, log } = this.deps;
     const { tool, args } = prepared;
     try {
-      const updated = (await tool.handler(args, stores)) as Product;
+      const updated = (await tool.handler(args, { ...stores, llm, registry })) as Product;
       const text = `Executed: ${JSON.stringify(updated)}`;
       ui.onToolResult(tool.name, text);
       await log.append({

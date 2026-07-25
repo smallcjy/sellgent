@@ -74,7 +74,7 @@ export async function executeSkill(
       const decision = await llmDecide(context, deps.llm, deps.registry);
 
       // ③ Execute: invoke tool
-      const result = await executeTool(decision.toolName, decision.args, deps.registry);
+      const result = await executeTool(decision.toolName, decision.args, deps);
 
       // Record history (NF-4.1 / acceptance #7)
       context.executionHistory.push({
@@ -213,16 +213,21 @@ Answer YES or NO with a brief reason.
 async function executeTool(
   toolName: string,
   args: any,
-  registry: ToolRegistry,
+  deps: ExecuteSkillDeps,
 ): Promise<{ success: boolean; error?: string; [key: string]: any }> {
-  const tool = registry.get(toolName);
+  const tool = deps.registry.get(toolName);
   if (!tool) {
     return { success: false, error: `Tool not found: ${toolName}` };
   }
 
   try {
-    // Call tool handler (assume stores is empty object, this version doesn't use ProductStore)
-    const result = await tool.handler(args, { product: null as any, order: null as any });
+    // Call tool handler (pass through full deps from executor)
+    const result = await tool.handler(args, {
+      product: null as any,
+      order: null as any,
+      llm: deps.llm,
+      registry: deps.registry,
+    });
     return result as any;
   } catch (error: any) {
     return { success: false, error: error.message };

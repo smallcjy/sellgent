@@ -5,7 +5,7 @@ import { fillFieldTool } from './fillField.js';
 test('should reject CSS selector in element_description', async () => {
   const result = await fillFieldTool.handler(
     { element_description: '#submit', value: '10' },
-    { product: null as any, order: null as any }
+    { product: null as any, order: null as any, llm: null as any, registry: null as any }
   ) as { success: boolean; error?: string };
 
   assert.equal(result.success, false);
