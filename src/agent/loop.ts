@@ -251,7 +251,7 @@ export class Agent {
     const requests = toolCalls.map((call) => {
       const tool = this.deps.registry.get(call.name);
       if (tool) this.trace.emit({ type: 'tool_dispatch', toolName: tool.name, kind: tool.kind });
-      this.deps.ui.onToolCall(call.name, call.rawArguments);
+      this.deps.ui.onToolCall(call.name, redactCliToolArguments(call.name, call.rawArguments));
       return {
         actionId: randomUUID(),
         runId: `conversation-${Date.now()}`,
@@ -653,6 +653,17 @@ export class Agent {
       error: msg,
     });
     return `Error: ${msg}`;
+  }
+}
+
+function redactCliToolArguments(toolName: string, rawArguments: string): string {
+  if (toolName !== 'fill_field') return rawArguments;
+  try {
+    const parsed = JSON.parse(rawArguments) as Record<string, unknown>;
+    if ('value' in parsed) parsed.value = '<REDACTED VALUE>';
+    return JSON.stringify(parsed);
+  } catch {
+    return '<REDACTED FILL ARGUMENTS>';
   }
 }
 

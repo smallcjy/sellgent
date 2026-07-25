@@ -48,9 +48,10 @@ export class BrowserSessionManager {
   private readonly launcherConfig: ChromeLauncherConfig;
   private readonly launch: NonNullable<BrowserSessionManagerDependencies['launcher']>;
   private readonly cleanup: NonNullable<BrowserSessionManagerDependencies['cleanup']>;
-  private readonly sessionId: string;
+  private sessionId: string;
   private readonly onState?: BrowserSessionManagerDependencies['onState'];
-  private readonly sessionName: string;
+  private sessionName: string;
+  private readonly randomId: NonNullable<BrowserSessionManagerDependencies['randomId']>;
   private state: BrowserSessionState = 'CLOSED';
   private generation = 0;
   private owned: OwnedChrome | undefined;
@@ -65,7 +66,8 @@ export class BrowserSessionManager {
     this.launcherConfig = options.launcherConfig ?? {};
     this.launch = options.dependencies?.launcher ?? launchVisibleChrome;
     this.cleanup = options.dependencies?.cleanup ?? cleanupOwnedChrome;
-    this.sessionId = (options.dependencies?.randomId ?? defaultRandomId)();
+    this.randomId = options.dependencies?.randomId ?? defaultRandomId;
+    this.sessionId = this.randomId();
     this.onState = options.dependencies?.onState;
     this.sessionName = `sellgent-${this.sessionId}`;
   }
@@ -180,11 +182,19 @@ export class BrowserSessionManager {
   }
 
   async close(): Promise<void> {
+    if (this.state === 'CLOSED' && !this.owned) return;
     if (this.state !== 'CLOSED') this.transition('CLOSED');
     this.humanWaitRequested = true;
     this.generation++;
     await this.commandTail;
     await this.disconnectAndCleanup();
+    this.owned = undefined;
+    this.startPromise = undefined;
+    this.cleanupPromise = undefined;
+    this.disconnected = false;
+    this.humanWaitRequested = false;
+    this.sessionId = this.randomId();
+    this.sessionName = `sellgent-${this.sessionId}`;
   }
 
   private serialize<T>(operation: () => Promise<T>): Promise<T> {

@@ -116,7 +116,7 @@ export class ToolExecutionService {
       const assessment = assessBlocking(observation);
       if (assessment.kind === 'clear') return { permit };
 
-      const outcome = await browser.coordinator.coordinate(assessment, request.signal);
+      const outcome = await browser.coordinator.coordinate(assessment, request.signal, request.runId);
       if (outcome.status === 'replan_required') {
         return { result: { status: 'replan_required', reason: 'human_intervention_resumed', freshObservation: outcome.observation, content: 'Browser state changed after human intervention. Reassess the page before taking another action.' } };
       }
@@ -166,7 +166,9 @@ export class ToolExecutionService {
 
   private async executeHandler(request: ToolExecutionRequest, tool: Tool<any>, args: any, subject?: GateSubject, gate?: ReturnType<typeof gateDecision>): Promise<ToolExecutionResult> {
     try {
-      const value = await tool.handler(args, this.deps.toolDeps);
+      if (request.signal?.aborted) return this.terminal(request, this.result('cancelled', 'user_interrupted'), tool, args, subject, gate);
+      const handlerDeps: ToolDeps = { ...this.deps.toolDeps, execution: { runId: request.runId, signal: request.signal } };
+      const value = await tool.handler(args, handlerDeps);
       return this.terminal(request, { status: 'executed', content: JSON.stringify(value) }, tool, args, subject, gate);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);

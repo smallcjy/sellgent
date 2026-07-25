@@ -19,13 +19,13 @@ test('browserExec fixes agent-browser version and requires a session', async () 
   await assert.rejects(() => browserExec('open', [], { sessionName: '' }), /session is required/);
 });
 
-test('browserExec redacts endpoint, profile, secret assignments, and fill values', async () => {
+test('browserExec redacts endpoint, profile, secret assignments, fill values, and JSON-like browser fields', async () => {
   const child = new EventEmitter() as any;
   child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
-  setImmediate(() => { child.stderr.emit('data', Buffer.from('ws://127.0.0.1:9222/devtools token=abc --user-data-dir=C:\\Temp\\sellgent-chrome-a fill e1 supersecret')); child.emit('close', 1); });
+  setImmediate(() => { child.stderr.emit('data', Buffer.from('ws://127.0.0.1:9222/devtools token=abc --user-data-dir=C:\\Temp\\sellgent-chrome-a fill e1 supersecret {"port":9222,"browserPath":"/devtools/browser/secret","ref":"e1","value":"supersecret"}')); child.emit('close', 1); });
   await assert.rejects(
     () => browserExec('fill', ['e1', 'supersecret'], { sessionName: 'managed', spawnFn: () => child }),
-    (error: Error) => !error.message.includes('abc') && !error.message.includes('supersecret') && !error.message.includes('9222'),
+    (error: Error) => !error.message.includes('abc') && !error.message.includes('supersecret') && !error.message.includes('9222') && !error.message.includes('/devtools/browser/secret'),
   );
 });
 

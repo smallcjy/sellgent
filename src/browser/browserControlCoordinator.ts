@@ -11,11 +11,12 @@ export type HumanControlDecision = 'resume' | 'cancel';
 export type HumanInterventionReason = BlockingReason | UncertainBlockingReason;
 
 export type HumanControlEvent =
-  | { type: 'waiting_for_human'; generation: number; reason: HumanInterventionReason; instruction: string }
-  | { type: 'resuming'; generation: number }
-  | { type: 'replan_required'; generation: number }
-  | { type: 'cancelled'; generation: number }
-  | { type: 'session_lost'; generation: number };
+  | { type: 'waiting_for_human'; generation: number; reason: HumanInterventionReason; instruction: string; runId?: string }
+  | { type: 'resume_requested'; generation: number; runId?: string }
+  | { type: 'resuming'; generation: number; runId?: string }
+  | { type: 'replan_required'; generation: number; page?: PageObservation; runId?: string }
+  | { type: 'cancelled'; generation: number; runId?: string }
+  | { type: 'session_lost'; generation: number; runId?: string };
 
 export interface HumanControlDecisionSource {
   waitForDecision(signal?: AbortSignal): Promise<HumanControlDecision>;
@@ -47,7 +48,7 @@ export class BrowserControlCoordinator {
     private readonly dependencies: BrowserControlCoordinatorDependencies,
   ) {}
 
-  async coordinate(initial: BlockingAssessment, signal?: AbortSignal): Promise<BrowserControlResult> {
+  async coordinate(initial: BlockingAssessment, signal?: AbortSignal, runId = this.dependencies.runId ?? 'browser-task'): Promise<BrowserControlResult> {
     let assessment = initial;
 
     while (assessment.kind !== 'clear') {
@@ -55,36 +56,37 @@ export class BrowserControlCoordinator {
       this.publish({
         type: 'waiting_for_human', generation, reason: assessment.reason,
         instruction: buildHumanInterventionInstruction(),
-      });
+      }, runId);
       this.dependencies.onState?.('WAITING_FOR_HUMAN', `Browser session is waiting for you: ${assessment.reason}. Complete the required step in the visible Chrome window.`);
 
       if (await this.awaitDecision(signal) !== 'resume') {
         this.session.fail();
-        this.publish({ type: 'cancelled', generation: this.session.getGeneration() });
+        this.publish({ type: 'cancelled', generation: this.session.getGeneration() }, runId);
         return { status: 'cancelled' };
       }
 
       try {
         throwIfAborted(signal);
+        this.publish({ type: 'resume_requested', generation: this.session.getGeneration() }, runId);
         this.session.beginResume();
-        this.publish({ type: 'resuming', generation: this.session.getGeneration() });
+        this.publish({ type: 'resuming', generation: this.session.getGeneration() }, runId);
         const permit = this.session.issueResumeObservationPermit();
         const observation = await this.session.observe(permit, signal);
         throwIfAborted(signal);
         assessment = assessBlocking(observation);
         if (assessment.kind === 'clear') {
           this.session.activateAgent();
-          this.publish({ type: 'replan_required', generation: this.session.getGeneration() });
+          this.publish({ type: 'replan_required', generation: this.session.getGeneration(), page: observation }, runId);
           return { status: 'replan_required', observation };
         }
       } catch (error) {
         if (isAbort(error, signal)) {
           this.session.fail();
-          this.publish({ type: 'cancelled', generation: this.session.getGeneration() });
+          this.publish({ type: 'cancelled', generation: this.session.getGeneration() }, runId);
           return { status: 'cancelled' };
         }
         this.session.fail();
-        this.publish({ type: 'session_lost', generation: this.session.getGeneration() });
+        this.publish({ type: 'session_lost', generation: this.session.getGeneration() }, runId);
         return { status: 'session_lost' };
       }
     }
@@ -92,11 +94,12 @@ export class BrowserControlCoordinator {
     throw new Error('A clear observation does not require human intervention');
   }
 
-  private publish(event: HumanControlEvent): void {
-    this.dependencies.onEvent?.(event);
-    this.dependencies.audit?.(event);
-    const runId = this.dependencies.runId ?? 'browser-task';
+  private publish(event: HumanControlEvent, runId: string): void {
+    const complete = { ...event, runId } as HumanControlEvent;
+    this.dependencies.onEvent?.(complete);
+    this.dependencies.audit?.(complete);
     const mapped = event.type === 'waiting_for_human' ? 'waiting'
+      : event.type === 'resume_requested' ? 'resume_requested'
       : event.type === 'resuming' ? 'resuming'
       : event.type === 'replan_required' ? 'resumed'
       : event.type === 'cancelled' ? 'cancelled'

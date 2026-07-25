@@ -113,8 +113,9 @@ async function main(): Promise<void> {
       recordType: 'browser_control', timestamp: new Date().toISOString(),
       eventId: crypto.randomUUID(), sessionId: browserSession.getSessionId(),
       generation: event.generation,
-      actor: event.type === 'waiting_for_human' ? 'system' : event.type === 'cancelled' ? 'human' : 'system',
-      event: event.type === 'waiting_for_human' ? 'waiting_for_human' : event.type === 'resuming' ? 'resuming' : event.type === 'replan_required' ? 'resumed' : event.type === 'cancelled' ? 'human_cancelled' : 'resume_failed',
+      actor: event.type === 'resume_requested' || event.type === 'cancelled' ? 'human' : 'system',
+      runId: event.runId,
+      event: event.type === 'waiting_for_human' ? 'waiting_for_human' : event.type === 'resume_requested' ? 'resume_requested' : event.type === 'resuming' ? 'resuming' : event.type === 'replan_required' ? 'resumed' : event.type === 'cancelled' ? 'human_cancelled' : 'resume_failed',
       ...(event.type === 'waiting_for_human' ? { reason: event.reason } : {}),
     });
   };

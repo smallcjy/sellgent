@@ -24,15 +24,18 @@ export async function executeSkill(
 ): Promise<SkillResult> {
   const maxRounds = options.maxRounds ?? 20;
   try {
+    throwIfAborted(deps.signal);
     const initial = await observe(deps);
     if (!matchesUrlPattern(initial.url, skillDef.page_hints.url_pattern)) {
       return { success: false, reason: 'error', rounds: 0, history: [], error: `Current page URL does not match skill pattern: ${skillDef.page_hints.url_pattern}` };
     }
     const context: SkillExecutionContext = { skillDef, messages: [], executionHistory: [], currentPage: initial as any, roundCount: 0 };
     while (context.roundCount < maxRounds) {
+      throwIfAborted(deps.signal);
       context.roundCount++;
       context.currentPage = (await observe(deps)) as any;
       const decision = await decide(context, deps.llm, deps.registry);
+      throwIfAborted(deps.signal);
       if (decision.toolName === 'execute_skill') {
         return failed(context, 'Nested execute_skill calls are not allowed');
       }
@@ -52,7 +55,7 @@ export async function executeSkill(
         continue;
       }
       if (result.status !== 'executed') return failed(context, result.content);
-      if (await checkGoal(context, deps.llm)) return { success: true, reason: 'goal_achieved', rounds: context.roundCount, history: context.executionHistory };
+      if (await checkGoal(context, deps.llm, deps.signal)) return { success: true, reason: 'goal_achieved', rounds: context.roundCount, history: context.executionHistory };
     }
     return { success: false, reason: 'max_rounds', rounds: context.roundCount, history: context.executionHistory };
   } catch (error) {
@@ -85,9 +88,15 @@ async function decide(context: SkillExecutionContext, llm: LlmClient, registry: 
   return { toolName: call.name, args: JSON.parse(call.rawArguments), reasoning: response.text ?? undefined };
 }
 
-async function checkGoal(context: SkillExecutionContext, llm: LlmClient): Promise<boolean> {
+async function checkGoal(context: SkillExecutionContext, llm: LlmClient, signal?: AbortSignal): Promise<boolean> {
+  throwIfAborted(signal);
   const response = await llm.chat([{ role: 'system', content: 'You are checking if a goal has been achieved.' }, { role: 'user', content: `Goal: ${context.skillDef.goal}\nAnswer YES or NO.` }], []);
+  throwIfAborted(signal);
   return response.text?.toUpperCase().includes('YES') ?? false;
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) throw new Error('Skill execution was cancelled');
 }
 
 function failed(context: SkillExecutionContext, error: string): SkillResult {

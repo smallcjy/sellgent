@@ -4,15 +4,15 @@
  * 完整请求响应原文 / .env 值。
  */
 
+import { createHash } from 'node:crypto';
 import type { TraceEvent } from './types.js';
 
-/** 指令摘要上限，超出截断（避免长文本 / 误带敏感内容）。 */
+/** Retained as a compatibility export for existing consumers. */
 export const MAX_DIGEST = 120;
 
-/** 指令摘要化：折叠空白 + 截断到上限，不保留完整原文（凭证若混在指令里也不落全文）。 */
+/** Produces a stable, non-reversible audit correlation token. */
 export function digestInstruction(raw: string): string {
-  const oneline = raw.replace(/\s+/g, ' ').trim();
-  return oneline.length > MAX_DIGEST ? `${oneline.slice(0, MAX_DIGEST)}…` : oneline;
+  return `sha256:${createHash('sha256').update(raw).digest('hex')}`;
 }
 
 /**

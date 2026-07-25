@@ -63,7 +63,8 @@ export const executeSkillTool: Tool<ExecuteSkillArgs> = {
       registry: deps.registry,
       executionService: requireExecutionService(deps),
       browserSession: requireSession(deps),
-      runId: `skill-${args.skill_name}`,
+      runId: deps.execution?.runId ?? `skill-${args.skill_name}`,
+      signal: deps.execution?.signal,
     });
 
     // 3. Translate result to text

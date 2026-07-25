@@ -67,15 +67,12 @@ test('safeEmit: onFailNotice 自身抛错也被吞（兜底通知绝不污染控
   );
 });
 
-test('digestInstruction: 折叠空白', () => {
-  assert.equal(digestInstruction('  mark   down\n  SKU '), 'mark down SKU');
-});
-
-test('digestInstruction: 超长截断到上限 + 省略号', () => {
-  const long = 'a'.repeat(MAX_DIGEST + 50);
-  const d = digestInstruction(long);
-  assert.ok(d.length <= MAX_DIGEST + 1); // +1 是省略号字符
-  assert.ok(d.endsWith('…'));
+test('digestInstruction: returns a non-reversible stable digest', () => {
+  const secret = 'password=known-secret-value';
+  const digest = digestInstruction(secret);
+  assert.match(digest, /^sha256:[a-f0-9]{64}$/);
+  assert.equal(digest, digestInstruction(secret));
+  assert.doesNotMatch(digest, /known-secret-value|password/);
 });
 
 test('redactTraceEvent: 当前所有变体无凭证面（恒等返回）', () => {

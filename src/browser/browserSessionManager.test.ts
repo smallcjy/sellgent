@@ -159,6 +159,21 @@ describe('BrowserSessionManager', () => {
     assert.equal(driver.calls.filter((call) => call === 'fill').length, 1);
   });
 
+  it('starts a fresh owned browser after close', async () => {
+    let ids = 0;
+    const driver = new FakeDriver();
+    const session = new BrowserSessionManager({
+      driver,
+      dependencies: { launcher: async () => owned(), cleanup: async () => {}, randomId: () => `session-${++ids}` },
+    });
+    await session.ensureReady();
+    const first = session.getSessionId();
+    await session.close();
+    await session.ensureReady();
+    assert.notEqual(session.getSessionId(), first);
+    assert.equal(session.getState(), 'READY');
+  });
+
   it('disconnects and cleans up only its owned process, idempotently', async () => {
     const chrome = owned();
     const harness = manager(new FakeDriver(), chrome);

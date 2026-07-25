@@ -91,7 +91,8 @@ describe('BrowserControlCoordinator', () => {
     assert.equal(result.status, 'replan_required');
     assert.equal(driver.calls.filter((call) => call === 'observe').length, 2);
     assert.equal(driver.calls.includes('open') || driver.calls.includes('click') || driver.calls.includes('fill'), false);
-    assert.deepEqual(events.map((event) => event.type), ['waiting_for_human', 'resuming', 'replan_required']);
+    assert.deepEqual(events.map((event) => event.type), ['waiting_for_human', 'resume_requested', 'resuming', 'replan_required']);
+    assert.ok(events.every((event) => event.runId === 'browser-task'));
     assert.equal(manager.getState(), 'AGENT_ACTIVE');
   });
 

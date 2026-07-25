@@ -71,9 +71,10 @@ function abortError(): Error {
 
 function sanitizeError(raw: string): string {
   return raw
+    .replace(/"(?:port|browserPath|ref|value)"\s*:\s*(?:"[^"]*"|\d+|[^,}\]]+)/gi, '<REDACTED FIELD>')
     .replace(/(?:ws|wss|http|https):\/\/[^\s"']+/gi, '<REDACTED ENDPOINT>')
     .replace(/(?:[A-Za-z]:)?[^\s"']*(?:sellgent-chrome|user-data-dir|profile)[^\s"']*/gi, '<REDACTED PROFILE>')
-    .replace(/\b(?:token|password|secret|api[_-]?key|authorization)\b\s*(?:=|:)?\s*[^\s,;]+/gi, '<REDACTED SECRET>')
+    .replace(/\b(?:token|password|secret|api[_-]?key|authorization|port|browserPath|ref|value)\b\s*(?:=|:)?\s*(?:"[^"]*"|'[^']*'|[^\s,;}\]]+)/gi, '<REDACTED FIELD>')
     .replace(/\bfill\b\s+\S+\s+\S+/gi, 'fill <REDACTED> <REDACTED>')
     .slice(0, 200);
 }
