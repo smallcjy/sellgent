@@ -69,8 +69,8 @@ test('executeSkill: successful execution', async () => {
 
   // Test tool metadata
   assert.equal(executeSkillTool.name, 'execute_skill');
-  assert.equal(executeSkillTool.kind, 'write');
-  assert.equal(executeSkillTool.baseRisk, 'medium');
+  assert.equal(executeSkillTool.kind, 'read');
+  assert.equal(executeSkillTool.baseRisk, 'low');
 
   // Test schema
   assert.ok(executeSkillTool.jsonSchema.properties);

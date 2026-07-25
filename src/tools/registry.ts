@@ -4,6 +4,7 @@ import type { OrderStore } from '../domain/orderStore.js';
 import type { RiskLevel } from '../agent/types.js';
 import type { OperationPreview } from '../confirm/confirm.js';
 import type { LlmClient } from '../llm/client.js';
+import type { BrowserCommandContext, BrowserDriver } from '../platform/browserDriver.js';
 
 /** 工具读写分类：决定是否走人工确认节点。 */
 export type ToolKind = 'read' | 'write';
@@ -31,6 +32,10 @@ export interface ToolDeps extends StoreBundle {
   llm: LlmClient;
   /** 工具注册表（用于需要调用其他工具的元工具）。 */
   registry: ToolRegistry;
+  /** Managed browser capability. Raw CLI access is deliberately unavailable to tools. */
+  browser?: BrowserDriver;
+  /** Manager-issued context for the current browser command. */
+  browserContext?: BrowserCommandContext;
 }
 
 /**

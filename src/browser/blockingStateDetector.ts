@@ -1,4 +1,4 @@
-import type { SnapshotNode } from '../platform/browserDriver.js';
+import type { SnapshotNode } from '../platform/browser.js';
 
 export type BlockingReason =
   | 'login_required'

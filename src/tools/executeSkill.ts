@@ -20,8 +20,8 @@ type ExecuteSkillArgs = z.infer<typeof ExecuteSkillArgsSchema>;
 export const executeSkillTool: Tool<ExecuteSkillArgs> = {
   name: 'execute_skill',
   description: 'Execute a predefined Skill by name. Skills are goal-oriented workflows defined in YAML.',
-  kind: 'write',
-  baseRisk: 'medium',
+  kind: 'read',
+  baseRisk: 'low',
   jsonSchema: {
     type: 'object',
     properties: {
@@ -61,6 +61,8 @@ export const executeSkillTool: Tool<ExecuteSkillArgs> = {
     const result = await executeSkill(skillDef, {
       llm: deps.llm,
       registry: deps.registry,
+      browser: requireBrowser(deps),
+      browserContext: requireContext(deps),
     });
 
     // 3. Translate result to text
@@ -79,3 +81,13 @@ export const executeSkillTool: Tool<ExecuteSkillArgs> = {
     }
   },
 };
+
+function requireBrowser(deps: { browser?: unknown }): import('../platform/browserDriver.js').BrowserDriver {
+  if (!deps.browser) throw new Error('Managed browser session is unavailable');
+  return deps.browser as import('../platform/browserDriver.js').BrowserDriver;
+}
+
+function requireContext(deps: { browserContext?: import('../platform/browserDriver.js').BrowserCommandContext }): import('../platform/browserDriver.js').BrowserCommandContext {
+  if (!deps.browserContext) throw new Error('Managed browser command context is unavailable');
+  return deps.browserContext;
+}

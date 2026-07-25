@@ -51,6 +51,9 @@ export interface Config {
     sessionFile?: string;
     headless?: boolean;
     commandTimeout?: number;
+    chromePath?: string;
+    startupTimeoutMs?: number;
+    cleanupTimeoutMs?: number;
   };
 }
 
@@ -308,9 +311,12 @@ function loadBrowserConfig(): Pick<Config, 'browser'> {
   const sessionFile = process.env.BROWSER_SESSION_FILE;
   const headlessRaw = process.env.BROWSER_HEADLESS;
   const commandTimeoutRaw = process.env.BROWSER_COMMAND_TIMEOUT;
+  const chromePath = process.env.CHROME_PATH;
+  const startupTimeoutRaw = process.env.CHROME_STARTUP_TIMEOUT_MS;
+  const cleanupTimeoutRaw = process.env.CHROME_CLEANUP_TIMEOUT_MS;
 
   // Only construct browser object if ANY BROWSER_* env var exists (tech-neutral NF-7.1).
-  const hasBrowserConfig = engine || profilePath || sessionFile || headlessRaw || commandTimeoutRaw;
+  const hasBrowserConfig = engine || profilePath || sessionFile || headlessRaw || commandTimeoutRaw || chromePath || startupTimeoutRaw || cleanupTimeoutRaw;
   if (!hasBrowserConfig) return {};
 
   const browser: NonNullable<Config['browser']> = {};
@@ -335,8 +341,16 @@ function loadBrowserConfig(): Pick<Config, 'browser'> {
     const parsed = Number.parseInt(commandTimeoutRaw, 10);
     if (Number.isFinite(parsed) && parsed > 0) browser.commandTimeout = parsed;
   }
+  if (chromePath) browser.chromePath = chromePath;
+  browser.startupTimeoutMs = positiveTimeout(startupTimeoutRaw, 15_000);
+  browser.cleanupTimeoutMs = positiveTimeout(cleanupTimeoutRaw, 5_000);
 
   return { browser };
+}
+
+function positiveTimeout(raw: string | undefined, fallback: number): number {
+  const parsed = raw ? Number.parseInt(raw, 10) : NaN;
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 }
 
 /**
