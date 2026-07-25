@@ -105,6 +105,10 @@ describe('BrowserControlCoordinator', () => {
     const coordinator = new BrowserControlCoordinator(manager, { decisionSource: decisions, onEvent: (event) => events.push(event) });
 
     assert.equal((await coordinator.coordinate(blocked)).status, 'replan_required');
+    assert.deepEqual(events.map((event) => event.type), [
+      'waiting_for_human', 'resume_requested', 'resuming', 'waiting_again',
+      'waiting_for_human', 'resume_requested', 'resuming', 'replan_required',
+    ]);
     assert.deepEqual(events.filter((event) => event.type === 'waiting_for_human').map((event) => event.generation), [1, 2]);
   });
 

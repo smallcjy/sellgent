@@ -12,6 +12,7 @@ export type HumanInterventionReason = BlockingReason | UncertainBlockingReason;
 
 export type HumanControlEvent =
   | { type: 'waiting_for_human'; generation: number; reason: HumanInterventionReason; instruction: string; runId?: string }
+  | { type: 'waiting_again'; generation: number; reason: HumanInterventionReason; instruction: string; runId?: string }
   | { type: 'resume_requested'; generation: number; runId?: string }
   | { type: 'resuming'; generation: number; runId?: string }
   | { type: 'replan_required'; generation: number; page?: PageObservation; runId?: string }
@@ -79,6 +80,7 @@ export class BrowserControlCoordinator {
           this.publish({ type: 'replan_required', generation: this.session.getGeneration(), page: observation }, runId);
           return { status: 'replan_required', observation };
         }
+        this.publish({ type: 'waiting_again', generation: this.session.getGeneration(), reason: assessment.reason, instruction: buildHumanInterventionInstruction() }, runId);
       } catch (error) {
         if (isAbort(error, signal)) {
           this.session.fail();
@@ -99,6 +101,7 @@ export class BrowserControlCoordinator {
     this.dependencies.onEvent?.(complete);
     this.dependencies.audit?.(complete);
     const mapped = event.type === 'waiting_for_human' ? 'waiting'
+      : event.type === 'waiting_again' ? 'waiting_again'
       : event.type === 'resume_requested' ? 'resume_requested'
       : event.type === 'resuming' ? 'resuming'
       : event.type === 'replan_required' ? 'resumed'

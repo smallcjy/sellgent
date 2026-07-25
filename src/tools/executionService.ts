@@ -3,6 +3,7 @@ import { gateDecision, type GateSubject, type RiskThresholds } from '../agent/ga
 import type { Policy } from '../agent/policy.js';
 import { UnknownWriteError } from '../platform/writeOutcome.js';
 import type { BrowserCommandPermit } from '../browser/sessionTypes.js';
+import type { BrowserTaskOutcome } from '../browser/browserTask.js';
 import { BrowserSessionManager } from '../browser/browserSessionManager.js';
 import { assessBlocking } from '../browser/blockingStateDetector.js';
 import { locateElement } from '../skill/locator.js';
@@ -24,10 +25,10 @@ export interface ToolExecutionRequest {
 }
 
 export type ToolExecutionResult =
-  | { status: 'executed'; content: string }
-  | { status: 'cancelled' | 'stale' | 'blocked' | 'failed'; reason: string; content: string }
-  | { status: 'replan_required'; reason: 'human_intervention_resumed'; freshObservation: unknown; content: string }
-  | { status: 'unknown'; reason: string; content: string };
+  | { status: 'executed'; content: string; browserOutcome?: BrowserTaskOutcome }
+  | { status: 'cancelled' | 'stale' | 'blocked' | 'failed'; reason: string; content: string; browserOutcome?: BrowserTaskOutcome }
+  | { status: 'replan_required'; reason: 'human_intervention_resumed'; freshObservation: unknown; content: string; browserOutcome?: BrowserTaskOutcome }
+  | { status: 'unknown'; reason: string; content: string; browserOutcome?: BrowserTaskOutcome };
 
 export interface ToolExecutionControl {
   authorize(
@@ -50,6 +51,7 @@ export interface ToolExecutionServiceDeps {
     session: BrowserSessionManager;
     driver: BrowserDriver;
     coordinator: BrowserControlCoordinator;
+    registerRun?: (sessionId: string, runId: string) => void;
   };
 }
 
@@ -108,6 +110,7 @@ export class ToolExecutionService {
 
     try {
       await browser.session.ensureReady(request.signal);
+      browser.registerRun?.(browser.session.getSessionId(), request.runId);
       browser.session.activateAgent();
       const permit = browser.session.issueAgentActionPermit();
       this.deps.toolDeps.browser = browser.driver;
@@ -126,9 +129,14 @@ export class ToolExecutionService {
       if (outcome.status === 'replan_required') {
         return { result: { status: 'replan_required', reason: 'human_intervention_resumed', freshObservation: outcome.observation, content: 'Browser state changed after human intervention. Reassess the page before taking another action.' } };
       }
-      return { result: this.result(outcome.status === 'cancelled' ? 'cancelled' : 'failed', outcome.status === 'cancelled' ? 'human_cancelled' : 'browser_session_lost') };
+      return { result: this.result(outcome.status === 'cancelled' ? 'cancelled' : 'failed', outcome.status === 'cancelled' ? 'human_cancelled' : 'browser_session_lost', outcome.status === 'cancelled'
+        ? { status: 'cancelled', reason: 'human_cancelled' }
+        : { status: 'failed', reason: 'recovery_failed' }) };
     } catch (error) {
-      return { result: this.result('failed', error instanceof Error ? error.message : 'Browser session startup failed') };
+      if (request.signal?.aborted) {
+        return { result: this.result('cancelled', error instanceof Error ? error.message : 'Browser command was cancelled', { status: 'cancelled', reason: 'user_interrupted' }) };
+      }
+      return { result: this.result('failed', error instanceof Error ? error.message : 'Browser session startup failed', { status: 'not_started', reason: 'startup_failed' }) };
     }
   }
 
@@ -197,7 +205,7 @@ export class ToolExecutionService {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       const result = error instanceof UnknownWriteError
-        ? this.result('unknown', message)
+        ? this.result('unknown', message, { status: 'unknown', reason: 'write_outcome_unknown' })
         : this.result('failed', message);
       return this.terminal(request, result, tool, args, subject, gate);
     }
@@ -214,14 +222,19 @@ export class ToolExecutionService {
       if (outcome.status === 'replan_required') {
         return { status: 'replan_required', reason: 'human_intervention_resumed', freshObservation: outcome.observation, content: 'Browser state changed after the action. Reassess the page before taking another action.' };
       }
-      return this.result(outcome.status === 'cancelled' ? 'cancelled' : 'failed', outcome.status === 'cancelled' ? 'human_cancelled' : 'browser_session_lost');
+      return this.result(outcome.status === 'cancelled' ? 'cancelled' : 'failed', outcome.status === 'cancelled' ? 'human_cancelled' : 'browser_session_lost', outcome.status === 'cancelled'
+        ? { status: 'cancelled', reason: 'human_cancelled' }
+        : { status: 'failed', reason: 'recovery_failed' });
     } catch (error) {
-      return this.result('failed', error instanceof Error ? error.message : 'Browser observation failed after action');
+      if (request.signal?.aborted) {
+        return this.result('cancelled', error instanceof Error ? error.message : 'Browser command was cancelled', { status: 'cancelled', reason: 'user_interrupted' });
+      }
+      return this.result('failed', error instanceof Error ? error.message : 'Browser observation failed after action', { status: 'failed', reason: 'observation_failed' });
     }
   }
 
-  private result(status: Exclude<ToolExecutionResult['status'], 'executed' | 'replan_required'>, reason: string): ToolExecutionResult {
-    return { status, reason, content: status === 'unknown' ? 'The operation outcome is unknown. Do not retry automatically.' : reason } as ToolExecutionResult;
+  private result(status: Exclude<ToolExecutionResult['status'], 'executed' | 'replan_required'>, reason: string, browserOutcome?: BrowserTaskOutcome): ToolExecutionResult {
+    return { status, reason, content: status === 'unknown' ? 'The operation outcome is unknown. Do not retry automatically.' : reason, ...(browserOutcome ? { browserOutcome } : {}) } as ToolExecutionResult;
   }
 
   private async terminal(request: ToolExecutionRequest, result: ToolExecutionResult, tool?: Tool<any>, args?: unknown, subject?: GateSubject, gate?: ReturnType<typeof gateDecision>): Promise<ToolExecutionResult> {

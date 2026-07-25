@@ -191,6 +191,22 @@ test('execute_skill is read orchestration and does not request confirmation', as
   await rm(setup.dir, { recursive: true, force: true });
 });
 
+test('execute_skill does not initialize a browser permit before nested actions', async () => {
+  let handlerCalls = 0;
+  const tool: Tool<any> = {
+    name: 'execute_skill', description: 'Run skill', kind: 'read', baseRisk: 'low', jsonSchema: {}, argsSchema: z.object({}),
+    handler: async () => { handlerCalls++; return { success: true }; },
+  };
+  const setup = await service(tool, { authorize: (_tool, permit) => {
+    assert.equal(permit, undefined);
+    return { ok: true };
+  } });
+  const result = await setup.service.execute(request({ toolName: 'execute_skill' }));
+  assert.equal(result.status, 'executed');
+  assert.equal(handlerCalls, 1);
+  await rm(setup.dir, { recursive: true, force: true });
+});
+
 test('conversation and skill writes share confirmation and terminal sequence', async () => {
   const events: string[] = [];
   const tool = writeTool(async () => { events.push('handler'); return { success: true }; });

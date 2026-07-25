@@ -57,6 +57,8 @@ export type StopReason =
 
 export interface LoopResult {
   stopReason: StopReason;
+  /** Terminal browser outcome, when this turn owned a browser task. */
+  browserOutcome?: import('../browser/browserTask.js').BrowserTaskOutcome;
   /** 终止时给用户的提示文本（若有）。 */
   message?: string;
 }

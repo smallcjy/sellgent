@@ -420,7 +420,7 @@ export class Cli implements HumanControlDecisionSource {
         try {
           result = await kernel.run(session, input, this.controller.signal);
         } finally {
-          await kernel.closeBrowserTask();
+          await kernel.closeBrowserTask(result?.browserOutcome);
         }
         this.spinner.stop(); // 兜底：无任何输出的 turn（幂等）
         ctrlC.running = false;

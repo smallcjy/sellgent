@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { Tool } from './registry.js';
 import { locateElement } from '../skill/locator.js';
 import type { BrowserSessionManager } from '../browser/browserSessionManager.js';
+import { UnknownWriteError } from '../platform/writeOutcome.js';
 import type { BrowserCommandPermit } from '../browser/sessionTypes.js';
 
 const ClickElementArgsSchema = z.object({
@@ -20,7 +21,8 @@ export const clickElementTool: Tool<ClickElementArgs> = {
     const element = await locateElement(args.element_description, { url_pattern: '*' }, { origin: page.origin ?? page.url, refs: { ...page.refs } });
     if (!element) return { success: false, error: `Element not found: ${args.element_description}` };
     const result = await session.run({ kind: 'click', ref: element.ref }, permit);
-    return result.status === 'executed' ? { success: true, element: args.element_description } : { success: false, error: result.error ?? 'Click outcome unknown' };
+    if (result.status === 'unknown') throw new UnknownWriteError(result.error ?? 'Click outcome unknown');
+    return result.status === 'executed' ? { success: true, element: args.element_description } : { success: false, error: result.error ?? 'Click failed' };
   },
 };
 

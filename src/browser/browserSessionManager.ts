@@ -123,6 +123,7 @@ export class BrowserSessionManager {
   }
 
   activateAgent(): void {
+    if (this.state === 'AGENT_ACTIVE') return;
     if (this.state !== 'READY' && this.state !== 'RESUMING') throw new BrowserSessionError('state_invalid');
     this.transition('AGENT_ACTIVE');
   }

@@ -84,6 +84,7 @@ async function main(): Promise<void> {
   const trace = config.trace.enabled ? new NoopTraceSink() : new NoopTraceSink(); // Simplified for v0.7.1
   const browserTrace = new TraceEmitter(trace, (message) => ui.onNotice(message));
 
+  const browserRunIds = new Map<string, string>();
   const browserDriver = new AgentBrowserDriver({ commandTimeout: config.browser?.commandTimeout });
   const browserSession = new BrowserSessionManager({
     driver: browserDriver,
@@ -92,7 +93,8 @@ async function main(): Promise<void> {
         browserTrace.emit({ type: 'browser_session', sessionId: browserSession.getSessionId(), state });
         const event = state === 'STARTING' ? 'starting' : state === 'READY' ? 'ready' : state === 'COMPLETED' ? 'completed' : state === 'CLOSED' ? 'closed' : state === 'FAILED' ? 'failed' : undefined;
         if (event) {
-          void log.append({ recordType: 'browser_control', timestamp: new Date().toISOString(), eventId: crypto.randomUUID(), sessionId: browserSession.getSessionId(), generation: browserSession.getGeneration(), actor: 'system', event }).catch(() => ui.onNotice('Browser audit could not be recorded.'));
+          const runId = browserRunIds.get(browserSession.getSessionId());
+          void log.append({ recordType: 'browser_control', timestamp: new Date().toISOString(), eventId: crypto.randomUUID(), sessionId: browserSession.getSessionId(), generation: browserSession.getGeneration(), actor: 'system', ...(runId ? { runId } : {}), event }).catch(() => ui.onNotice('Browser audit could not be recorded.'));
         }
       },
     },
@@ -115,8 +117,8 @@ async function main(): Promise<void> {
       generation: event.generation,
       actor: event.type === 'resume_requested' || event.type === 'cancelled' ? 'human' : 'system',
       runId: event.runId,
-      event: event.type === 'waiting_for_human' ? 'waiting_for_human' : event.type === 'resume_requested' ? 'resume_requested' : event.type === 'resuming' ? 'resuming' : event.type === 'replan_required' ? 'resumed' : event.type === 'cancelled' ? 'human_cancelled' : 'resume_failed',
-      ...(event.type === 'waiting_for_human' ? { reason: event.reason } : {}),
+      event: event.type === 'waiting_for_human' ? 'waiting_for_human' : event.type === 'waiting_again' ? 'waiting_again' : event.type === 'resume_requested' ? 'resume_requested' : event.type === 'resuming' ? 'resuming' : event.type === 'replan_required' ? 'resumed' : event.type === 'cancelled' ? 'human_cancelled' : 'resume_failed',
+      ...(event.type === 'waiting_for_human' || event.type === 'waiting_again' ? { reason: event.reason } : {}),
     });
   };
   const coordinator = new BrowserControlCoordinator(browserSession, {
@@ -130,12 +132,12 @@ async function main(): Promise<void> {
     control: {
       authorize: (tool, permit, signal) => {
         if (signal?.aborted) return { status: 'cancelled', reason: 'user_interrupted', content: 'The operation was cancelled before execution.' };
-        if (!['navigate_to', 'click_element', 'fill_field', 'execute_skill'].includes(tool.name)) return { ok: true };
+        if (!['navigate_to', 'click_element', 'fill_field'].includes(tool.name)) return { ok: true };
         if (!permit || !browserSession.authorize(permit)) return { status: 'stale', reason: 'browser_permit_invalid', content: 'The browser action is no longer valid. Reassess the page before continuing.' };
         return { ok: true };
       },
     },
-    browser: { session: browserSession, driver: browserDriver, coordinator },
+    browser: { session: browserSession, driver: browserDriver, coordinator, registerRun: (sessionId, runId) => browserRunIds.set(sessionId, runId) },
     trace: browserTrace,
   });
   toolDeps.executionService = executionService;

@@ -193,8 +193,12 @@ export class Agent {
         return { stopReason: 'completed' };
       }
 
-      // ── 一轮内分派：准备 → 分区 → 读并行 / 写串行 → 保序回写 ──
-      await this.dispatchTurn(response.toolCalls, session, rawInstruction, signal);
+      const browserOutcome = await this.dispatchTurn(response.toolCalls, session, rawInstruction, signal);
+      if (browserOutcome && browserOutcome.status !== 'completed') {
+        await this.persistTurn(session);
+        this.trace.emit({ type: 'turn_stop', stopReason: browserOutcome.status === 'cancelled' ? 'aborted' : 'error' });
+        return { stopReason: browserOutcome.status === 'cancelled' ? 'aborted' : 'error', browserOutcome, message: browserOutcome.reason };
+      }
 
       // 分派后命中取消 → 停止派发后续轮、收尾。
       if (signal?.aborted) return this.abortTurn(session);
@@ -245,16 +249,18 @@ export class Agent {
     session: Session,
     rawInstruction: string,
     signal?: AbortSignal,
-  ): Promise<void> {
+  ): Promise<import('../browser/browserTask.js').BrowserTaskOutcome | undefined> {
     const results = new Map<string, string>();
     const service = this.executionService();
+    const runId = `conversation-${randomUUID()}`;
+    let browserOutcome: import('../browser/browserTask.js').BrowserTaskOutcome | undefined;
     const requests = toolCalls.map((call) => {
       const tool = this.deps.registry.get(call.name);
       if (tool) this.trace.emit({ type: 'tool_dispatch', toolName: tool.name, kind: tool.kind });
       this.deps.ui.onToolCall(call.name, redactCliToolArguments(call.name, call.rawArguments));
       return {
         actionId: randomUUID(),
-        runId: `conversation-${Date.now()}`,
+        runId,
         source: { kind: 'conversation' as const, goalDigest: digestInstruction(rawInstruction) },
         rawInstructionDigest: digestInstruction(rawInstruction),
         toolCallId: call.id,
@@ -267,10 +273,12 @@ export class Agent {
     const executed = await service.execute(requests);
     for (let index = 0; index < toolCalls.length; index++) {
       const result = executed[index];
+      browserOutcome ??= result.browserOutcome;
       this.deps.ui.onToolResult(toolCalls[index].name, result.content);
       results.set(toolCalls[index].id, result.content);
     }
     this.writeBackResults(toolCalls, session, results);
+    return browserOutcome;
   }
 
   private executionService(): ToolExecutionService {
@@ -656,15 +664,22 @@ export class Agent {
   }
 }
 
-function redactCliToolArguments(toolName: string, rawArguments: string): string {
-  if (toolName !== 'fill_field') return rawArguments;
+export function redactCliToolArguments(toolName: string, rawArguments: string): unknown {
   try {
-    const parsed = JSON.parse(rawArguments) as Record<string, unknown>;
-    if ('value' in parsed) parsed.value = '<REDACTED VALUE>';
-    return JSON.stringify(parsed);
+    return redactSensitiveToolArguments(JSON.parse(rawArguments), toolName);
   } catch {
-    return '<REDACTED FILL ARGUMENTS>';
+    return toolName === 'fill_field' ? '<REDACTED FILL ARGUMENTS>' : '<REDACTED INVALID ARGUMENTS>';
   }
+}
+
+function redactSensitiveToolArguments(value: unknown, toolName?: string, key?: string): unknown {
+  if (toolName === 'fill_field' && key === 'value') return '<REDACTED VALUE>';
+  if (key && /(?:password|passcode|token|secret|otp|captcha|verification.?code|auth(?:orization)?)/i.test(key)) {
+    return '<REDACTED VALUE>';
+  }
+  if (Array.isArray(value)) return value.map((item) => redactSensitiveToolArguments(item, toolName));
+  if (!value || typeof value !== 'object') return value;
+  return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([name, child]) => [name, redactSensitiveToolArguments(child, toolName, name)]));
 }
 
 function snapshot(p: Product): { price: number; stock: number } {

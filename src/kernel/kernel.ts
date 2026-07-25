@@ -14,6 +14,7 @@ import type { LoopResult, RollbackResult } from '../agent/types.js';
 import type { ChatCompletionMessageParam } from 'openai/resources/chat/completions';
 import { NoopTraceSink, type TraceSink } from '../trace/types.js';
 import type { BrowserSessionManager } from '../browser/browserSessionManager.js';
+import type { BrowserTaskOutcome } from '../browser/browserTask.js';
 
 /**
  * 注入边界：把原先散落在 index.ts 里手工 new 的依赖收敛为一处显式注入。
@@ -109,9 +110,11 @@ export class Kernel {
     return this.agent.runTurn(session, instruction, signal);
   }
 
-  async closeBrowserTask(): Promise<void> {
-    if (!this.browserSession) return;
+  async closeBrowserTask(outcome: BrowserTaskOutcome = { status: 'completed', reason: 'completed' }): Promise<BrowserTaskOutcome | undefined> {
+    if (!this.browserSession) return undefined;
+    if (outcome.status === 'completed') this.browserSession.complete();
     await this.browserSession.close();
+    return outcome;
   }
 
   // ── 回滚（转调 RollbackService，不旁路控制流）──
