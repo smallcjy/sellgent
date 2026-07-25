@@ -7,6 +7,7 @@
     "start": "tsx src/index.ts",
     "shopify:token": "tsx src/platform/shopify/fetchToken.cli.ts",
     "test": "tsx --test src/**/*.test.ts",
+    "test:smoke": "npm run test:smoke:browser",
     "test:smoke:browser": "tsx --test src/platform/browser.smoke.test.ts",
     "typecheck": "tsc --noEmit",
     "build:exe": "node scripts/build-exe.mjs"
