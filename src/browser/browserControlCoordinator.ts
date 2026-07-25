@@ -25,6 +25,9 @@ export interface BrowserControlCoordinatorDependencies {
   decisionSource: HumanControlDecisionSource;
   onEvent?: (event: HumanControlEvent) => void;
   audit?: (event: HumanControlEvent) => void;
+  onState?: (state: import('./sessionTypes.js').BrowserSessionState, message: string) => void;
+  trace?: { emit(input: import('../trace/types.js').TraceEventInput): void };
+  runId?: string;
 }
 
 export type BrowserControlResult =
@@ -53,6 +56,7 @@ export class BrowserControlCoordinator {
         type: 'waiting_for_human', generation, reason: assessment.reason,
         instruction: buildHumanInterventionInstruction(),
       });
+      this.dependencies.onState?.('WAITING_FOR_HUMAN', `Browser session is waiting for you: ${assessment.reason}. Complete the required step in the visible Chrome window.`);
 
       if (await this.awaitDecision(signal) !== 'resume') {
         this.session.fail();
@@ -91,6 +95,16 @@ export class BrowserControlCoordinator {
   private publish(event: HumanControlEvent): void {
     this.dependencies.onEvent?.(event);
     this.dependencies.audit?.(event);
+    const runId = this.dependencies.runId ?? 'browser-task';
+    const mapped = event.type === 'waiting_for_human' ? 'waiting'
+      : event.type === 'resuming' ? 'resuming'
+      : event.type === 'replan_required' ? 'resumed'
+      : event.type === 'cancelled' ? 'cancelled'
+      : 'resume_failed';
+    this.dependencies.trace?.emit({
+      type: 'human_intervention', runId, event: mapped,
+      ...(event.type === 'waiting_for_human' ? { reason: event.reason } : {}),
+    });
   }
 
   private async awaitDecision(signal?: AbortSignal): Promise<HumanControlDecision> {

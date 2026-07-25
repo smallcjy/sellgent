@@ -28,6 +28,7 @@ import { digestInstruction } from '../trace/redact.js';
 import { UnknownWriteError } from '../platform/writeOutcome.js';
 import { ToolExecutionService } from '../tools/executionService.js';
 import { randomUUID } from 'node:crypto';
+import type { BrowserSessionState } from '../browser/sessionTypes.js';
 
 /** UI 回调：让关键步骤对用户可见。CLI 注入真实输出，测试注入收集器。 */
 export interface AgentUI {
@@ -43,6 +44,8 @@ export interface AgentUI {
   onRetry(info: RetryInfo): void;
   /** 系统提示 / 错误。 */
   onNotice(text: string): void;
+  /** Browser lifecycle status; implementation receives only redacted text. */
+  onBrowserState?(state: BrowserSessionState, message: string): void;
 }
 
 export interface AgentDeps {

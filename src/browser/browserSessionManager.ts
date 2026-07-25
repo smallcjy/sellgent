@@ -33,6 +33,7 @@ export interface BrowserSessionManagerDependencies {
   launcher?: (config?: ChromeLauncherConfig, signal?: AbortSignal) => Promise<OwnedChrome>;
   cleanup?: (owned: OwnedChrome, config?: ChromeLauncherConfig) => Promise<void>;
   randomId?: () => string;
+  onState?: (state: BrowserSessionState, generation: number, reason?: string) => void;
 }
 
 export interface BrowserSessionManagerOptions {
@@ -48,6 +49,7 @@ export class BrowserSessionManager {
   private readonly launch: NonNullable<BrowserSessionManagerDependencies['launcher']>;
   private readonly cleanup: NonNullable<BrowserSessionManagerDependencies['cleanup']>;
   private readonly sessionId: string;
+  private readonly onState?: BrowserSessionManagerDependencies['onState'];
   private readonly sessionName: string;
   private state: BrowserSessionState = 'CLOSED';
   private generation = 0;
@@ -64,6 +66,7 @@ export class BrowserSessionManager {
     this.launch = options.dependencies?.launcher ?? launchVisibleChrome;
     this.cleanup = options.dependencies?.cleanup ?? cleanupOwnedChrome;
     this.sessionId = (options.dependencies?.randomId ?? defaultRandomId)();
+    this.onState = options.dependencies?.onState;
     this.sessionName = `sellgent-${this.sessionId}`;
   }
 
@@ -218,6 +221,7 @@ export class BrowserSessionManager {
     };
     if (next !== this.state && !allowed[this.state].includes(next)) throw new BrowserSessionError('state_invalid');
     this.state = next;
+    this.onState?.(next, this.generation);
   }
 
   private async disconnectAndCleanup(): Promise<void> {

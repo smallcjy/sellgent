@@ -3,7 +3,7 @@ import type { LlmClient } from '../llm/client.js';
 import type { ToolExecutionService, ToolExecutionResult } from '../tools/executionService.js';
 import type { SkillDefinition, SkillResult } from './types.js';
 import type { SkillExecutionContext } from './context.js';
-import type { BrowserDriver, BrowserCommandContext } from '../platform/browserDriver.js';
+import type { BrowserSessionManager } from '../browser/browserSessionManager.js';
 import { randomUUID } from 'node:crypto';
 import { digestInstruction } from '../trace/redact.js';
 
@@ -11,8 +11,7 @@ export interface ExecuteSkillDeps {
   llm: LlmClient;
   registry: ToolRegistry;
   executionService: ToolExecutionService;
-  browser: BrowserDriver;
-  browserContext: BrowserCommandContext;
+  browserSession: BrowserSessionManager;
   runId: string;
   signal?: AbortSignal;
 }
@@ -68,7 +67,10 @@ function historyResult(result: ToolExecutionResult): { success: boolean; error?:
 }
 
 async function observe(deps: ExecuteSkillDeps) {
-  const page = await deps.browser.observe(deps.browserContext);
+  await deps.browserSession.ensureReady(deps.signal);
+  deps.browserSession.activateAgent();
+  const permit = deps.browserSession.issueAgentActionPermit();
+  const page = await deps.browserSession.observe(permit, deps.signal);
   if (!page.complete) throw new Error('Browser observation was incomplete');
   return { origin: page.origin ?? page.url, refs: { ...page.refs }, url: page.url };
 }

@@ -43,6 +43,23 @@ export type TraceEvent =
     })
   | (TraceEnvelope & { type: 'turn_stop'; stopReason: StopReason })
   | (TraceEnvelope & {
+      type: 'browser_session';
+      sessionId: string;
+      state: import('../browser/sessionTypes.js').BrowserSessionState;
+      reason?: string;
+    })
+  | (TraceEnvelope & {
+      type: 'human_intervention';
+      runId: string;
+      event: 'waiting' | 'resume_requested' | 'resuming' | 'resumed' | 'waiting_again' | 'resume_failed' | 'cancelled';
+      reason?: string;
+    })
+  | (TraceEnvelope & {
+      type: 'browser_action_terminal';
+      actionId: string;
+      status: 'executed' | 'cancelled' | 'stale' | 'replan_required' | 'failed' | 'unknown' | 'blocked';
+    })
+  | (TraceEnvelope & {
       type: 'rollback_summary';
       rolledback: number;
       cancelled: number;
@@ -64,6 +81,9 @@ export type TraceEventInput =
       executed: boolean;
     }
   | { type: 'turn_stop'; stopReason: StopReason }
+  | { type: 'browser_session'; sessionId: string; state: import('../browser/sessionTypes.js').BrowserSessionState; reason?: string }
+  | { type: 'human_intervention'; runId: string; event: 'waiting' | 'resume_requested' | 'resuming' | 'resumed' | 'waiting_again' | 'resume_failed' | 'cancelled'; reason?: string }
+  | { type: 'browser_action_terminal'; actionId: string; status: 'executed' | 'cancelled' | 'stale' | 'replan_required' | 'failed' | 'unknown' | 'blocked' }
   | {
       type: 'rollback_summary';
       rolledback: number;

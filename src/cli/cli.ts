@@ -4,6 +4,8 @@ import { dirname } from 'node:path';
 import type { AgentUI } from '../agent/loop.js';
 import type { Session } from '../agent/history.js';
 import type { Kernel } from '../kernel/kernel.js';
+import type { HumanControlDecisionSource } from '../browser/browserControlCoordinator.js';
+import type { BrowserSessionState } from '../browser/sessionTypes.js';
 import {
   resolveCtrlCAction,
   type CtrlCState,
@@ -27,7 +29,7 @@ import { InputHistory } from './lineEditor.js';
 const MAX_PERSISTED_HISTORY_LINES = 100;
 
 /** CLI 交互层：raw-mode 自绘输入（闭合框 + 历史）、展示关键步骤、接确认。 */
-export class Cli {
+export class Cli implements HumanControlDecisionSource {
   /** Raw-mode 自绘输入器（替代 readline）：闭合输入框 + 内联确认，Ctrl+C 经既有裁决逻辑。 */
   private readonly input = new RawInput();
   /** 输入历史状态机（↑/↓ 召回，跨重启持久化在本类落盘）。 */
@@ -105,7 +107,25 @@ export class Cli {
         this.spinner.stop();
         console.log('\n' + dim(`${glyph.prompt} ${t}`));
       },
+      onBrowserState: (state, message) => this.renderBrowserState(state, message),
     };
+  }
+
+  async waitForDecision(signal?: AbortSignal): Promise<'resume' | 'cancel'> {
+    while (!signal?.aborted) {
+      const result = await this.input.readInline('\nType "resume" when finished, or "cancel" to stop this task: ', signal ? { signal } : {});
+      if (result.kind !== 'line') return 'cancel';
+      const decision = result.value.trim().toLowerCase();
+      if (decision === 'resume') return 'resume';
+      if (decision === 'cancel') return 'cancel';
+      console.log(dim('Please type "resume" or "cancel".'));
+    }
+    return 'cancel';
+  }
+
+  private renderBrowserState(state: BrowserSessionState, message: string): void {
+    this.spinner.stop();
+    console.log(`\n${dim(`[Browser ${state}]`)} ${message}`);
   }
 
   /**
@@ -396,7 +416,12 @@ export class Cli {
         this.streamed = false;
         // 等待指示器：turn 开始起转，首个流式 delta / 工具调用 / 通知到达即由对应回调 stop。
         this.spinner.start();
-        const result = await kernel.run(session, input, this.controller.signal);
+        let result;
+        try {
+          result = await kernel.run(session, input, this.controller.signal);
+        } finally {
+          await kernel.closeBrowserTask();
+        }
         this.spinner.stop(); // 兜底：无任何输出的 turn（幂等）
         ctrlC.running = false;
         this.controller = null;
@@ -411,6 +436,7 @@ export class Cli {
       }
     } finally {
       this.input.stop(); // 退出 raw 模式、摘除 keypress 监听、恢复终端（幂等）
+      await kernel.closeBrowserTask();
       await this.persistNewInputLines(); // 退出前批量追加本次会话新输入
       console.log('\n' + dim('Goodbye.'));
     }

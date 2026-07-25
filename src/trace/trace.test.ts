@@ -124,6 +124,12 @@ test('TraceEvent 封闭 union：switch 编译期穷尽（never 检查）', () =>
         return e.decision;
       case 'turn_stop':
         return e.stopReason;
+      case 'browser_session':
+        return e.state;
+      case 'human_intervention':
+        return e.event;
+      case 'browser_action_terminal':
+        return e.status;
       case 'rollback_summary':
         return `${e.rolledback}`;
       default: {

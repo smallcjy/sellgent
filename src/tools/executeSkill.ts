@@ -62,8 +62,7 @@ export const executeSkillTool: Tool<ExecuteSkillArgs> = {
       llm: deps.llm,
       registry: deps.registry,
       executionService: requireExecutionService(deps),
-      browser: requireBrowser(deps),
-      browserContext: requireContext(deps),
+      browserSession: requireSession(deps),
       runId: `skill-${args.skill_name}`,
     });
 
@@ -89,12 +88,7 @@ function requireExecutionService(deps: { executionService?: import('./executionS
   return deps.executionService;
 }
 
-function requireBrowser(deps: { browser?: unknown }): import('../platform/browserDriver.js').BrowserDriver {
-  if (!deps.browser) throw new Error('Managed browser session is unavailable');
-  return deps.browser as import('../platform/browserDriver.js').BrowserDriver;
-}
-
-function requireContext(deps: { browserContext?: import('../platform/browserDriver.js').BrowserCommandContext }): import('../platform/browserDriver.js').BrowserCommandContext {
-  if (!deps.browserContext) throw new Error('Managed browser command context is unavailable');
-  return deps.browserContext;
+function requireSession(deps: { browserSession?: import('../browser/browserSessionManager.js').BrowserSessionManager }): import('../browser/browserSessionManager.js').BrowserSessionManager {
+  if (!deps.browserSession) throw new Error('Managed browser session is unavailable');
+  return deps.browserSession;
 }

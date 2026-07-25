@@ -24,6 +24,12 @@ import { makeDefaultPolicy } from './agent/policy.js';
 import { RejectStreak } from './agent/rejectStreak.js';
 import { contextBudget } from './config/config.js';
 import { NoopTraceSink } from './trace/sinks.js';
+import { TraceEmitter } from './trace/emitter.js';
+import { AgentBrowserDriver } from './platform/agentBrowserDriver.js';
+import { BrowserSessionManager } from './browser/browserSessionManager.js';
+import { BrowserControlCoordinator, type HumanControlEvent } from './browser/browserControlCoordinator.js';
+import { ToolExecutionService } from './tools/executionService.js';
+import type { ToolDeps } from './tools/registry.js';
 
 async function main(): Promise<void> {
   // 1. Load configuration
@@ -76,6 +82,62 @@ async function main(): Promise<void> {
   };
   const rejectStreak = new RejectStreak(config.gate.rejectThreshold);
   const trace = config.trace.enabled ? new NoopTraceSink() : new NoopTraceSink(); // Simplified for v0.7.1
+  const browserTrace = new TraceEmitter(trace, (message) => ui.onNotice(message));
+
+  const browserDriver = new AgentBrowserDriver({ commandTimeout: config.browser?.commandTimeout });
+  const browserSession = new BrowserSessionManager({
+    driver: browserDriver,
+    dependencies: {
+      onState: (state) => {
+        browserTrace.emit({ type: 'browser_session', sessionId: browserSession.getSessionId(), state });
+        const event = state === 'STARTING' ? 'starting' : state === 'READY' ? 'ready' : state === 'COMPLETED' ? 'completed' : state === 'CLOSED' ? 'closed' : state === 'FAILED' ? 'failed' : undefined;
+        if (event) {
+          void log.append({ recordType: 'browser_control', timestamp: new Date().toISOString(), eventId: crypto.randomUUID(), sessionId: browserSession.getSessionId(), generation: browserSession.getGeneration(), actor: 'system', event }).catch(() => ui.onNotice('Browser audit could not be recorded.'));
+        }
+      },
+    },
+    launcherConfig: {
+      chromePath: config.browser?.chromePath,
+      startupTimeoutMs: config.browser?.startupTimeoutMs,
+      cleanupTimeoutMs: config.browser?.cleanupTimeoutMs,
+    },
+  });
+  const toolDeps: ToolDeps = {
+    product: null as any,
+    order: null as any,
+    llm,
+    registry,
+  };
+  const auditControl = async (event: HumanControlEvent) => {
+    await log.append({
+      recordType: 'browser_control', timestamp: new Date().toISOString(),
+      eventId: crypto.randomUUID(), sessionId: browserSession.getSessionId(),
+      generation: event.generation,
+      actor: event.type === 'waiting_for_human' ? 'system' : event.type === 'cancelled' ? 'human' : 'system',
+      event: event.type === 'waiting_for_human' ? 'waiting_for_human' : event.type === 'resuming' ? 'resuming' : event.type === 'replan_required' ? 'resumed' : event.type === 'cancelled' ? 'human_cancelled' : 'resume_failed',
+      ...(event.type === 'waiting_for_human' ? { reason: event.reason } : {}),
+    });
+  };
+  const coordinator = new BrowserControlCoordinator(browserSession, {
+    decisionSource: cli,
+    onState: ui.onBrowserState,
+    trace: browserTrace,
+    audit: (event) => { void auditControl(event).catch(() => ui.onNotice('Browser audit could not be recorded.')); },
+  });
+  const executionService = new ToolExecutionService({
+    registry, toolDeps, policy, thresholds, ask: cli.ask, log,
+    control: {
+      authorize: (tool, permit, signal) => {
+        if (signal?.aborted) return { status: 'cancelled', reason: 'user_interrupted', content: 'The operation was cancelled before execution.' };
+        if (!['navigate_to', 'click_element', 'fill_field', 'execute_skill'].includes(tool.name)) return { ok: true };
+        if (!permit || !browserSession.authorize(permit)) return { status: 'stale', reason: 'browser_permit_invalid', content: 'The browser action is no longer valid. Reassess the page before continuing.' };
+        return { ok: true };
+      },
+    },
+    browser: { session: browserSession, driver: browserDriver, coordinator },
+    trace: browserTrace,
+  });
+  toolDeps.executionService = executionService;
 
   // 6. Create Kernel (note: stores will be minimal/mock for web agent)
   const kernel = createKernel(
@@ -95,6 +157,8 @@ async function main(): Promise<void> {
       thresholds,
       rejectStreak,
       trace,
+      executionService,
+      browserSession,
     },
     0, // sessionStartIndex
   );

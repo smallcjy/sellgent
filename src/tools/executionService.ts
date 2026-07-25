@@ -3,6 +3,10 @@ import { gateDecision, type GateSubject, type RiskThresholds } from '../agent/ga
 import type { Policy } from '../agent/policy.js';
 import { UnknownWriteError } from '../platform/writeOutcome.js';
 import type { BrowserCommandPermit } from '../browser/sessionTypes.js';
+import { BrowserSessionManager } from '../browser/browserSessionManager.js';
+import { assessBlocking } from '../browser/blockingStateDetector.js';
+import { BrowserControlCoordinator } from '../browser/browserControlCoordinator.js';
+import type { BrowserDriver } from '../platform/browserDriver.js';
 import { OperationLog, type ActionSource } from '../logging/operationLog.js';
 import type { Tool, ToolDeps, ToolRegistry } from './registry.js';
 
@@ -25,7 +29,11 @@ export type ToolExecutionResult =
   | { status: 'unknown'; reason: string; content: string };
 
 export interface ToolExecutionControl {
-  authorize(tool: Tool<any>, permit: BrowserCommandPermit | undefined, signal?: AbortSignal): ToolExecutionResult | { ok: true };
+  authorize(
+    tool: Tool<any>,
+    permit: BrowserCommandPermit | undefined,
+    signal?: AbortSignal,
+  ): Promise<ToolExecutionResult | { ok: true }> | ToolExecutionResult | { ok: true };
 }
 
 export interface ToolExecutionServiceDeps {
@@ -36,6 +44,12 @@ export interface ToolExecutionServiceDeps {
   ask: AskFn;
   log: OperationLog;
   control: ToolExecutionControl;
+  trace?: { emit(input: import('../trace/types.js').TraceEventInput): void };
+  browser?: {
+    session: BrowserSessionManager;
+    driver: BrowserDriver;
+    coordinator: BrowserControlCoordinator;
+  };
 }
 
 export class ToolExecutionService {
@@ -56,7 +70,11 @@ export class ToolExecutionService {
     const prepared = this.prepare(request);
     if ('result' in prepared) return this.terminal(request, prepared.result);
 
-    const authorized = this.deps.control.authorize(prepared.tool, request.browserPermit, request.signal);
+    const browserPrepared = await this.prepareBrowser(request, prepared.tool);
+    if ('result' in browserPrepared) return this.terminal(request, browserPrepared.result, prepared.tool, browserPrepared.args);
+    request = { ...request, browserPermit: browserPrepared.permit };
+
+    const authorized = await this.deps.control.authorize(prepared.tool, request.browserPermit, request.signal);
     if (!('ok' in authorized && authorized.ok)) return this.terminal(request, authorized as ToolExecutionResult);
 
     if (prepared.tool.kind === 'read') return this.executeHandler(request, prepared.tool, prepared.args);
@@ -72,9 +90,40 @@ export class ToolExecutionService {
       return this.terminal(request, this.result('cancelled', 'human_denied'));
     }
 
-    const reauthorized = this.deps.control.authorize(prepared.tool, request.browserPermit, request.signal);
+    const reauthorized = await this.deps.control.authorize(prepared.tool, request.browserPermit, request.signal);
     if (!('ok' in reauthorized && reauthorized.ok)) return this.terminal(request, reauthorized as ToolExecutionResult);
     return this.executeHandler(request, prepared.tool, prepared.args, subject, gate);
+  }
+
+  private async prepareBrowser(
+    request: ToolExecutionRequest,
+    tool: Tool<any>,
+  ): Promise<{ permit?: BrowserCommandPermit; args?: unknown } | { result: ToolExecutionResult; args?: unknown }> {
+    if (!isBrowserTool(tool) || !this.deps.browser) return {};
+    const browser = this.deps.browser;
+
+    try {
+      await browser.session.ensureReady(request.signal);
+      browser.session.activateAgent();
+      const permit = browser.session.issueAgentActionPermit();
+      this.deps.toolDeps.browser = browser.driver;
+      this.deps.toolDeps.browserSession = browser.session;
+      this.deps.toolDeps.browserContext = { sessionName: browser.session.getSessionName(), signal: request.signal };
+      this.deps.toolDeps.browserPermit = permit;
+      this.deps.trace?.emit({ type: 'browser_session', sessionId: browser.session.getSessionId(), state: browser.session.getState() });
+
+      const observation = await browser.session.observe(permit, request.signal);
+      const assessment = assessBlocking(observation);
+      if (assessment.kind === 'clear') return { permit };
+
+      const outcome = await browser.coordinator.coordinate(assessment, request.signal);
+      if (outcome.status === 'replan_required') {
+        return { result: { status: 'replan_required', reason: 'human_intervention_resumed', freshObservation: outcome.observation, content: 'Browser state changed after human intervention. Reassess the page before taking another action.' } };
+      }
+      return { result: this.result(outcome.status === 'cancelled' ? 'cancelled' : 'failed', outcome.status === 'cancelled' ? 'human_cancelled' : 'browser_session_lost') };
+    } catch (error) {
+      return { result: this.result('failed', error instanceof Error ? error.message : 'Browser session startup failed') };
+    }
   }
 
   private prepare(request: ToolExecutionRequest): { tool: Tool<any>; args: any } | { result: ToolExecutionResult } {
@@ -136,12 +185,27 @@ export class ToolExecutionService {
     await this.deps.log.append({
       recordType: 'write_operation', actionId: request.actionId, runId: request.runId, source: request.source,
       timestamp: new Date().toISOString(), rawInstruction: request.rawInstructionDigest,
-      toolCall: { name: tool?.name ?? request.toolName, args: args ?? request.rawArguments },
+      toolCall: { name: tool?.name ?? request.toolName, args: redactToolArgs(tool?.name ?? request.toolName, args ?? request.rawArguments) },
       before: subject ?? null, after: null,
       status: result.status === 'executed' ? 'executed' : result.status === 'cancelled' ? 'cancelled' : result.status === 'unknown' ? 'unknown' : 'failed',
       ...(gate ? { risk: gate.effectiveRisk, decision: gate.decision } : {}),
       ...(result.status === 'executed' ? {} : { error: 'reason' in result ? result.reason : 'execution_failed' }),
     });
+    this.deps.trace?.emit({
+      type: 'browser_action_terminal',
+      actionId: request.actionId,
+      status: result.status,
+    });
     return result;
   }
+}
+
+function isBrowserTool(tool: Tool<any>): boolean {
+  return tool.name === 'navigate_to' || tool.name === 'click_element' || tool.name === 'fill_field';
+}
+
+function redactToolArgs(toolName: string, args: unknown): unknown {
+  if (toolName !== 'fill_field' || !args || typeof args !== 'object') return args;
+  const { value: _value, ...safe } = args as Record<string, unknown>;
+  return { ...safe, value: '<REDACTED VALUE>' };
 }

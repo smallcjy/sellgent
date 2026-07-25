@@ -1,7 +1,8 @@
 import { z } from 'zod';
 import type { Tool } from './registry.js';
 import { locateElement } from '../skill/locator.js';
-import type { BrowserCommandContext, BrowserDriver } from '../platform/browserDriver.js';
+import type { BrowserSessionManager } from '../browser/browserSessionManager.js';
+import type { BrowserCommandPermit } from '../browser/sessionTypes.js';
 
 const ClickElementArgsSchema = z.object({
   element_description: z.string().min(1).refine((value) => !/^[#.][\w-]+$|^\[[\w-]+/.test(value) && !value.includes('>>'), { message: 'element_description must be natural language, not selector' }),
@@ -13,16 +14,21 @@ export const clickElementTool: Tool<ClickElementArgs> = {
   jsonSchema: { type: 'object', properties: { element_description: { type: 'string', description: 'Natural language description of the element' } }, required: ['element_description'] },
   argsSchema: ClickElementArgsSchema,
   async handler(args, deps) {
-    const { browser, ctx } = managedBrowser(deps);
-    const page = await browser.observe(ctx);
+    const session = managedSession(deps);
+    const permit = requirePermit(deps);
+    const page = await session.observe(permit);
     const element = await locateElement(args.element_description, { url_pattern: '*' }, { origin: page.origin ?? page.url, refs: { ...page.refs } });
     if (!element) return { success: false, error: `Element not found: ${args.element_description}` };
-    const result = await browser.click(element.ref, ctx);
+    const result = await session.run({ kind: 'click', ref: element.ref }, permit);
     return result.status === 'executed' ? { success: true, element: args.element_description } : { success: false, error: result.error ?? 'Click outcome unknown' };
   },
 };
 
-function managedBrowser(deps: { browser?: unknown; browserContext?: BrowserCommandContext }): { browser: BrowserDriver; ctx: BrowserCommandContext } {
-  if (!deps.browser || !deps.browserContext) throw new Error('Managed browser session is unavailable');
-  return { browser: deps.browser as BrowserDriver, ctx: deps.browserContext };
+function managedSession(deps: { browserSession?: BrowserSessionManager }): BrowserSessionManager {
+  if (!deps.browserSession) throw new Error('Managed browser session is unavailable');
+  return deps.browserSession;
+}
+function requirePermit(deps: { browserPermit?: BrowserCommandPermit }): BrowserCommandPermit {
+  if (!deps.browserPermit) throw new Error('Managed browser command is unavailable');
+  return deps.browserPermit;
 }

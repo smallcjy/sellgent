@@ -6,6 +6,8 @@ import type { OperationPreview } from '../confirm/confirm.js';
 import type { GateSubject, RiskThresholds } from '../agent/gate.js';
 import type { LlmClient } from '../llm/client.js';
 import type { BrowserCommandContext, BrowserDriver } from '../platform/browserDriver.js';
+import type { BrowserCommandPermit } from '../browser/sessionTypes.js';
+import type { BrowserSessionManager } from '../browser/browserSessionManager.js';
 import type { ToolExecutionService } from './executionService.js';
 
 /** 工具读写分类：决定是否走人工确认节点。 */
@@ -36,8 +38,12 @@ export interface ToolDeps extends StoreBundle {
   registry: ToolRegistry;
   /** Managed browser capability. Raw CLI access is deliberately unavailable to tools. */
   browser?: BrowserDriver;
+  /** The sole owner of the browser command lifecycle. */
+  browserSession?: BrowserSessionManager;
   /** Manager-issued context for the current browser command. */
   browserContext?: BrowserCommandContext;
+  /** Current manager-issued authorization token; never recorded or shown. */
+  browserPermit?: BrowserCommandPermit;
   /** Central execution boundary used by orchestration tools. */
   executionService?: ToolExecutionService;
 }

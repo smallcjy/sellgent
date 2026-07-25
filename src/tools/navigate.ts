@@ -1,5 +1,7 @@
 import { z } from 'zod';
 import type { Tool } from './registry.js';
+import type { BrowserSessionManager } from '../browser/browserSessionManager.js';
+import type { BrowserCommandPermit } from '../browser/sessionTypes.js';
 
 const NavigateArgsSchema = z.object({ url: z.string().url('Invalid URL format') });
 type NavigateArgs = z.infer<typeof NavigateArgsSchema>;
@@ -14,18 +16,18 @@ export const navigateTool: Tool<NavigateArgs> = {
   async handler(args, deps) {
     const url = new URL(args.url);
     if (!['http:', 'https:'].includes(url.protocol)) throw new Error(`Unsupported protocol: ${url.protocol}`);
-    const browser = requireBrowser(deps);
-    const result = await browser.open(args.url, requireContext(deps));
+    const session = requireSession(deps);
+    const result = await session.run({ kind: 'open', url: args.url }, requirePermit(deps));
     if (result.status !== 'executed') throw new Error(result.error ?? 'Navigation outcome unknown');
     return { success: true, url: args.url };
   },
 };
 
-function requireBrowser(deps: { browser?: unknown }): import('../platform/browserDriver.js').BrowserDriver {
-  if (!deps.browser) throw new Error('Managed browser session is unavailable');
-  return deps.browser as import('../platform/browserDriver.js').BrowserDriver;
+function requireSession(deps: { browserSession?: BrowserSessionManager }): BrowserSessionManager {
+  if (!deps.browserSession) throw new Error('Managed browser session is unavailable');
+  return deps.browserSession;
 }
-function requireContext(deps: { browserContext?: import('../platform/browserDriver.js').BrowserCommandContext }): import('../platform/browserDriver.js').BrowserCommandContext {
-  if (!deps.browserContext) throw new Error('Managed browser command context is unavailable');
-  return deps.browserContext;
+function requirePermit(deps: { browserPermit?: BrowserCommandPermit }): BrowserCommandPermit {
+  if (!deps.browserPermit) throw new Error('Managed browser command is unavailable');
+  return deps.browserPermit;
 }

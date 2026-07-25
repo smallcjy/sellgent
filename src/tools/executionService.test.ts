@@ -123,7 +123,7 @@ test('conversation and skill writes share confirmation and terminal sequence', a
 test('browser preview redacts values and product preview retains product rendering', async () => {
   let browserPrompt = '';
   const browser = await service(writeTool(async () => ({}), { name: 'fill_field' }), { authorize: () => ({ ok: true }) }, async (prompt: string) => { browserPrompt = prompt; return 'yes'; });
-  await browser.service.execute(request({ toolName: 'fill_field' }));
+  await browser.service.execute(request({ toolName: 'fill_field', rawArguments: { element_description: 'Password field', value: 'secret-value' } }));
   assert.match(browserPrompt, /Password field/);
   assert.match(browserPrompt, /<REDACTED VALUE>/);
   assert.doesNotMatch(browserPrompt, /secret-value/);

@@ -13,6 +13,7 @@ import type { SessionStore, SessionMeta, SessionHandle } from '../session/sessio
 import type { LoopResult, RollbackResult } from '../agent/types.js';
 import type { ChatCompletionMessageParam } from 'openai/resources/chat/completions';
 import { NoopTraceSink, type TraceSink } from '../trace/types.js';
+import type { BrowserSessionManager } from '../browser/browserSessionManager.js';
 
 /**
  * 注入边界：把原先散落在 index.ts 里手工 new 的依赖收敛为一处显式注入。
@@ -41,6 +42,9 @@ export interface KernelDeps {
   rejectStreak: AgentDeps['rejectStreak'];
   // ── 只读 trace 旁路（可选，不传 = NoopTraceSink）──
   trace?: TraceSink;
+  executionService?: AgentDeps['executionService'];
+  /** Optional browser task owned by this process. */
+  browserSession?: BrowserSessionManager;
 }
 
 /**
@@ -54,6 +58,7 @@ export class Kernel {
     private readonly agent: Agent,
     private readonly rollback: RollbackService,
     private readonly sessionStore: SessionStore,
+    private readonly browserSession?: BrowserSessionManager,
   ) {}
 
   // ── 会话生命周期（转调 Agent）──
@@ -104,6 +109,11 @@ export class Kernel {
     return this.agent.runTurn(session, instruction, signal);
   }
 
+  async closeBrowserTask(): Promise<void> {
+    if (!this.browserSession) return;
+    await this.browserSession.close();
+  }
+
   // ── 回滚（转调 RollbackService，不旁路控制流）──
   undoLast(signal?: AbortSignal): Promise<RollbackResult> {
     return this.rollback.rollbackLast(signal);
@@ -141,6 +151,7 @@ export function createKernel(
     thresholds: deps.thresholds,
     rejectStreak: deps.rejectStreak,
     trace,
+    executionService: deps.executionService,
   });
 
   const rollback = new RollbackService(
@@ -157,5 +168,5 @@ export function createKernel(
     sessionStartIndex,
   );
 
-  return new Kernel(agent, rollback, deps.sessionStore);
+  return new Kernel(agent, rollback, deps.sessionStore, deps.browserSession);
 }
