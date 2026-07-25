@@ -81,6 +81,45 @@ test('unknown write has one handler attempt and one terminal audit', async () =>
   await rm(setup.dir, { recursive: true, force: true });
 });
 
+test('execute_skill is read orchestration and does not request confirmation', async () => {
+  let confirms = 0;
+  let calls = 0;
+  const tool: Tool<any> = {
+    name: 'execute_skill', description: 'Run skill', kind: 'read', baseRisk: 'low', jsonSchema: {}, argsSchema: z.object({}),
+    handler: async () => { calls++; return { success: true }; },
+  };
+  const setup = await service(tool, { authorize: () => ({ ok: true }) }, async () => { confirms++; return 'yes'; });
+  const result = await setup.service.execute(request({ toolName: 'execute_skill' }));
+  assert.equal(result.status, 'executed');
+  assert.equal(calls, 1);
+  assert.equal(confirms, 0);
+  await rm(setup.dir, { recursive: true, force: true });
+});
+
+test('conversation and skill writes share confirmation and terminal sequence', async () => {
+  const events: string[] = [];
+  const tool = writeTool(async () => { events.push('handler'); return { success: true }; });
+  const dir = await mkdtemp(join(tmpdir(), 'execution-service-parity-'));
+  const registry = new ToolRegistry();
+  registry.register(tool);
+  const log = new OperationLog(join(dir, 'operations.jsonl'));
+  const execution = new ToolExecutionService({
+    registry,
+    toolDeps: { product: { get: async () => null }, order: {} } as unknown as ToolDeps,
+    policy: makeLenientPolicy(), thresholds,
+    ask: async () => { events.push('confirm'); return 'yes'; },
+    log,
+    control: { authorize: () => ({ ok: true }) },
+  });
+  for (const source of ['conversation', 'skill'] as const) {
+    await execution.execute(request({ actionId: `${source}-action`, source: { kind: source, goalDigest: 'goal' } }));
+  }
+  assert.deepEqual(events, ['confirm', 'handler', 'confirm', 'handler']);
+  const entries = await log.load();
+  assert.deepEqual(entries.map((entry) => entry.recordType === 'write_operation' ? entry.source?.kind : undefined), ['conversation', 'skill']);
+  await rm(dir, { recursive: true, force: true });
+});
+
 test('browser preview redacts values and product preview retains product rendering', async () => {
   let browserPrompt = '';
   const browser = await service(writeTool(async () => ({}), { name: 'fill_field' }), { authorize: () => ({ ok: true }) }, async (prompt: string) => { browserPrompt = prompt; return 'yes'; });

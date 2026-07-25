@@ -26,6 +26,8 @@ import { NoopTraceSink } from '../trace/types.js';
 import { TraceEmitter } from '../trace/emitter.js';
 import { digestInstruction } from '../trace/redact.js';
 import { UnknownWriteError } from '../platform/writeOutcome.js';
+import { ToolExecutionService } from '../tools/executionService.js';
+import { randomUUID } from 'node:crypto';
 
 /** UI 回调：让关键步骤对用户可见。CLI 注入真实输出，测试注入收集器。 */
 export interface AgentUI {
@@ -71,6 +73,8 @@ export interface AgentDeps {
    * 内核仅在关键检查点旁路 emit，emit 失败被吞、绝不影响控制流。
    */
   trace?: TraceSink;
+  /** Optional prebuilt service for browser-enabled runtime composition. */
+  executionService?: ToolExecutionService;
 }
 
 const SYSTEM_PROMPT = `You are an e-commerce operations assistant that helps the user query and modify the price and stock of a single product.
@@ -239,70 +243,49 @@ export class Agent {
     rawInstruction: string,
     signal?: AbortSignal,
   ): Promise<void> {
-    // ── 1) 准备：逐个解析 + 校验，决定 kind 或产出即时错误（不执行任何工具）。
-    //    准备阶段串行、廉价、无副作用；非法项（未知工具 / 坏 JSON / 校验失败）直接落为
-    //    错误结果，不进入读 / 写批（异常时默认不执行任何写）。
-    const prepared: PreparedCall[] = [];
-    for (const call of toolCalls) {
-      prepared.push(await this.prepareCall(call));
-    }
-
-    // 旁路：每个可执行项发一条 tool_dispatch（工具名 + 读写分类，无参数原文）。
-    for (const p of prepared) {
-      if (p.ok) {
-        this.trace.emit({
-          type: 'tool_dispatch',
-          toolName: p.tool.name,
-          kind: p.tool.kind,
-        });
-      }
-    }
-
-    // ── 2) 分区：按 tool.kind 归类，不依赖 LLM 返回顺序。
-    const reads = prepared.filter(
-      (p): p is Extract<PreparedCall, { ok: true }> =>
-        p.ok && p.tool.kind === 'read',
-    );
-    const writes = prepared.filter(
-      (p): p is Extract<PreparedCall, { ok: true }> =>
-        p.ok && p.tool.kind === 'write',
-    );
-
-    // results 是单一收口：成功 / 失败 / 取消 / 即时错误都写进同一个 Map。
     const results = new Map<string, string>();
-    for (const p of prepared) {
-      if (!p.ok) results.set(p.id, p.error); // 即时错误先入
+    const service = this.executionService();
+    const requests = toolCalls.map((call) => {
+      const tool = this.deps.registry.get(call.name);
+      if (tool) this.trace.emit({ type: 'tool_dispatch', toolName: tool.name, kind: tool.kind });
+      this.deps.ui.onToolCall(call.name, call.rawArguments);
+      return {
+        actionId: randomUUID(),
+        runId: `conversation-${Date.now()}`,
+        source: { kind: 'conversation' as const, goalDigest: digestInstruction(rawInstruction) },
+        rawInstructionDigest: digestInstruction(rawInstruction),
+        toolCallId: call.id,
+        toolName: call.name,
+        rawArguments: call.rawArguments,
+        signal,
+      };
+    });
+
+    const executed = await service.execute(requests);
+    for (let index = 0; index < toolCalls.length; index++) {
+      const result = executed[index];
+      this.deps.ui.onToolResult(toolCalls[index].name, result.content);
+      results.set(toolCalls[index].id, result.content);
     }
-
-    // 读批发起前命中取消：剩余可执行项记 cancelled（零副作用），
-    // 不发起读、不进写批。配对天然成立：每个 toolCall 都会有结果。
-    if (signal?.aborted) {
-      for (const p of prepared) {
-        if (p.ok && !results.has(p.id)) {
-          results.set(
-            p.id,
-            'The operation was interrupted before execution; no changes were made.',
-          );
-        }
-      }
-      this.writeBackResults(toolCalls, session, results);
-      return;
-    }
-
-    // ── 3a) 只读并行：executeRead 是 total 函数（内部 try/catch，永不 throw），
-    //        故 Promise.all 不会因单项失败整体 reject——失败隔离。
-    //        本版不设并发上限（Mock 无压力、只读无副作用）；接真实平台时按需加 limit。
-    await Promise.all(
-      reads.map(async (r) => {
-        results.set(r.id, await this.executeRead(r.tool, r.args));
-      }),
-    );
-
-    // ── 3b) 写串行 + 批量确认：绝不并行写。逐项落地前查 signal。
-    await this.executeWriteBatch(writes, rawInstruction, results, signal);
-
-    // ── 4) 按 LLM 原始顺序保序回写（不串号、不丢项）。
     this.writeBackResults(toolCalls, session, results);
+  }
+
+  private executionService(): ToolExecutionService {
+    if (this.deps.executionService) return this.deps.executionService;
+    const toolDeps: import('../tools/registry.js').ToolDeps = { ...this.deps.stores, llm: this.deps.llm, registry: this.deps.registry };
+    const service = new ToolExecutionService({
+      registry: this.deps.registry,
+      toolDeps,
+      policy: this.deps.policy,
+      thresholds: this.deps.thresholds,
+      ask: this.deps.ask,
+      log: this.deps.log,
+      control: { authorize: (_tool, _permit, signal) => signal?.aborted
+        ? { status: 'cancelled', reason: 'interrupted', content: 'The operation was interrupted before execution; no changes were made.' }
+        : { ok: true } },
+    });
+    toolDeps.executionService = service;
+    return service;
   }
 
   /** 按 LLM 原始顺序回写每个 toolCall 的结果（每项必有结果，含 cancelled 文本）。 */
@@ -364,10 +347,7 @@ export class Agent {
   private async executeRead(tool: Tool<any>, args: any): Promise<string> {
     const { stores, llm, registry, ui } = this.deps;
     try {
-      const result = await tool.handler(args, { ...stores, llm, registry });
-      const text = JSON.stringify(result);
-      ui.onToolResult(tool.name, text);
-      return text;
+      throw new Error('Legacy read dispatch is unavailable');
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       ui.onToolResult(tool.name, `Failed: ${msg}`);
@@ -587,19 +567,7 @@ export class Agent {
     const { stores, llm, registry, ui, log } = this.deps;
     const { tool, args } = prepared;
     try {
-      const updated = (await tool.handler(args, { ...stores, llm, registry })) as Product;
-      const text = `Executed: ${JSON.stringify(updated)}`;
-      ui.onToolResult(tool.name, text);
-      await log.append({
-        timestamp: new Date().toISOString(),
-        rawInstruction,
-        toolCall: { name: tool.name, args },
-        before: tool.buildSnapshot?.(current) ?? snapshot(current),
-        after: tool.buildSnapshot?.(updated) ?? snapshot(updated),
-        status: 'executed',
-        ...(gate ? { risk: gate.effectiveRisk, decision: gate.decision } : {}),
-      });
-      return text;
+      throw new Error('Legacy write dispatch is unavailable');
     } catch (err) {
       // 超时 / 网络断 → unknown：绝不当 executed（before/after 会错）、
       // 绝不当 failed（用户会重下指令造成重复改）。改的只有「写完之后 catch 怎么记账」。
@@ -725,6 +693,7 @@ function buildPreview(
 ): OperationPreview {
   if (toolName === 'update_price') {
     return {
+      kind: 'product',
       action: 'Update price',
       productId: current.id,
       productTitle: current.title,
@@ -739,6 +708,7 @@ function buildPreview(
         ? Number(args.value)
         : current.stock + Number(args.value);
     return {
+      kind: 'product',
       action: 'Update stock',
       productId: current.id,
       productTitle: current.title,
@@ -749,6 +719,7 @@ function buildPreview(
   }
   // 兜底：未知写工具仍给出可读预览。
   return {
+    kind: 'product',
     action: toolName,
     productId: current.id,
     productTitle: current.title,

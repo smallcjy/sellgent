@@ -6,6 +6,7 @@ import type { OperationPreview } from '../confirm/confirm.js';
 import type { GateSubject, RiskThresholds } from '../agent/gate.js';
 import type { LlmClient } from '../llm/client.js';
 import type { BrowserCommandContext, BrowserDriver } from '../platform/browserDriver.js';
+import type { ToolExecutionService } from './executionService.js';
 
 /** 工具读写分类：决定是否走人工确认节点。 */
 export type ToolKind = 'read' | 'write';
@@ -37,6 +38,8 @@ export interface ToolDeps extends StoreBundle {
   browser?: BrowserDriver;
   /** Manager-issued context for the current browser command. */
   browserContext?: BrowserCommandContext;
+  /** Central execution boundary used by orchestration tools. */
+  executionService?: ToolExecutionService;
 }
 
 /**

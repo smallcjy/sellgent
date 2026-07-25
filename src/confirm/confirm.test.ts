@@ -11,6 +11,7 @@ import {
 } from './confirm.js';
 
 const preview: OperationPreview = {
+  kind: 'product',
   action: 'Update price',
   productId: 'SKU12345',
   productTitle: "Men's cotton T-shirt, black, L",
@@ -45,6 +46,7 @@ test('其余输入一律取消', async () => {
 
 const previews: OperationPreview[] = [
   {
+    kind: 'product',
     action: 'Update price',
     productId: 'SKU12345',
     productTitle: "Men's cotton T-shirt, black, L",
@@ -53,6 +55,7 @@ const previews: OperationPreview[] = [
     targetValue: '¥49.00',
   },
   {
+    kind: 'product',
     action: 'Update stock',
     productId: 'SKU67890',
     productTitle: 'High-waist jeans, blue, M',

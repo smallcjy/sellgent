@@ -1,14 +1,20 @@
-import type { LlmClient } from '../llm/client.js';
 import type { ToolRegistry } from '../tools/registry.js';
+import type { LlmClient } from '../llm/client.js';
+import type { ToolExecutionService, ToolExecutionResult } from '../tools/executionService.js';
 import type { SkillDefinition, SkillResult } from './types.js';
 import type { SkillExecutionContext } from './context.js';
 import type { BrowserDriver, BrowserCommandContext } from '../platform/browserDriver.js';
+import { randomUUID } from 'node:crypto';
+import { digestInstruction } from '../trace/redact.js';
 
 export interface ExecuteSkillDeps {
   llm: LlmClient;
   registry: ToolRegistry;
+  executionService: ToolExecutionService;
   browser: BrowserDriver;
   browserContext: BrowserCommandContext;
+  runId: string;
+  signal?: AbortSignal;
 }
 
 /** Dynamic Skill loop over the same managed browser capability as conversation tools. */
@@ -28,17 +34,37 @@ export async function executeSkill(
       context.roundCount++;
       context.currentPage = (await observe(deps)) as any;
       const decision = await decide(context, deps.llm, deps.registry);
-      const tool = deps.registry.get(decision.toolName);
-      if (!tool) return failed(context, `Tool not found: ${decision.toolName}`);
-      const result = await tool.handler(decision.args, { product: null as any, order: null as any, llm: deps.llm, registry: deps.registry, browser: deps.browser, browserContext: deps.browserContext }) as { success?: boolean; error?: string };
-      context.executionHistory.push({ round: context.roundCount, pageUrl: initial.url, decision, result: result as { success: boolean; error?: string }, timestamp: Date.now() });
-      if (!result.success) return failed(context, result.error ?? 'Tool execution failed');
+      if (decision.toolName === 'execute_skill') {
+        return failed(context, 'Nested execute_skill calls are not allowed');
+      }
+      const result = await deps.executionService.execute({
+        actionId: randomUUID(),
+        runId: deps.runId,
+        source: { kind: 'skill', goalDigest: digestInstruction(skillDef.goal) },
+        rawInstructionDigest: digestInstruction(skillDef.goal),
+        toolCallId: `skill-${context.roundCount}`,
+        toolName: decision.toolName,
+        rawArguments: decision.args,
+        signal: deps.signal,
+      });
+      context.executionHistory.push({ round: context.roundCount, pageUrl: (context.currentPage as any).url, decision, result: historyResult(result), timestamp: Date.now() });
+      if (result.status === 'replan_required') {
+        context.currentPage = result.freshObservation as any;
+        continue;
+      }
+      if (result.status !== 'executed') return failed(context, result.content);
       if (await checkGoal(context, deps.llm)) return { success: true, reason: 'goal_achieved', rounds: context.roundCount, history: context.executionHistory };
     }
     return { success: false, reason: 'max_rounds', rounds: context.roundCount, history: context.executionHistory };
   } catch (error) {
     return { success: false, reason: 'error', rounds: 0, history: [], error: error instanceof Error ? error.message : 'Unknown error' };
   }
+}
+
+function historyResult(result: ToolExecutionResult): { success: boolean; error?: string } {
+  return result.status === 'executed'
+    ? { success: true }
+    : { success: false, error: result.content };
 }
 
 async function observe(deps: ExecuteSkillDeps) {

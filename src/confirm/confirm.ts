@@ -7,8 +7,7 @@
 
 /** 商品操作预览四要素。 */
 export interface ProductOperationPreview {
-  /** Preserves existing product literals while making browser previews discriminated. */
-  kind?: 'product';
+  kind: 'product';
   /** 操作类型，如「修改价格」「修改库存」。 */
   action: string;
   /** 目标商品 ID。 */

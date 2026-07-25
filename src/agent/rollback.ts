@@ -497,6 +497,7 @@ export function buildInversePlan(
     field === 'price' ? `¥${targetValue.toFixed(2)}` : `${targetValue} units`;
 
   const preview: OperationPreview = {
+    kind: 'product',
     action: field === 'price' ? 'Undo price change' : 'Undo stock change',
     productId: current.id,
     productTitle: current.title,

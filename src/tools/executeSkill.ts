@@ -61,8 +61,10 @@ export const executeSkillTool: Tool<ExecuteSkillArgs> = {
     const result = await executeSkill(skillDef, {
       llm: deps.llm,
       registry: deps.registry,
+      executionService: requireExecutionService(deps),
       browser: requireBrowser(deps),
       browserContext: requireContext(deps),
+      runId: `skill-${args.skill_name}`,
     });
 
     // 3. Translate result to text
@@ -81,6 +83,11 @@ export const executeSkillTool: Tool<ExecuteSkillArgs> = {
     }
   },
 };
+
+function requireExecutionService(deps: { executionService?: import('./executionService.js').ToolExecutionService }): import('./executionService.js').ToolExecutionService {
+  if (!deps.executionService) throw new Error('Tool execution service is unavailable');
+  return deps.executionService;
+}
 
 function requireBrowser(deps: { browser?: unknown }): import('../platform/browserDriver.js').BrowserDriver {
   if (!deps.browser) throw new Error('Managed browser session is unavailable');

@@ -44,7 +44,11 @@ export class ToolExecutionService {
   async execute(request: ToolExecutionRequest): Promise<ToolExecutionResult>;
   async execute(requests: ToolExecutionRequest[]): Promise<ToolExecutionResult[]>;
   async execute(request: ToolExecutionRequest | ToolExecutionRequest[]): Promise<ToolExecutionResult | ToolExecutionResult[]> {
-    if (Array.isArray(request)) return Promise.all(request.map((item) => this.executeOne(item)));
+    if (Array.isArray(request)) {
+      const results: ToolExecutionResult[] = [];
+      for (const item of request) results.push(await this.executeOne(item));
+      return results;
+    }
     return this.executeOne(request);
   }
 
