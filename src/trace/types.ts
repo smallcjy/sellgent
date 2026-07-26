@@ -31,7 +31,7 @@ export type TraceEvent =
   | (TraceEnvelope & {
       type: 'tool_dispatch';
       toolName: string;
-      kind: 'read' | 'write';
+      kind: 'read' | 'write' | 'page_write';
     })
   | (TraceEnvelope & {
       type: 'gate_decision';
@@ -76,7 +76,7 @@ export type TraceEvent =
 export type TraceEventInput =
   | { type: 'turn_start'; instructionDigest: string }
   | { type: 'llm_call'; round: number; trimmed: boolean; retried: boolean }
-  | { type: 'tool_dispatch'; toolName: string; kind: 'read' | 'write' }
+  | { type: 'tool_dispatch'; toolName: string; kind: 'read' | 'write' | 'page_write' }
   | {
       type: 'gate_decision';
       toolName: string;

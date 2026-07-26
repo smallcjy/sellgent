@@ -12,6 +12,7 @@ import { ToolRegistry } from './registry.js';
 import { ToolExecutionService, type ToolExecutionControl, type ToolExecutionRequest, type ToolExecutionResult } from './executionService.js';
 import { BrowserSessionManager } from '../browser/browserSessionManager.js';
 import { BrowserControlCoordinator } from '../browser/browserControlCoordinator.js';
+import { TargetReviewCoordinator } from '../authoring/targetReviewCoordinator.js';
 import type { BrowserDriver, PageObservation } from '../platform/browserDriver.js';
 import { EventEmitter } from 'node:events';
 import type { ChildProcess } from 'node:child_process';
@@ -45,7 +46,10 @@ async function service(tool: Tool<any>, control: ToolExecutionControl, ask: (pro
 }
 
 function browserPage(overrides: Partial<PageObservation> = {}): PageObservation {
-  return { complete: true, url: 'https://shop.example.test/products', refs: { action: { role: 'button', name: 'Save changes' }, email: { role: 'textbox', name: 'Email address' } }, ...overrides };
+  return { complete: true, url: 'https://shop.example.test/products', refs: { action: { role: 'button', name: 'Save changes' }, email: { role: 'textbox', name: 'Email address' } }, targets: {
+    action: { observationId: 'observation-1', documentGeneration: 'document-1', nodeIdentity: 'node-action', targetToken: 'target-action', semanticFingerprint: 'fingerprint-action', pageDigest: 'page-1' },
+    email: { observationId: 'observation-1', documentGeneration: 'document-1', nodeIdentity: 'node-email', targetToken: 'target-email', semanticFingerprint: 'fingerprint-email', pageDigest: 'page-1' },
+  }, ...overrides };
 }
 
 class BrowserFake implements BrowserDriver {
@@ -54,7 +58,19 @@ class BrowserFake implements BrowserDriver {
   constructor(...observations: PageObservation[]) { this.observations = observations; }
   async connect(): Promise<void> { this.calls.push('connect'); }
   async getConnectedEndpoint() { return { port: 45678, browserPath: '/devtools/browser/owned' }; }
-  async observe(): Promise<PageObservation> { this.calls.push('observe'); return this.observations.shift() ?? browserPage(); }
+  async observe(): Promise<PageObservation> {
+    this.calls.push('observe');
+    const page = this.observations.shift() ?? browserPage();
+    if (page.targets && Object.keys(page.refs).every((ref) => ref in page.targets!)) return page;
+    return {
+      ...page,
+      targets: Object.fromEntries(Object.entries(page.refs).map(([ref, node]) => [ref, {
+        observationId: 'observation-1', documentGeneration: 'document-1', nodeIdentity: `${node.role ?? ''}:${node.name ?? ''}`,
+        targetToken: `${node.role ?? ''}:${node.name ?? ''}`, semanticFingerprint: `${node.role ?? ''}:${node.name ?? ''}`,
+        pageDigest: page.url,
+      }])),
+    };
+  }
   async highlightTarget() { this.calls.push('highlight'); return { handle: 'highlight-1' }; }
   async clearHighlight() { this.calls.push('clear'); return 'cleared' as const; }
   async open(): Promise<{ status: 'executed' }> { this.calls.push('open'); return { status: 'executed' }; }
@@ -74,7 +90,7 @@ async function browserService(tool: Tool<any>, driver: BrowserFake, ask: (prompt
   const coordinator = new BrowserControlCoordinator(session, { decisionSource: { waitForDecision: async () => 'resume' } });
   return {
     dir,
-    service: new ToolExecutionService({ registry, toolDeps: { product: { get: async () => null }, order: {} } as unknown as ToolDeps, policy: makeLenientPolicy(), thresholds, ask, log, control: { authorize: () => ({ ok: true }) }, browser: { session, driver, coordinator } }),
+    service: new ToolExecutionService({ registry, toolDeps: { product: { get: async () => null }, order: {} } as unknown as ToolDeps, policy: makeLenientPolicy(), thresholds, ask, log, control: { authorize: () => ({ ok: true }) }, browser: { session, driver, coordinator, targetReview: new TargetReviewCoordinator(driver), askTargetApproval: async ({ page, action, target }) => ask(`Review highlighted ${action} target "${target}" on ${page}. Proceed? (y/N) `).then((answer) => /^(y|yes)$/i.test(answer.trim())) } }),
   };
 }
 
@@ -98,6 +114,35 @@ test('initial blank observation permits the first navigation and fresh blocked l
   const result = await setup.service.execute(request({ toolName: 'navigate_to', rawArguments: { url: 'https://shop.example.test/login' } }));
   assert.equal(result.status, 'replan_required');
   assert.equal(driver.calls.includes('open'), true);
+  await rm(setup.dir, { recursive: true, force: true });
+});
+
+test('browser write without a target review coordinator fails closed before execution', async () => {
+  const driver = new BrowserFake(browserPage());
+  const dir = await mkdtemp(join(tmpdir(), 'execution-browser-no-review-'));
+  const registry = new ToolRegistry(); registry.register(clickElementTool);
+  const log = new OperationLog(join(dir, 'operations.jsonl'));
+  const process = new EventEmitter() as ChildProcess;
+  Object.assign(process, { pid: 42, exitCode: null, killed: false });
+  const owned: OwnedChrome = { instanceId: 'owned', process, pid: 42, profileDir: 'private-profile', endpoint: { port: 45678, browserPath: '/devtools/browser/owned' } };
+  const session = new BrowserSessionManager({ driver, dependencies: { launcher: async () => owned, cleanup: async () => {}, randomId: () => 'session-1' } });
+  const coordinator = new BrowserControlCoordinator(session, { decisionSource: { waitForDecision: async () => 'resume' } });
+  const execution = new ToolExecutionService({ registry, toolDeps: { product: { get: async () => null }, order: {} } as unknown as ToolDeps, policy: makeLenientPolicy(), thresholds, ask: async () => 'yes', log, control: { authorize: () => ({ ok: true }) }, browser: { session, driver, coordinator } });
+  const result = await execution.execute(request({ toolName: 'click_element', rawArguments: { element_description: 'save button' } }));
+  assert.equal(result.status, 'blocked');
+  assert.equal((result as { reason?: string }).reason, 'browser_target_review_unavailable');
+  assert.equal(driver.calls.includes('click'), false);
+  await rm(dir, { recursive: true, force: true });
+});
+
+test('navigate_to requires human confirmation even when policy auto-approves', async () => {
+  let prompts = 0;
+  const driver = new BrowserFake({ complete: true, url: 'about:blank', refs: {} }, { complete: true, url: 'about:blank', refs: {} }, browserPage());
+  const setup = await browserService(navigateTool, driver, async () => { prompts++; return 'no'; });
+  const result = await setup.service.execute(request({ toolName: 'navigate_to', rawArguments: { url: 'https://shop.example.test/login' } }));
+  assert.equal(result.status, 'cancelled');
+  assert.equal(prompts, 1);
+  assert.equal(driver.calls.includes('open'), false);
   await rm(setup.dir, { recursive: true, force: true });
 });
 
@@ -313,20 +358,20 @@ test('ambiguous browser targets never prompt or execute', async () => {
 });
 
 test('a changed semantic target after confirmation is blocked before click', async () => {
-  const stable = browserPage({ refs: { save: { role: 'button', name: 'Save changes' } } });
-  const changed = browserPage({ refs: { save: { role: 'button', name: 'Save account' } } });
+  const stable = browserPage({ refs: { save: { role: 'button', name: 'Save changes' } }, targets: undefined });
+  const changed = browserPage({ refs: { save: { role: 'button', name: 'Save account' } }, targets: undefined });
   const driver = new BrowserFake(stable, stable, stable, changed);
   const setup = await browserService(clickElementTool, driver);
   const result = await setup.service.execute(request({ toolName: 'click_element', rawArguments: { element_description: 'save button' } }));
-  assert.equal(result.status, 'failed');
+  assert.equal(result.status, 'stale');
   assert.equal(driver.calls.includes('click'), false);
   await rm(setup.dir, { recursive: true, force: true });
 });
 
 test('a refreshed ref for the same semantic target can execute', async () => {
-  const stable = browserPage({ refs: { old: { role: 'button', name: 'Save changes' } } });
-  const refreshed = browserPage({ refs: { fresh: { role: 'button', name: 'Save changes' } } });
-  const driver = new BrowserFake(stable, stable, refreshed, refreshed);
+  const stable = browserPage({ refs: { old: { role: 'button', name: 'Save changes' } }, targets: undefined });
+  const refreshed = browserPage({ refs: { fresh: { role: 'button', name: 'Save changes' } }, targets: undefined });
+  const driver = new BrowserFake(stable, stable, stable, refreshed, refreshed, refreshed);
   const setup = await browserService(clickElementTool, driver);
   const result = await setup.service.execute(request({ toolName: 'click_element', rawArguments: { element_description: 'save button' } }));
   assert.equal(result.status, 'executed');

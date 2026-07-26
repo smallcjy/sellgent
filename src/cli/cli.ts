@@ -30,6 +30,27 @@ import { SensitiveInputGuard } from '../authoring/sensitiveInputGuard.js';
 const MAX_PERSISTED_HISTORY_LINES = 100;
 
 /** CLI 交互层：raw-mode 自绘输入（闭合框 + 历史）、展示关键步骤、接确认。 */
+function formatToolArgs(args: unknown): string {
+  if (!args || typeof args !== 'object' || Array.isArray(args)) return '';
+  const a = args as Record<string, unknown>;
+  const pickSafe = (key: string): string | null => {
+    const value = a[key];
+    return value == null || value === '' || isSensitiveArgument(key, value) ? null : String(value);
+  };
+  const primary = pickSafe('sku') ?? pickSafe('productId') ?? pickSafe('orderId') ?? pickSafe('id') ?? pickSafe('query') ?? pickSafe('name');
+  if (primary == null) return '<REDACTED ARGS>';
+  const extra = pickSafe('price') ?? pickSafe('stock') ?? pickSafe('quantity');
+  const label = extra == null ? primary : `${primary}, ${extra}`;
+  return label.length > 60 ? `${label.slice(0, 57)}…` : label;
+}
+
+function isSensitiveArgument(key: string, value: unknown): boolean {
+  return /(?:token|code|password|passcode|secret|otp|captcha|verification.?code|auth(?:orization)?|credential|api.?key|cookie|session|value|email|username|user)/i.test(key)
+    || typeof value === 'object';
+}
+export { formatToolArgs };
+
+/** CLI 交互层：raw-mode 自绘输入（闭合框 + 历史）、展示关键步骤、接确认。 */
 export class Cli implements HumanControlDecisionSource {
   /** Raw-mode 自绘输入器（替代 readline）：闭合输入框 + 内联确认，Ctrl+C 经既有裁决逻辑。 */
   private readonly input = new RawInput();
@@ -80,7 +101,7 @@ export class Cli implements HumanControlDecisionSource {
       },
       onToolCall: (name, args) => {
         this.spinner.stop();
-        const label = this.formatArgs(args);
+        const label = formatToolArgs(args);
         const suffix = label ? dim(` (${label})`) : '';
         console.log(`\n${green(glyph.toolCall)} ${bold(name)}${suffix}`);
         // 履约不可逆：确认门弹出前先给一个显眼的一次性警示。
@@ -128,35 +149,6 @@ export class Cli implements HumanControlDecisionSource {
   private renderBrowserState(state: BrowserSessionState, message: string): void {
     this.spinner.stop();
     console.log(`\n${dim(`[Browser ${state}]`)} ${message}`);
-  }
-
-  /**
-   * 工具参数 → 紧凑标识串。挑常见键（SKU / 商品 / 订单 / 查询）渲染一个简短标签替代
-   * 整段 JSON.stringify；超长截断。绝不含凭证——工具参数只携带商品 / 订单业务字段，
-   * token 类走独立注入通道不入参数。
-   */
-  private formatArgs(args: unknown): string {
-    if (!args || typeof args !== 'object') return '';
-    const a = args as Record<string, unknown>;
-    const pick = (k: string): string | null => {
-      const v = a[k];
-      return v == null || v === '' ? null : String(v);
-    };
-    const primary =
-      pick('sku') ??
-      pick('productId') ??
-      pick('orderId') ??
-      pick('id') ??
-      pick('query') ??
-      pick('name');
-    if (primary != null) {
-      const extra = pick('price') ?? pick('stock') ?? pick('quantity');
-      const s = extra != null ? `${primary}, ${extra}` : primary;
-      return s.length > 60 ? s.slice(0, 57) + '…' : s;
-    }
-    // 无已知键：退化为紧凑 JSON（截断），避免刷屏。
-    const json = JSON.stringify(args);
-    return json.length > 60 ? json.slice(0, 57) + '…' : json;
   }
 
   /**

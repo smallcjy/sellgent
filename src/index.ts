@@ -34,6 +34,7 @@ import { AgentBrowserDriver } from './platform/agentBrowserDriver.js';
 import { BrowserSessionManager } from './browser/browserSessionManager.js';
 import { BrowserControlCoordinator, type HumanControlEvent } from './browser/browserControlCoordinator.js';
 import { ToolExecutionService } from './tools/executionService.js';
+import { TargetReviewCoordinator } from './authoring/targetReviewCoordinator.js';
 import type { ToolDeps } from './tools/registry.js';
 
 async function main(): Promise<void> {
@@ -131,6 +132,11 @@ async function main(): Promise<void> {
     trace: browserTrace,
     audit: (event) => { void auditControl(event).catch(() => ui.onNotice('Browser audit could not be recorded.')); },
   });
+  const targetReview = new TargetReviewCoordinator(browserDriver);
+  const askTargetApproval = async ({ page, action, target }: { page: string; action: 'click' | 'fill'; target: string }): Promise<boolean> => {
+    const answer = await cli.ask(`Review highlighted ${action} target "${target}" on ${page}. Proceed? (y/N) `);
+    return /^(y|yes)$/i.test(answer.trim());
+  };
   const executionService = new ToolExecutionService({
     registry, toolDeps, policy, thresholds, ask: cli.ask, log,
     control: {
@@ -141,7 +147,7 @@ async function main(): Promise<void> {
         return { ok: true };
       },
     },
-    browser: { session: browserSession, driver: browserDriver, coordinator },
+    browser: { session: browserSession, driver: browserDriver, coordinator, targetReview, askTargetApproval },
     trace: browserTrace,
   });
   toolDeps.executionService = executionService;

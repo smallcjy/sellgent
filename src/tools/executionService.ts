@@ -95,7 +95,7 @@ export class ToolExecutionService {
     if ('result' in targetReview) return this.terminal(request, targetReview.result, prepared.tool, prepared.args, subject);
     if (targetReview.grant) request = { ...request, targetReviewGrant: targetReview.grant };
     const approvedTarget = await this.loadApprovedBrowserTarget(prepared.tool, prepared.args);
-    if (isBrowserWriteTool(prepared.tool) && this.deps.browser && !approvedTarget) {
+    if (isTargetReviewTool(prepared.tool) && this.deps.browser && !approvedTarget) {
       return this.terminal(request, this.result('blocked', 'browser_target_unavailable'), prepared.tool, prepared.args, subject);
     }
     const gate = gateDecision(prepared.tool, prepared.args, subject, this.deps.policy, this.deps.thresholds);
@@ -104,7 +104,10 @@ export class ToolExecutionService {
       gate.effectiveRisk,
       gate.sensitive,
     );
-    if (!(await this.confirm(gate.decision, preview))) {
+    // Browser actions always require a human decision. Policy may influence non-browser writes,
+    // but it cannot auto-approve state changes to an external page.
+    const decision = isBrowserWriteTool(prepared.tool) ? forceHumanDecision(gate.decision) : gate.decision;
+    if (!(await this.confirm(decision, preview))) {
       return this.terminal(request, this.result('cancelled', 'human_denied'));
     }
 
@@ -170,7 +173,10 @@ export class ToolExecutionService {
 
   private async loadSubject(tool: Tool<any>, args: any): Promise<GateSubject> {
     try {
-      if (isBrowserWriteTool(tool) && this.deps.browser) {
+      if (tool.name === 'navigate_to' && this.deps.browser) {
+        return { kind: 'browser', page: redactedPage(args.url) };
+      }
+      if (isTargetReviewTool(tool) && this.deps.browser) {
         const permit = this.deps.toolDeps.browserPermit;
         if (!permit) return { kind: 'unknown' };
         const page = await this.deps.browser.session.observe(permit);
@@ -196,7 +202,7 @@ export class ToolExecutionService {
   }
 
   private async revalidateTargetGrant(request: ToolExecutionRequest, tool: Tool<any>, args: any): Promise<ToolExecutionResult | undefined> {
-    if (!isBrowserWriteTool(tool) || !this.deps.browser || !request.targetReviewGrant) return undefined;
+    if (!isTargetReviewTool(tool) || !this.deps.browser || !request.targetReviewGrant) return undefined;
     const permit = this.deps.toolDeps.browserPermit;
     const coordinator = this.deps.browser.targetReview;
     if (!permit || !coordinator) return this.result('blocked', 'browser_target_review_unavailable');
@@ -216,10 +222,11 @@ export class ToolExecutionService {
   }
 
   private async reviewBrowserTarget(request: ToolExecutionRequest, tool: Tool<any>, args: any): Promise<{ grant?: TargetReviewGrant } | { result: ToolExecutionResult }> {
-    if (!isBrowserWriteTool(tool) || !this.deps.browser) return {};
+    if (!isTargetReviewTool(tool) || !this.deps.browser) return {};
     const coordinator = this.deps.browser.targetReview;
+    const approve = this.deps.browser.askTargetApproval;
     const permit = this.deps.toolDeps.browserPermit;
-    if (!coordinator || !permit) return {};
+    if (!coordinator || !approve || !permit) return { result: this.result('blocked', 'browser_target_review_unavailable') };
     try {
       const page = await this.deps.browser.session.observe(permit, request.signal);
       const action = tool.name === 'fill_field' ? 'fill' : 'click';
@@ -230,7 +237,7 @@ export class ToolExecutionService {
       const outcome = await coordinator.review({
         actionId: request.actionId, sessionId: this.deps.browser.session.getSessionId(), browserGeneration: this.deps.browser.session.getGeneration(), target,
         context: { sessionName: this.deps.browser.session.getSessionName(), signal: request.signal },
-        approve: () => this.deps.browser!.askTargetApproval?.({ page: page.url, action, target: location.element.name ?? location.element.description }) ?? Promise.resolve(false),
+        approve: () => approve({ page: page.url, action, target: location.element.name ?? location.element.description }),
       });
       return outcome.status === 'approved' ? { grant: outcome.grant } : { result: this.result(outcome.status === 'rejected' ? 'cancelled' : 'stale', outcome.reason) };
     } catch (error) {
@@ -240,7 +247,7 @@ export class ToolExecutionService {
 
   private async loadApprovedBrowserTarget(tool: Tool<any>, args: any): Promise<{ action: 'click' | 'fill'; fingerprint: string } | undefined> {
     try {
-      if (!isBrowserWriteTool(tool) || !this.deps.browser) return undefined;
+      if (!isTargetReviewTool(tool) || !this.deps.browser) return undefined;
       const permit = this.deps.toolDeps.browserPermit;
       if (!permit) return undefined;
       const page = await this.deps.browser.session.observe(permit);
@@ -351,7 +358,15 @@ function isBrowserTool(tool: Tool<any>): boolean {
 }
 
 function isBrowserWriteTool(tool: Tool<any>): boolean {
+  return tool.kind === 'page_write' || isTargetReviewTool(tool);
+}
+
+function isTargetReviewTool(tool: Tool<any>): boolean {
   return tool.name === 'click_element' || tool.name === 'fill_field';
+}
+
+function forceHumanDecision(decision: 'auto_approve' | 'confirm' | 'double_confirm' | 'deny'): 'confirm' | 'double_confirm' | 'deny' {
+  return decision === 'auto_approve' ? 'confirm' : decision;
 }
 
 function isInitialBlank(observation: { url?: string }): boolean {

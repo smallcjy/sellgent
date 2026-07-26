@@ -12,7 +12,7 @@ import type { ToolExecutionService } from './executionService.js';
 import type { TargetReviewGrant } from '../authoring/targetReviewCoordinator.js';
 
 /** 工具读写分类：决定是否走人工确认节点。 */
-export type ToolKind = 'read' | 'write';
+export type ToolKind = 'read' | 'write' | 'page_write';
 
 /**
  * 执行层依赖包 —— 领域无关的薄接缝。
