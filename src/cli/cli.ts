@@ -313,18 +313,13 @@ export class Cli implements HumanControlDecisionSource {
 
   /** 启动横幅：标题 + 示例 + 控制键提示。着色关闭时为纯文本。 */
   private banner(): string {
-    const title = bold(cyan('E-commerce operations agent')) + dim(' (v0.3.1)');
+    const title = bold(cyan('Web operations agent')) + dim(' (v0.7.2)');
     const hint = (label: string, body: string): string =>
       `  ${gray(glyph.bullet)} ${bold(label)}  ${dim(body)}`;
     return [
       '',
       title,
-      dim('  Type an instruction in plain English to manage products and orders.'),
       '',
-      hint('Query', '"look up SKU12345", "look up SKU12345 and SKU67890"'),
-      hint('Update', '"change SKU12345 to 49", "add 50 to SKU67890 stock"'),
-      hint('Bulk', '"find products with stock below 10 and restock them to 50"'),
-      hint('Undo', '"undo" (last write) · "undo session" (this session\'s writes)'),
       hint('Sessions', '"sessions" · "sessions new [name]" · "sessions load <id>"'),
       '',
       dim(`  ${glyph.prompt} Ctrl+C interrupts a running command; press again while idle to exit.`),
