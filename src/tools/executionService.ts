@@ -10,7 +10,7 @@ import { locateElement } from '../skill/locator.js';
 import { BrowserControlCoordinator } from '../browser/browserControlCoordinator.js';
 import { TargetReviewCoordinator, type TargetReviewGrant } from '../authoring/targetReviewCoordinator.js';
 import type { BrowserDriver } from '../platform/browserDriver.js';
-import { OperationLog, type ActionSource } from '../logging/operationLog.js';
+import { OperationLog, type ActionSource, type OperationLogEntry } from '../logging/operationLog.js';
 import type { Tool, ToolDeps, ToolRegistry } from './registry.js';
 
 export interface ToolExecutionRequest {
@@ -335,15 +335,18 @@ export class ToolExecutionService {
 
   private async terminal(request: ToolExecutionRequest, result: ToolExecutionResult, tool?: Tool<any>, args?: unknown, subject?: GateSubject, gate?: ReturnType<typeof gateDecision>): Promise<ToolExecutionResult> {
     result = withBrowserOutcome(result, tool);
-    await this.deps.log.append({
-      recordType: 'write_operation', actionId: request.actionId, runId: request.runId, source: request.source,
+    const entry: OperationLogEntry = {
+      recordType: 'write_operation' as const, actionId: request.actionId, runId: request.runId, source: request.source,
       timestamp: new Date().toISOString(), rawInstruction: request.rawInstructionDigest,
       toolCall: { name: tool?.name ?? request.toolName, args: redactToolArgs(tool?.name ?? request.toolName, args ?? request.rawArguments) },
       before: subject ?? null, after: null,
       status: result.status === 'executed' ? 'executed' : result.status === 'cancelled' ? 'cancelled' : result.status === 'unknown' ? 'unknown' : 'failed',
       ...(gate ? { risk: gate.effectiveRisk, decision: gate.decision } : {}),
       ...(result.status === 'executed' ? {} : { error: 'reason' in result ? result.reason : 'execution_failed' }),
-    });
+    };
+    try { await this.deps.log.append(entry); } catch {
+      return this.result('failed', 'audit_append_failed');
+    }
     this.deps.trace?.emit({
       type: 'browser_action_terminal',
       actionId: request.actionId,

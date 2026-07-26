@@ -31,6 +31,7 @@ export class AuthoringCandidateStore {
     candidate.candidate.definition = definition;
     candidate.candidate.previewDecision = undefined;
     candidate.candidate.validation = undefined;
+    candidate.candidate.saveDecision = undefined;
     candidate.candidate.state = 'awaiting_preview_decision';
     return { ok: true, candidate: this.snapshot(candidate.candidate) };
   }
@@ -39,8 +40,14 @@ export class AuthoringCandidateStore {
     const candidate = this.current(candidateId, expectedRevision);
     if (!candidate.ok) return candidate;
     if (candidate.candidate.state !== 'awaiting_preview_decision') return { ok: false, reason: 'invalid_transition' };
-    if (decision === 'cancel') return this.transition(candidate.candidate, 'cancelled');
-    if (decision === 'reject') return this.transition(candidate.candidate, 'previewable');
+    if (decision === 'cancel') {
+      candidate.candidate.previewDecision = { id: decisionId, revision: expectedRevision, status: 'cancelled' };
+      return this.transition(candidate.candidate, 'cancelled');
+    }
+    if (decision === 'reject') {
+      candidate.candidate.previewDecision = { id: decisionId, revision: expectedRevision, status: 'rejected' };
+      return this.transition(candidate.candidate, 'previewable');
+    }
     candidate.candidate.previewDecision = { id: decisionId, revision: expectedRevision, status: 'approved' };
     return this.transition(candidate.candidate, 'preview_approved');
   }
@@ -71,10 +78,11 @@ export class AuthoringCandidateStore {
     return this.transition(candidate.candidate, 'awaiting_save_approval');
   }
 
-  decideSave(candidateId: string, expectedRevision: number, decision: 'approve' | 'reject' | 'cancel', _decisionId: string): CandidateResult {
+  decideSave(candidateId: string, expectedRevision: number, decision: 'approve' | 'reject' | 'cancel', decisionId: string): CandidateResult {
     const candidate = this.current(candidateId, expectedRevision);
     if (!candidate.ok) return candidate;
     if (candidate.candidate.state !== 'awaiting_save_approval' || candidate.candidate.validation?.revision !== expectedRevision) return { ok: false, reason: 'invalid_transition' };
+    candidate.candidate.saveDecision = { id: decisionId, revision: expectedRevision, status: decision === 'approve' ? 'approved' : decision === 'reject' ? 'rejected' : 'cancelled' };
     if (decision === 'approve') return this.transition(candidate.candidate, 'persisting');
     return this.transition(candidate.candidate, decision === 'cancel' ? 'cancelled' : 'failed');
   }
@@ -88,6 +96,7 @@ export class AuthoringCandidateStore {
     candidate.candidate.definition = definition;
     candidate.candidate.previewDecision = undefined;
     candidate.candidate.validation = undefined;
+    candidate.candidate.saveDecision = undefined;
     return this.transition(candidate.candidate, 'awaiting_preview_decision');
   }
 

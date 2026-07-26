@@ -89,8 +89,17 @@ export interface OperationLogEntry extends WriteOperationFields {
 }
 
 export type SkillAuthoringEventName =
-  | 'started' | 'preview_presented' | 'preview_approved' | 'preview_rejected'
-  | 'validation_started' | 'validation_succeeded' | 'validation_failed' | 'persisted' | 'cancelled';
+  | 'started' | 'goal_summary_recorded' | 'preview_presented' | 'preview_approved' | 'preview_rejected' | 'preview_cancelled'
+  | 'validation_started' | 'validation_succeeded' | 'validation_failed'
+  | 'target_approved' | 'target_rejected' | 'target_stale'
+  | 'save_approved' | 'save_rejected' | 'save_cancelled' | 'name_conflict'
+  | 'persisted' | 'persist_failed' | 'cancelled';
+
+export interface SafeGoalSummary {
+  objective: string;
+  pageScope?: string;
+  constraintLabels: string[];
+}
 
 export interface SkillAuthoringLogEntry {
   recordType: 'skill_authoring';
@@ -99,7 +108,20 @@ export interface SkillAuthoringLogEntry {
   authoringId: string;
   candidateId?: string;
   candidateRevision?: number;
+  validationRunId?: string;
+  actionId?: string;
+  targetReviewId?: string;
+  saveDecisionId?: string;
+  actor: 'user' | 'agent' | 'system';
   event: SkillAuthoringEventName;
+  reason?: string;
+  safeSummary?: {
+    goalDigest?: string;
+    safeGoalSummary?: SafeGoalSummary;
+    pageDigest?: string;
+    fieldNames?: string[];
+    counts?: Record<string, number>;
+  };
   /** Absent for authoring records; retained to keep generic log readers compatible. */
   status?: OperationStatus;
   after?: unknown;

@@ -63,6 +63,11 @@ export type TraceEvent =
       type: 'skill_authoring';
       authoringId: string;
       event: import('../logging/operationLog.js').SkillAuthoringEventName;
+      candidateRevision?: number;
+      validationRunId?: string;
+      actionId?: string;
+      targetReviewId?: string;
+      saveDecisionId?: string;
     })
   | (TraceEnvelope & {
       type: 'rollback_summary';
@@ -89,7 +94,7 @@ export type TraceEventInput =
   | { type: 'browser_session'; sessionId: string; state: import('../browser/sessionTypes.js').BrowserSessionState; reason?: string }
   | { type: 'human_intervention'; runId: string; event: 'waiting' | 'resume_requested' | 'resuming' | 'resumed' | 'waiting_again' | 'resume_failed' | 'cancelled'; reason?: string }
   | { type: 'browser_action_terminal'; actionId: string; status: 'executed' | 'cancelled' | 'stale' | 'replan_required' | 'failed' | 'unknown' | 'blocked' }
-  | { type: 'skill_authoring'; authoringId: string; event: import('../logging/operationLog.js').SkillAuthoringEventName }
+  | { type: 'skill_authoring'; authoringId: string; event: import('../logging/operationLog.js').SkillAuthoringEventName; candidateRevision?: number; validationRunId?: string; actionId?: string; targetReviewId?: string; saveDecisionId?: string }
   | {
       type: 'rollback_summary';
       rolledback: number;

@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { OperationLog } from '../logging/operationLog.js';
 import type { SkillRepository } from '../skill/repository.js';
 import { validateSkillDefinition } from '../skill/schema.js';
@@ -54,13 +54,15 @@ export class SkillAuthoringService {
     const admitted = this.admit(input.goal);
     if (!admitted.ok) return admitted.outcome;
     const candidate = this.store.create(authoringId);
-    await this.audit(candidate, 'started');
+    if (!(await this.audit(candidate, 'started')) || !(await this.audit(candidate, 'goal_summary_recorded', { safeSummary: { goalDigest: digest(admitted.value), safeGoalSummary: summarizeGoal(admitted.value) } }))) {
+      return this.auditFailure('generation');
+    }
     try {
       const raw = await this.deps.generator.generate({ goal: admitted.value, pageContext: input.pageContext }, signal);
       const definition = this.validator(raw);
       const published = this.store.publishRevision(candidate.candidateId, 0, definition);
       if (!published.ok) return this.storeFailure('generation', published);
-      await this.audit(published.candidate, 'preview_presented');
+      if (!(await this.audit(published.candidate, 'preview_presented'))) return this.auditFailure('generation');
       return { status: 'candidate_ready', candidate: published.candidate, preview: renderPreview(definition) };
     } catch (error) {
       return { status: 'failed', phase: 'generation', reason: safeError(error) };
@@ -77,7 +79,7 @@ export class SkillAuthoringService {
       const definition = this.validator(raw);
       const published = this.store.publishRevision(candidateId, revision, definition);
       if (!published.ok) return this.storeFailure('generation', published);
-      await this.audit(published.candidate, 'preview_presented');
+      if (!(await this.audit(published.candidate, 'preview_presented'))) return this.auditFailure('generation');
       return { status: 'candidate_ready', candidate: published.candidate, preview: renderPreview(definition) };
     } catch (error) {
       return { status: 'failed', phase: 'generation', reason: safeError(error) };
@@ -87,7 +89,8 @@ export class SkillAuthoringService {
   async decidePreview(candidateId: string, revision: number, decision: PreviewDecision): Promise<AuthoringOutcome> {
     const result = this.store.decidePreview(candidateId, revision, decision, randomUUID());
     if (!result.ok) return this.storeFailure('validation', result);
-    await this.audit(result.candidate, decision === 'approve' ? 'preview_approved' : decision === 'reject' ? 'preview_rejected' : 'cancelled');
+    const event = decision === 'approve' ? 'preview_approved' : decision === 'reject' ? 'preview_rejected' : 'preview_cancelled';
+    if (!(await this.audit(result.candidate, event))) return this.auditFailure('validation');
     if (decision === 'cancel') return { status: 'not_saved', reason: 'cancelled' };
     if (decision === 'reject') return { status: 'not_saved', reason: 'rejected' };
     return { status: 'validating', candidate: result.candidate };
@@ -96,22 +99,22 @@ export class SkillAuthoringService {
   async validate(candidateId: string, revision: number, signal?: AbortSignal): Promise<AuthoringOutcome> {
     const begun = this.store.beginValidation(candidateId, revision);
     if (!begun.ok) return this.storeFailure('validation', begun);
-    await this.audit(begun.candidate, 'validation_started');
+    if (!(await this.audit(begun.candidate, 'validation_started'))) return this.auditFailure('validation');
     try {
       const result = await this.deps.validateDefinition(begun.candidate.definition!, signal);
       if (!result.success) {
         const failed = this.store.markValidationFailed(candidateId, revision);
         if (!failed.ok) return this.storeFailure('validation', failed);
-        await this.audit(failed.candidate, 'validation_failed');
+        if (!(await this.audit(failed.candidate, 'validation_failed'))) return this.auditFailure('validation');
         return { status: 'not_saved', reason: 'validation_failed' };
       }
       const completed = this.store.markValidated(candidateId, revision, randomUUID());
       if (!completed.ok) return this.storeFailure('validation', completed);
-      await this.audit(completed.candidate, 'validation_succeeded');
+      if (!(await this.audit(completed.candidate, 'validation_succeeded'))) return this.auditFailure('validation');
       return { status: 'awaiting_save_approval', candidate: completed.candidate, preview: renderPreview(completed.candidate.definition!) };
     } catch (error) {
       const failed = this.store.markValidationFailed(candidateId, revision);
-      if (failed.ok) await this.audit(failed.candidate, 'validation_failed');
+      if (failed.ok && !(await this.audit(failed.candidate, 'validation_failed'))) return this.auditFailure('validation');
       return { status: 'failed', phase: 'validation', reason: safeError(error) };
     }
   }
@@ -124,6 +127,7 @@ export class SkillAuthoringService {
     if (decision === 'cancel' || decision === 'reject') {
       const claimed = this.store.decideSave(candidateId, revision, decision, randomUUID());
       if (!claimed.ok) return this.storeFailure('persistence', claimed);
+      if (!(await this.audit(claimed.candidate, decision === 'cancel' ? 'save_cancelled' : 'save_rejected'))) return this.auditFailure('persistence');
       return { status: 'not_saved', reason: decision === 'cancel' ? 'cancelled' : 'rejected' };
     }
 
@@ -140,6 +144,7 @@ export class SkillAuthoringService {
     if (decision === 'cancel') {
       const cancelled = this.store.decideSave(candidateId, revision, 'cancel', randomUUID());
       if (!cancelled.ok) return this.storeFailure('persistence', cancelled);
+      if (!(await this.audit(cancelled.candidate, 'save_cancelled'))) return this.auditFailure('persistence');
       return { status: 'not_saved', reason: 'cancelled' };
     }
     if (decision === 'rename') {
@@ -162,11 +167,12 @@ export class SkillAuthoringService {
   private async persist(candidateId: string, revision: number, expectedContentHash?: string): Promise<AuthoringOutcome> {
     const claimed = this.store.decideSave(candidateId, revision, 'approve', randomUUID());
     if (!claimed.ok) return this.storeFailure('persistence', claimed);
+    if (!(await this.audit(claimed.candidate, 'save_approved'))) return this.auditFailure('persistence');
     try {
       const saved = await this.deps.repository.save(claimed.candidate.definition!, expectedContentHash === undefined ? {} : { expectedContentHash });
       const persisted = this.store.markPersisted(candidateId, revision);
       if (!persisted.ok) return this.storeFailure('persistence', persisted);
-      await this.audit(persisted.candidate, 'persisted');
+      if (!(await this.audit(persisted.candidate, 'persisted'))) return this.auditFailure('persistence');
       return { status: 'saved', name: saved.name };
     } catch (error) {
       const message = safeError(error);
@@ -178,6 +184,8 @@ export class SkillAuthoringService {
         if (conflict) return { status: 'save_conflict', candidate, conflict };
       }
       this.store.markFailed(candidateId, revision);
+      const terminal = this.store.get(candidateId);
+      if (terminal && !(await this.audit(terminal, 'persist_failed', { reason: message }))) return this.auditFailure('persistence');
       return { status: 'failed', phase: 'persistence', reason: message };
     }
   }
@@ -200,10 +208,21 @@ export class SkillAuthoringService {
     return { ok: false, outcome: { status: 'failed', phase: 'input', reason: assessment.message } };
   }
 
-  private async audit(candidate: Readonly<AuthoringCandidate>, event: import('../logging/operationLog.js').SkillAuthoringEventName): Promise<void> {
-    const entry = { recordType: 'skill_authoring' as const, timestamp: new Date().toISOString(), eventId: randomUUID(), authoringId: candidate.authoringId, candidateId: candidate.candidateId, candidateRevision: candidate.revision, event };
-    try { await this.deps.log?.append(entry); } catch { /* audit is not a control path */ }
-    try { this.deps.trace?.emit({ type: 'skill_authoring', authoringId: candidate.authoringId, event }); } catch { /* trace is not a control path */ }
+  private async audit(candidate: Readonly<AuthoringCandidate>, event: import('../logging/operationLog.js').SkillAuthoringEventName, extra: Partial<import('../logging/operationLog.js').SkillAuthoringLogEntry> = {}): Promise<boolean> {
+    const entry = {
+      recordType: 'skill_authoring' as const, timestamp: new Date().toISOString(), eventId: randomUUID(),
+      authoringId: candidate.authoringId, candidateId: candidate.candidateId, candidateRevision: candidate.revision,
+      ...(candidate.validation ? { validationRunId: candidate.validation.runId } : {}),
+      ...(candidate.saveDecision ? { saveDecisionId: candidate.saveDecision.id } : {}),
+      actor: 'system' as const, event, ...extra,
+    };
+    try { await this.deps.log?.append(entry); } catch { return false; }
+    try { this.deps.trace?.emit({ type: 'skill_authoring', authoringId: candidate.authoringId, event, candidateRevision: candidate.revision, ...(candidate.validation ? { validationRunId: candidate.validation.runId } : {}), ...(candidate.saveDecision ? { saveDecisionId: candidate.saveDecision.id } : {}) }); } catch { /* trace is best-effort */ }
+    return true;
+  }
+
+  private auditFailure(phase: 'generation' | 'validation' | 'persistence'): AuthoringOutcome {
+    return { status: 'failed', phase, reason: 'audit_append_failed' };
   }
 
   private storeFailure(phase: 'generation' | 'validation' | 'persistence', result: CandidateResult): AuthoringOutcome {
@@ -215,3 +234,7 @@ function renderPreview(definition: SkillDefinition): string {
   return `Name: ${definition.name}\nGoal: ${definition.goal}\nPage: ${definition.page_hints.url_pattern}\nConstraints: ${Object.keys(definition.constraints).join(', ') || 'None'}`;
 }
 function safeError(error: unknown): string { return error instanceof Error ? error.message.replace(/(?:Bearer\s+)?[A-Za-z0-9._~+/=-]{16,}/g, '<REDACTED>') : 'Authoring failed.'; }
+function digest(value: string): string { return createHash('sha256').update(value).digest('hex'); }
+function summarizeGoal(_value: string): { objective: string; pageScope?: string; constraintLabels: string[] } {
+  return { objective: 'User requested a Skill', constraintLabels: [] };
+}

@@ -4,6 +4,10 @@ import type { SkillDefinition, SkillResult } from '../skill/types.js';
 import { SkillAuthoringService } from './skillAuthoringService.js';
 import type { SkillCandidateGenerator } from './candidateGenerator.js';
 import { SensitiveInputGuard } from './sensitiveInputGuard.js';
+import { OperationLog } from '../logging/operationLog.js';
+import { join } from 'node:path';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 
 const definition: SkillDefinition = {
   name: 'submit-form', goal: 'Submit the form', page_hints: { url_pattern: 'https://example.test/*' }, constraints: {},
@@ -34,6 +38,46 @@ test('authoring generates, previews, validates, and persists only after separate
   const saved = await service.decideSave(ready.candidate.candidateId, 1, 'approve');
   assert.deepEqual(saved, { status: 'saved', name: 'submit-form' });
   assert.equal(counts().saved, 1);
+});
+
+test('authoring audit records a replayable safe chain without secrets', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'authoring-audit-'));
+  const log = new OperationLog(join(dir, 'operations.jsonl'));
+  const service = new SkillAuthoringService({
+    generator: { async generate() { return definition; } },
+    validateDefinition: async () => ({ success: true, reason: 'goal_achieved', rounds: 1, history: [] }),
+    repository: { async inspect() { return undefined; }, async save(value: SkillDefinition) { return { name: value.name, contentHash: 'a'.repeat(64) }; } },
+    log,
+  });
+  const goal = 'Submit the customer form with token=not-recorded-secret.';
+  const ready = await service.start('audit-1', { goal });
+  assert.equal(ready.status, 'candidate_ready');
+  if (ready.status !== 'candidate_ready') return;
+  await service.decidePreview(ready.candidate.candidateId, 1, 'approve');
+  await service.validate(ready.candidate.candidateId, 1);
+  await service.decideSave(ready.candidate.candidateId, 1, 'approve');
+  const records = await log.load();
+  const events = records.filter((record) => record.recordType === 'skill_authoring');
+  assert.deepEqual(events.map((record) => record.event), ['started', 'goal_summary_recorded', 'preview_presented', 'preview_approved', 'validation_started', 'validation_succeeded', 'save_approved', 'persisted']);
+  const validation = events.find((record) => record.event === 'validation_succeeded');
+  const saved = events.find((record) => record.event === 'persisted');
+  assert.ok(validation?.validationRunId);
+  assert.equal(saved?.validationRunId, validation?.validationRunId);
+  assert.ok(saved?.saveDecisionId);
+  assert.doesNotMatch(JSON.stringify(records), /not-recorded-secret/);
+  await rm(dir, { recursive: true, force: true });
+});
+
+test('authoring fails closed when required audit append fails before generation', async () => {
+  let generated = 0;
+  const service = new SkillAuthoringService({
+    generator: { async generate() { generated++; return definition; } },
+    validateDefinition: async () => ({ success: true, reason: 'goal_achieved', rounds: 1, history: [] }),
+    repository: { async inspect() { return undefined; }, async save(value: SkillDefinition) { return { name: value.name, contentHash: 'a'.repeat(64) }; } },
+    log: { async append() { throw new Error('disk unavailable'); } },
+  });
+  assert.deepEqual(await service.start('audit-failure', { goal: 'Submit the form.' }), { status: 'failed', phase: 'generation', reason: 'audit_append_failed' });
+  assert.equal(generated, 0);
 });
 
 test('invalid generation never reaches validation or persistence', async () => {

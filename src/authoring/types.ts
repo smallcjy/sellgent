@@ -29,8 +29,9 @@ export interface AuthoringCandidate {
   revision: number;
   state: CandidateState;
   definition?: SkillDefinition;
-  previewDecision?: { id: string; revision: number; status: 'approved' };
+  previewDecision?: { id: string; revision: number; status: 'approved' | 'rejected' | 'cancelled' };
   validation?: { runId: string; revision: number; status: 'succeeded' };
+  saveDecision?: { id: string; revision: number; status: 'approved' | 'rejected' | 'cancelled' };
 }
 
 export type CandidateResult =

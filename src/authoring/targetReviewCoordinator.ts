@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import type { OperationLog } from '../logging/operationLog.js';
 import type { BrowserCommandContext, BrowserDriver, BrowserTargetIdentity } from '../platform/browserDriver.js';
 
 export interface TargetReviewRequest {
@@ -32,14 +34,17 @@ export type TargetReviewResult =
 export class TargetReviewCoordinator {
   private readonly consumed = new Set<string>();
 
-  constructor(private readonly driver: BrowserDriver) {}
+  constructor(private readonly driver: BrowserDriver, private readonly log?: Pick<OperationLog, 'append'>) {}
 
   async review(request: TargetReviewRequest): Promise<TargetReviewResult> {
+    const targetReviewId = randomUUID();
+    let outcome: TargetReviewResult;
     let handle: Awaited<ReturnType<BrowserDriver['highlightTarget']>>;
     try {
       handle = await this.driver.highlightTarget(request.target, request.context);
     } catch {
-      return { status: 'stale', reason: 'target_highlight_failed' };
+      outcome = { status: 'stale', reason: 'target_highlight_failed' };
+      return this.audited(request, targetReviewId, outcome);
     }
 
     let approved = false;
@@ -49,9 +54,24 @@ export class TargetReviewCoordinator {
       approved = false;
     }
     const clear = await this.driver.clearHighlight(handle, request.context).catch(() => 'stale' as const);
-    if (clear !== 'cleared') return { status: 'stale', reason: 'target_highlight_clear_failed' };
-    if (!approved) return { status: 'rejected', reason: 'target_review_rejected' };
-    return { status: 'approved', grant: bind(request) };
+    if (clear !== 'cleared') outcome = { status: 'stale', reason: 'target_highlight_clear_failed' };
+    else if (!approved) outcome = { status: 'rejected', reason: 'target_review_rejected' };
+    else outcome = { status: 'approved', grant: bind(request) };
+    return this.audited(request, targetReviewId, outcome);
+  }
+
+  private async audited(request: TargetReviewRequest, targetReviewId: string, outcome: TargetReviewResult): Promise<TargetReviewResult> {
+    try {
+      await this.log?.append({
+        recordType: 'skill_authoring', timestamp: new Date().toISOString(), eventId: randomUUID(), targetReviewId,
+        authoringId: `action:${request.actionId}`, actionId: request.actionId, actor: 'user',
+        event: outcome.status === 'approved' ? 'target_approved' : outcome.status === 'rejected' ? 'target_rejected' : 'target_stale',
+        ...(outcome.status === 'approved' ? { safeSummary: { pageDigest: request.target.pageDigest } } : { reason: outcome.reason }),
+      });
+    } catch {
+      return { status: 'stale', reason: 'target_review_audit_append_failed' };
+    }
+    return outcome;
   }
 
   consumeIfExactMatch(grant: TargetReviewGrant, current: Omit<TargetReviewGrant, 'actionId'> & { actionId?: string }): boolean {

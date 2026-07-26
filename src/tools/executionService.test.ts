@@ -117,6 +117,17 @@ test('initial blank observation permits the first navigation and fresh blocked l
   await rm(setup.dir, { recursive: true, force: true });
 });
 
+test('browser write reports audit append failure rather than an unrecorded success', async () => {
+  const driver = new BrowserFake(browserPage(), browserPage(), browserPage(), browserPage());
+  const setup = await browserService(clickElementTool, driver);
+  (setup.service as unknown as { deps: { log: { append: () => Promise<void> } } }).deps.log.append = async () => { throw new Error('disk unavailable'); };
+  const result = await setup.service.execute(request({ toolName: 'click_element', rawArguments: { element_description: 'save button' } }));
+  assert.equal(result.status, 'failed');
+  if (result.status === 'failed') assert.equal(result.reason, 'audit_append_failed');
+  assert.equal(driver.calls.includes('click'), true);
+  await rm(setup.dir, { recursive: true, force: true });
+});
+
 test('browser write without a target review coordinator fails closed before execution', async () => {
   const driver = new BrowserFake(browserPage());
   const dir = await mkdtemp(join(tmpdir(), 'execution-browser-no-review-'));
