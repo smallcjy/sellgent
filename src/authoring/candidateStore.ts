@@ -7,12 +7,13 @@ export class AuthoringCandidateStore {
   private readonly candidates = new Map<string, AuthoringCandidate>();
   private nextId = 0;
 
-  create(authoringId: string): Readonly<AuthoringCandidate> {
+  create(authoringId: string, context?: { goal: string; pageContext?: string }): Readonly<AuthoringCandidate> {
     const candidate: AuthoringCandidate = {
       authoringId,
       candidateId: `candidate-${++this.nextId}`,
       revision: 0,
       state: 'clarifying',
+      ...(context ? { context } : {}),
       rootController: new AbortController(),
     };
     this.candidates.set(candidate.candidateId, candidate);
@@ -22,6 +23,13 @@ export class AuthoringCandidateStore {
   get(candidateId: string): Readonly<AuthoringCandidate> | undefined {
     const candidate = this.candidates.get(candidateId);
     return candidate && this.snapshot(candidate);
+  }
+
+  getByAuthoringId(authoringId: string): Readonly<AuthoringCandidate> | undefined {
+    for (const candidate of this.candidates.values()) {
+      if (candidate.authoringId === authoringId && !terminalStates.has(candidate.state)) return this.snapshot(candidate);
+    }
+    return undefined;
   }
 
   publishRevision(candidateId: string, expectedRevision: number, definition: SkillDefinition): CandidateResult {

@@ -10,6 +10,7 @@ import { locateElement } from '../skill/locator.js';
 import { BrowserControlCoordinator } from '../browser/browserControlCoordinator.js';
 import { TargetReviewCoordinator, type TargetReviewGrant } from '../authoring/targetReviewCoordinator.js';
 import { buildTargetReviewPresentation, type TargetReviewAction, type TargetReviewPresentation } from '../authoring/targetReviewPresentation.js';
+import type { AuthoringOutcome } from '../authoring/skillAuthoringService.js';
 import type { BrowserDriver } from '../platform/browserDriver.js';
 import { OperationLog, type ActionSource, type OperationLogEntry } from '../logging/operationLog.js';
 import type { Tool, ToolDeps, ToolRegistry } from './registry.js';
@@ -32,7 +33,8 @@ export type ToolExecutionResult =
   | { status: 'executed'; content: string; browserOutcome?: BrowserTaskOutcome }
   | { status: 'cancelled' | 'stale' | 'blocked' | 'failed'; reason: string; content: string; browserOutcome?: BrowserTaskOutcome }
   | { status: 'replan_required'; reason: 'human_intervention_resumed'; freshObservation: unknown; content: string; browserOutcome?: BrowserTaskOutcome }
-  | { status: 'unknown'; reason: string; content: string; browserOutcome?: BrowserTaskOutcome };
+  | { status: 'unknown'; reason: string; content: string; browserOutcome?: BrowserTaskOutcome }
+  | { status: 'authoring_corrected'; correction: string; authoring: AuthoringOutcome; content: string; browserOutcome?: BrowserTaskOutcome };
 
 export interface ToolExecutionControl {
   authorize(
@@ -60,7 +62,7 @@ export interface ToolExecutionServiceDeps {
     askTargetDecision?: (presentation: TargetReviewPresentation) => Promise<import('../authoring/targetReviewCoordinator.js').TargetReviewDecision>;
     /** Compatibility adapter for existing non-authoring consumers. */
     askTargetApproval?: (input: { page: string; action: 'click' | 'fill'; target: string }) => Promise<boolean>;
-    onTargetCorrection?: (request: ToolExecutionRequest, correction: string) => Promise<void>;
+    onTargetCorrection?: (request: ToolExecutionRequest, correction: string) => Promise<AuthoringOutcome | undefined>;
   };
 }
 
@@ -256,8 +258,13 @@ export class ToolExecutionService {
         decide: () => decide(presentation),
       });
       if (outcome.status === 'corrected') {
-        await this.deps.browser.onTargetCorrection?.(request, outcome.correction);
-        return { result: this.result('cancelled', 'target_review_corrected') };
+        const authoring = await this.deps.browser.onTargetCorrection?.(request, outcome.correction);
+        return { result: {
+          status: 'authoring_corrected',
+          correction: outcome.correction,
+          authoring: authoring ?? { status: 'failed', phase: 'generation', reason: 'target_correction_unavailable' },
+          content: 'The target correction invalidated the original action. Review the revised Skill preview before validation can resume.',
+        } };
       }
       return outcome.status === 'approved' ? { grant: outcome.grant } : { result: this.result(outcome.status === 'rejected' || outcome.status === 'cancelled' ? 'cancelled' : 'stale', outcome.reason) };
     } catch (error) {
@@ -371,7 +378,7 @@ export class ToolExecutionService {
     this.deps.trace?.emit({
       type: 'browser_action_terminal',
       actionId: request.actionId,
-      status: result.status,
+      status: result.status === 'authoring_corrected' ? 'cancelled' : result.status,
     });
     return result;
   }

@@ -156,7 +156,9 @@ async function main(): Promise<void> {
     browser: { session: browserSession, driver: browserDriver, coordinator, targetReview, askTargetDecision,
       onTargetCorrection: async (request, correction) => {
         const candidate = authoringService?.store.get((request.source as any).candidateId ?? '');
-        if (candidate) await authoringService?.revise(candidate.candidateId, candidate.revision, correction, request.signal);
+        return candidate
+          ? authoringService?.revise(candidate.candidateId, candidate.revision, correction, request.signal)
+          : undefined;
       } },
     trace: browserTrace,
   });

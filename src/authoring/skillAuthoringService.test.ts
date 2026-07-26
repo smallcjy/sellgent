@@ -37,6 +37,27 @@ test('generator clarification asks without publishing or validating a candidate'
   assert.equal(validations, 0);
 });
 
+test('clarification answer resumes the same candidate with only admitted semantic context', async () => {
+  const calls: Array<{ goal: string; pageContext?: string; correction?: string }> = [];
+  const service = new SkillAuthoringService({
+    generator: { async generate(input) {
+      calls.push(input);
+      return calls.length === 1 ? { kind: 'needs_clarification', question: 'Which visible page should this Skill operate on?' } : definition;
+    } },
+    validateDefinition: async () => ({ success: true, reason: 'goal_achieved', rounds: 1, history: [] }),
+    repository: { async inspect() { return undefined; }, async save(value: SkillDefinition) { return { name: value.name, contentHash: 'a'.repeat(64) }; } },
+  });
+  const clarifying = await service.start('continuous-authoring', { goal: 'Help me create a Skill.' });
+  assert.equal(clarifying.status, 'clarifying');
+  const candidate = service.store.getByAuthoringId('continuous-authoring');
+  assert.ok(candidate);
+  const resumed = await service.clarify('continuous-authoring', 'The visible checkout form.');
+  assert.equal(resumed.status, 'candidate_ready');
+  if (resumed.status === 'candidate_ready') assert.equal(resumed.candidate.candidateId, candidate?.candidateId);
+  assert.deepEqual(calls[1], { goal: 'Help me create a Skill.', correction: 'The visible checkout form.' });
+  assert.equal(service.store.getByAuthoringId('continuous-authoring')?.candidateId, candidate?.candidateId);
+});
+
 test('cancelling an active validation prevents a delayed result from becoming saveable', async () => {
   let release!: () => void;
   const service = new SkillAuthoringService({
@@ -135,6 +156,30 @@ test('validation failure requires a corrected revision before a new validation c
   if (revised.status !== 'candidate_ready') return;
   await service.decidePreview(revised.candidate.candidateId, 2, 'approve');
   assert.equal((await service.validate(revised.candidate.candidateId, 2)).status, 'awaiting_save_approval');
+});
+
+test('validation propagates a target correction to the revised preview without making the old revision saveable', async () => {
+  let service!: SkillAuthoringService;
+  service = new SkillAuthoringService({
+    generator: { async generate() { return definition; } },
+    validateDefinition: async (_definition, _signal, context) => {
+      const revised = await service.revise(context!.candidateId, context!.revision, 'Use the final submit control.');
+      if (revised.status !== 'candidate_ready') throw new Error('revision failed');
+      return { success: false, reason: 'target_not_achieved', rounds: 1, history: [], authoring: { status: 'candidate_ready', candidateId: revised.candidate.candidateId, revision: revised.candidate.revision, preview: revised.preview } };
+    },
+    repository: { async inspect() { return undefined; }, async save(value: SkillDefinition) { return { name: value.name, contentHash: 'a'.repeat(64) }; } },
+  });
+  const ready = await service.start('correction-lifecycle', { goal: 'Submit the visible form.' });
+  if (ready.status !== 'candidate_ready') return;
+  await service.decidePreview(ready.candidate.candidateId, ready.candidate.revision, 'approve');
+  const corrected = await service.validate(ready.candidate.candidateId, ready.candidate.revision);
+  assert.equal(corrected.status, 'candidate_ready');
+  if (corrected.status === 'candidate_ready') {
+    assert.equal(corrected.candidate.candidateId, ready.candidate.candidateId);
+    assert.equal(corrected.candidate.revision, ready.candidate.revision + 1);
+    assert.match(corrected.preview, /Name: submit-form/);
+  }
+  assert.equal((await service.decideSave(ready.candidate.candidateId, ready.candidate.revision, 'approve')).status, 'failed');
 });
 
 test('preview rejection and cancellation prevent validation and persistence', async () => {

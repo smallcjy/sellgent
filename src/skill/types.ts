@@ -75,6 +75,8 @@ export interface SkillResult {
 
   /** Error message if reason === 'error'. */
   error?: string;
+  /** A target correction created a revised authoring candidate; the old action was not executed. */
+  authoring?: { status: 'candidate_ready' | 'clarifying' | 'failed'; candidateId?: string; revision?: number; preview?: string; message?: string; reason?: string };
 }
 
 /**

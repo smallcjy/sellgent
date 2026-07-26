@@ -57,39 +57,42 @@ export class SkillAuthoringService {
     if (!admitted.ok) return admitted.outcome;
     const pageContext = input.pageContext === undefined ? undefined : this.admit(input.pageContext);
     if (pageContext && !pageContext.ok) return pageContext.outcome;
-    const candidate = this.store.create(authoringId);
+    const existing = this.store.getByAuthoringId(authoringId);
+    if (existing) return { status: 'failed', phase: 'generation', reason: 'authoring_already_active' };
+    const candidate = this.store.create(authoringId, { goal: admitted.value, ...(pageContext ? { pageContext: pageContext.value } : {}) });
     if (!(await this.audit(candidate, 'started')) || !(await this.audit(candidate, 'goal_summary_recorded', { safeSummary: { goalDigest: digest(admitted.value), safeGoalSummary: summarizeGoal(admitted.value) } }))) {
       return this.auditFailure('generation');
     }
-    try {
-      const raw = await this.deps.generator.generate({ goal: admitted.value, pageContext: pageContext?.value }, signal);
-      if (isClarification(raw)) {
-        await this.audit(candidate, 'clarification_requested');
-        return { status: 'clarifying', message: raw.question };
-      }
-      const definition = this.validator(unwrapCandidate(raw));
-      const published = this.store.publishRevision(candidate.candidateId, 0, definition);
-      if (!published.ok) return this.storeFailure('generation', published);
-      if (!(await this.audit(published.candidate, 'preview_presented'))) return this.auditFailure('generation');
-      return { status: 'candidate_ready', candidate: published.candidate, preview: renderPreview(definition) };
-    } catch (error) {
-      return { status: 'failed', phase: 'generation', reason: safeError(error) };
+    return this.generate(candidate, { goal: admitted.value, pageContext: pageContext?.value }, signal);
+  }
+
+  async clarify(authoringId: string, answer: string, signal?: AbortSignal): Promise<AuthoringOutcome> {
+    const admitted = this.admit(answer);
+    if (!admitted.ok) return admitted.outcome;
+    const candidate = this.store.getByAuthoringId(authoringId);
+    if (!candidate?.context || candidate.state !== 'clarifying') {
+      return { status: 'failed', phase: 'generation', reason: 'clarification_unavailable' };
     }
+    return this.generate(candidate, { ...candidate.context, correction: admitted.value }, signal);
   }
 
   async revise(candidateId: string, revision: number, correction: string, signal?: AbortSignal): Promise<AuthoringOutcome> {
     const admitted = this.admit(correction);
     if (!admitted.ok) return admitted.outcome;
     const current = this.store.get(candidateId);
-    if (!current?.definition) return { status: 'failed', phase: 'generation', reason: 'Candidate is unavailable.' };
+    if (!current?.context) return { status: 'failed', phase: 'generation', reason: 'Candidate is unavailable.' };
+    return this.generate(current, { ...current.context, correction: admitted.value }, signal, revision);
+  }
+
+  private async generate(candidate: Readonly<AuthoringCandidate>, input: { goal: string; pageContext?: string; correction?: string }, signal?: AbortSignal, revision?: number): Promise<AuthoringOutcome> {
     try {
-      const raw = await this.deps.generator.generate({ goal: current.definition.goal, correction: admitted.value }, signal);
+      const raw = await this.deps.generator.generate(input, signal);
       if (isClarification(raw)) {
-        await this.audit(current, 'clarification_requested');
+        await this.audit(candidate, 'clarification_requested');
         return { status: 'clarifying', message: raw.question };
       }
       const definition = this.validator(unwrapCandidate(raw));
-      const published = this.store.publishRevision(candidateId, revision, definition);
+      const published = this.store.publishRevision(candidate.candidateId, revision ?? candidate.revision, definition);
       if (!published.ok) return this.storeFailure('generation', published);
       if (!(await this.audit(published.candidate, 'preview_presented'))) return this.auditFailure('generation');
       return { status: 'candidate_ready', candidate: published.candidate, preview: renderPreview(definition) };
@@ -115,6 +118,14 @@ export class SkillAuthoringService {
     const validationSignal = anySignal(signal, this.store.validationSignal(candidateId, revision));
     try {
       const result = await this.deps.validateDefinition(begun.candidate.definition!, validationSignal, { candidateId, revision });
+      if (result.authoring?.status === 'candidate_ready') {
+        const revised = this.store.get(result.authoring.candidateId ?? '');
+        if (revised?.definition && revised.revision === result.authoring.revision && revised.state === 'awaiting_preview_decision') {
+          return { status: 'candidate_ready', candidate: revised, preview: result.authoring.preview ?? renderPreview(revised.definition) };
+        }
+        return { status: 'failed', phase: 'validation', reason: 'revised_candidate_unavailable' };
+      }
+      if (result.authoring?.status === 'clarifying') return { status: 'clarifying', message: result.authoring.message ?? 'Please clarify the revised target.' };
       const current = this.store.get(candidateId);
       if (!current || current.revision !== revision || current.state !== 'validating' || validationSignal?.aborted) {
         return { status: 'not_saved', reason: 'cancelled' };

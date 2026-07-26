@@ -29,6 +29,8 @@ export interface AuthoringCandidate {
   revision: number;
   state: CandidateState;
   definition?: SkillDefinition;
+  /** Admitted semantic context only; never persisted, previewed, or audited verbatim. */
+  context?: { goal: string; pageContext?: string };
   previewDecision?: { id: string; revision: number; status: 'approved' | 'rejected' | 'cancelled' };
   validation?: { runId: string; revision: number; status: 'succeeded' };
   /** Root cancellation also aborts the current validation attempt. Never persisted. */

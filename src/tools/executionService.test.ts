@@ -389,6 +389,21 @@ test('ambiguous browser targets never prompt or execute', async () => {
   await rm(setup.dir, { recursive: true, force: true });
 });
 
+test('target correction returns a structured revised authoring outcome without executing the old write', async () => {
+  const driver = new BrowserFake(browserPage(), browserPage(), browserPage());
+  const setup = await browserService(clickElementTool, driver);
+  (setup.service as unknown as { deps: { browser: { askTargetDecision: () => Promise<unknown>; onTargetCorrection: () => Promise<unknown> } } }).deps.browser.askTargetDecision = async () => ({ kind: 'correction', text: 'Use the final submit button.' });
+  (setup.service as unknown as { deps: { browser: { onTargetCorrection: () => Promise<unknown> } } }).deps.browser.onTargetCorrection = async () => ({ status: 'candidate_ready', candidate: { candidateId: 'candidate-1', revision: 2 }, preview: 'Name: submit-form' });
+  const result = await setup.service.execute(request({ toolName: 'click_element', rawArguments: { element_description: 'save button' } }));
+  assert.equal(result.status, 'authoring_corrected');
+  if (result.status === 'authoring_corrected') {
+    assert.equal(result.authoring.status, 'candidate_ready');
+    assert.equal((result.authoring as any).candidate.revision, 2);
+  }
+  assert.equal(driver.calls.includes('click'), false);
+  await rm(setup.dir, { recursive: true, force: true });
+});
+
 test('a changed semantic target after confirmation is blocked before click', async () => {
   const stable = browserPage({ refs: { save: { role: 'button', name: 'Save changes' } }, targets: undefined });
   const changed = browserPage({ refs: { save: { role: 'button', name: 'Save account' } }, targets: undefined });

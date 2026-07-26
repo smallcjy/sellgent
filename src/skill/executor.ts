@@ -57,6 +57,7 @@ export async function executeSkill(
         signal: deps.signal,
       });
       context.executionHistory.push({ round: context.roundCount, pageUrl: (context.currentPage as any).url, decision, result: historyResult(result), timestamp: Date.now() });
+      if (result.status === 'authoring_corrected') return corrected(context, result.authoring);
       if (result.status === 'replan_required') {
         context.currentPage = result.freshObservation as any;
         continue;
@@ -141,6 +142,20 @@ function throwIfAborted(signal?: AbortSignal): void {
 
 function failed(context: SkillExecutionContext, error: string, reason: 'failed' | 'target_not_achieved' | 'error' = 'error'): SkillResult {
   return { success: false, reason, rounds: context.roundCount, history: context.executionHistory, error };
+}
+
+function corrected(context: SkillExecutionContext, outcome: import('../authoring/skillAuthoringService.js').AuthoringOutcome): SkillResult {
+  if (outcome.status === 'candidate_ready') {
+    return { success: false, reason: 'target_not_achieved', rounds: context.roundCount, history: context.executionHistory,
+      error: 'The target was corrected. The original action was not executed.',
+      authoring: { status: 'candidate_ready', candidateId: outcome.candidate.candidateId, revision: outcome.candidate.revision, preview: outcome.preview } };
+  }
+  if (outcome.status === 'clarifying') {
+    return { success: false, reason: 'target_not_achieved', rounds: context.roundCount, history: context.executionHistory,
+      error: 'The target correction needs clarification. The original action was not executed.', authoring: { status: 'clarifying', message: outcome.message } };
+  }
+  return { success: false, reason: 'failed', rounds: context.roundCount, history: context.executionHistory,
+    error: 'The target correction could not produce a revised candidate.', authoring: { status: 'failed', reason: outcome.status === 'failed' ? outcome.reason : 'revision_unavailable' } };
 }
 
 function matchesUrlPattern(url: string, pattern: string): boolean {

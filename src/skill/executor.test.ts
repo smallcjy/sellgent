@@ -141,6 +141,26 @@ test('Skill execution replans from the post-action observation', async () => {
   assert.match(plannerObservations[0], /submitted/);
 });
 
+test('target correction returns the revised authoring preview and never continues the old action', async () => {
+  const managed = browser();
+  let executions = 0;
+  const result = await executeSkill(skill, {
+    browserSession: managed as any,
+    registry: { toOpenAITools: () => [] } as any,
+    llm: { chat: async () => ({ toolCalls: [{ name: 'click_element', rawArguments: '{"element_description":"Submit"}' }], text: '' }) } as any,
+    executionService: { execute: async () => {
+      executions++;
+      return { status: 'authoring_corrected', correction: 'Use the final submit button.', content: 'corrected', authoring: { status: 'candidate_ready', candidate: { candidateId: 'candidate-1', revision: 2 }, preview: 'Name: submit-form' } };
+    } } as any,
+    runId: 'correction-run',
+  });
+  assert.equal(executions, 1);
+  assert.equal(result.success, false);
+  assert.equal(result.authoring?.status, 'candidate_ready');
+  assert.equal(result.authoring?.revision, 2);
+  assert.match(result.error ?? '', /original action was not executed/);
+});
+
 test('skill cancellation stops observation, coordination, and subsequent action', async () => {
   const managed = browser();
   const controller = new AbortController();
