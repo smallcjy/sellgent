@@ -42,7 +42,16 @@ export interface SkillDefinition {
     require_confirmation?: string[];
     /** Operation types forbidden by policy (e.g., ["navigate_away"]). */
     forbidden_actions?: string[];
+    /** Typed semantic placeholders. Runtime values are never persisted in a Skill. */
+    runtime_inputs?: RuntimeInputSpec[];
   };
+}
+
+/** A runtime value that a Skill may request through a separate ephemeral channel. */
+export interface RuntimeInputSpec {
+  name: string;
+  purpose: string;
+  sensitivity: 'ordinary' | 'personal_or_business';
 }
 
 /**

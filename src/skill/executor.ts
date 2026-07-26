@@ -39,6 +39,9 @@ export async function executeSkill(
       if (decision.toolName === 'execute_skill') {
         return failed(context, 'Nested execute_skill calls are not allowed');
       }
+      if (isForbiddenAction(skillDef, decision.toolName)) {
+        return failed(context, `Skill constraint forbids action: ${decision.toolName}`, 'failed');
+      }
       const result = await deps.executionService.execute({
         actionId: randomUUID(),
         runId: deps.runId,
@@ -55,6 +58,7 @@ export async function executeSkill(
         continue;
       }
       if (result.status !== 'executed') return failed(context, result.content, result.status === 'unknown' ? 'target_not_achieved' : 'failed');
+      context.currentPage = (await observe(deps)) as any;
       if (await checkGoal(context, deps.llm, deps.signal)) return { success: true, reason: 'goal_achieved', rounds: context.roundCount, history: context.executionHistory };
     }
     return { success: false, reason: 'target_not_achieved', rounds: context.roundCount, history: context.executionHistory, error: 'Skill goal was not achieved before the round limit.' };
@@ -79,8 +83,14 @@ async function observe(deps: ExecuteSkillDeps) {
 }
 
 async function decide(context: SkillExecutionContext, llm: LlmClient, registry: ToolRegistry): Promise<{ toolName: string; args: any; reasoning?: string }> {
+  const pageHints = context.skillDef.page_hints.key_elements?.map(element => `- ${element.description}: ${element.hint}`).join('\n') ?? 'None declared.';
+  const constraints = [
+    `Forbidden actions: ${context.skillDef.constraints.forbidden_actions?.join(', ') || 'None declared.'}`,
+    `Actions requiring extra confirmation: ${context.skillDef.constraints.require_confirmation?.join(', ') || 'None declared.'}`,
+    `Runtime input placeholders (names only; values are unavailable to you): ${context.skillDef.constraints.runtime_inputs?.map(input => `${input.name} (${input.purpose}; ${input.sensitivity})`).join(', ') || 'None declared.'}`,
+  ].join('\n');
   const response = await llm.chat([
-    { role: 'system', content: `You are a web automation agent executing a Skill.\nGoal: ${context.skillDef.goal}\nCurrent page: ${(context.currentPage as any)?.url ?? 'unknown'}` },
+    { role: 'system', content: `You are a web automation agent executing a Skill. Choose one next high-level semantic action; never use selectors, browser commands, scripts, or fixed steps.\nGoal: ${context.skillDef.goal}\nCurrent page URL: ${(context.currentPage as any)?.url ?? 'unknown'}\nCurrent page semantic references: ${JSON.stringify((context.currentPage as any)?.refs ?? {})}\nSemantic page hints:\n${pageHints}\nConstraints:\n${constraints}` },
     { role: 'user', content: `Round ${context.roundCount}: What is the next action to achieve the goal?` },
   ], registry.toOpenAITools());
   const call = response.toolCalls?.[0];
@@ -97,6 +107,10 @@ async function checkGoal(context: SkillExecutionContext, llm: LlmClient, signal?
   ], []);
   throwIfAborted(signal);
   return response.text?.trim().toUpperCase() === 'YES';
+}
+
+function isForbiddenAction(skillDef: SkillDefinition, toolName: string): boolean {
+  return skillDef.constraints.forbidden_actions?.some(action => action === toolName) ?? false;
 }
 
 function throwIfAborted(signal?: AbortSignal): void {

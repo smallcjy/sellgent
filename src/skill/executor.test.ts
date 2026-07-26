@@ -42,9 +42,103 @@ test('skill orchestration preserves its run identity and supports repeated obser
   });
 
   assert.equal(result.success, true);
-  assert.equal(managed.activations, 2);
-  assert.equal(managed.observations, 2);
+  assert.equal(managed.activations, 3);
+  assert.equal(managed.observations, 3);
   assert.deepEqual(seen.map((entry) => entry.runId), ['turn-identity']);
+});
+
+test('in-memory Skill definitions provide semantic hints and constraints to planning', async () => {
+  const managed = browser();
+  const inMemorySkill: SkillDefinition = {
+    name: 'in-memory',
+    goal: 'Submit the form',
+    page_hints: {
+      url_pattern: 'https://example.test/*',
+      key_elements: [{ description: 'Submit control', hint: 'the control that sends the completed form' }],
+    },
+    constraints: {
+      require_confirmation: ['click_element'],
+      runtime_inputs: [{ name: 'customer_name', purpose: 'identify the customer for the submission', sensitivity: 'personal_or_business' }],
+    },
+  };
+  const prompts: any[] = [];
+  let chats = 0;
+  const result = await executeSkill(inMemorySkill, {
+    browserSession: managed as any,
+    registry: { toOpenAITools: () => [] } as any,
+    llm: { chat: async (messages: any[]) => {
+      prompts.push(messages);
+      return ++chats === 1
+        ? { toolCalls: [{ name: 'click_element', rawArguments: '{"element_description":"Submit control"}' }], text: '' }
+        : { toolCalls: [], text: 'YES' };
+    } } as any,
+    executionService: { execute: async () => ({ status: 'executed', content: '{}' }) } as any,
+    runId: 'in-memory-run',
+  });
+
+  assert.equal(result.success, true);
+  assert.match(prompts[0][0].content, /Submit control/);
+  assert.match(prompts[0][0].content, /click_element/);
+  assert.match(prompts[0][0].content, /customer_name/);
+});
+
+test('Skill execution observes fresh page state after a successful action before goal checking', async () => {
+  let observations = 0;
+  const managed = browser();
+  const originalObserve = managed.observe.bind(managed);
+  managed.observe = async (_permit: unknown, signal?: AbortSignal) => {
+    const page = await originalObserve(_permit, signal);
+    observations++;
+    return { ...page, refs: { state: observations >= 3 ? 'submitted' : 'before-submit' } };
+  };
+  const goalObservations: string[] = [];
+  let chats = 0;
+  const result = await executeSkill(skill, {
+    browserSession: managed as any,
+    registry: { toOpenAITools: () => [] } as any,
+    llm: { chat: async (messages: any[]) => {
+      if (++chats === 1) return { toolCalls: [{ name: 'click_element', rawArguments: '{"element_description":"Submit"}' }], text: '' };
+      goalObservations.push(messages[1].content);
+      return { toolCalls: [], text: 'YES' };
+    } } as any,
+    executionService: { execute: async () => ({ status: 'executed', content: '{}' }) } as any,
+    runId: 'fresh-goal-run',
+  });
+
+  assert.equal(result.success, true);
+  assert.equal(managed.observations, 3);
+  assert.match(goalObservations[0], /submitted/);
+});
+
+test('Skill execution replans from the post-action observation', async () => {
+  let observations = 0;
+  const managed = browser();
+  const originalObserve = managed.observe.bind(managed);
+  managed.observe = async (_permit: unknown, signal?: AbortSignal) => {
+    const page = await originalObserve(_permit, signal);
+    observations++;
+    return { ...page, refs: { state: observations >= 3 ? 'submitted' : 'before-submit' } };
+  };
+  const plannerObservations: string[] = [];
+  let chats = 0;
+  let goalChecks = 0;
+  const result = await executeSkill(skill, {
+    browserSession: managed as any,
+    registry: { toOpenAITools: () => [] } as any,
+    llm: { chat: async (messages: any[]) => {
+      const systemPrompt = messages[0].content as string;
+      if (systemPrompt.startsWith('You are checking')) return { toolCalls: [], text: ++goalChecks === 2 ? 'YES' : 'NO' };
+      if (++chats === 1) return { toolCalls: [{ name: 'click_element', rawArguments: '{"element_description":"Submit"}' }], text: '' };
+      plannerObservations.push(systemPrompt);
+      return { toolCalls: [{ name: 'click_element', rawArguments: '{"element_description":"Confirm"}' }], text: '' };
+    } } as any,
+    executionService: { execute: async () => ({ status: 'executed', content: '{}' }) } as any,
+    runId: 'fresh-replan-run',
+  });
+
+  assert.equal(result.success, true);
+  assert.equal(managed.observations, 5);
+  assert.match(plannerObservations[0], /submitted/);
 });
 
 test('skill cancellation stops observation, coordination, and subsequent action', async () => {
