@@ -65,7 +65,7 @@ export interface SkillResult {
   success: boolean;
 
   /** Why the execution terminated. */
-  reason: 'goal_achieved' | 'target_not_achieved' | 'failed' | 'error';
+  reason: 'goal_achieved' | 'target_not_achieved' | 'failed' | 'error' | 'unknown' | 'recovery_required';
 
   /** Number of decision-execution rounds performed. */
   rounds: number;

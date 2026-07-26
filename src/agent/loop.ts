@@ -278,7 +278,7 @@ export class Agent {
     let browserTaskObserved = false;
     const requests = toolCalls.map((call) => {
       const tool = this.deps.registry.get(call.name);
-      browserTaskObserved ||= call.name === 'navigate_to' || call.name === 'click_element' || call.name === 'fill_field' || call.name === 'execute_skill';
+      if (tool) browserTaskObserved ||= isBrowserLifecycleTool(tool.name);
       if (tool) this.trace.emit({ type: 'tool_dispatch', toolName: tool.name, kind: tool.kind });
       this.deps.ui.onToolCall(call.name, redactCliToolArguments(call.name, call.rawArguments));
       return {
@@ -296,6 +296,7 @@ export class Agent {
     const executed = await service.execute(requests);
     for (let index = 0; index < toolCalls.length; index++) {
       const result = executed[index];
+      browserTaskObserved ||= result.browserOutcome !== undefined;
       browserOutcome ??= result.browserOutcome;
       this.deps.ui.onToolResult(toolCalls[index].name, result.content);
       results.set(toolCalls[index].id, result.content);
@@ -688,6 +689,10 @@ export class Agent {
     });
     return `Error: ${msg}`;
   }
+}
+
+export function isBrowserLifecycleTool(toolName: string): boolean {
+  return toolName === 'navigate_to' || toolName === 'click_element' || toolName === 'fill_field' || toolName === 'execute_skill';
 }
 
 export function redactCliToolArguments(toolName: string, rawArguments: string): unknown {

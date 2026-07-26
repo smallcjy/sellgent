@@ -130,6 +130,27 @@ test('governed runtime orders every control before one handler and durable termi
   await rm(dir, { recursive: true, force: true });
 });
 
+test('governed handler success remains a failure when external evidence is not satisfied', async () => {
+  let handlerCalls = 0;
+  const tool = writeTool(async () => { handlerCalls++; return { success: true }; });
+  const dir = await mkdtemp(join(tmpdir(), 'execution-governed-evidence-failure-'));
+  const registry = new ToolRegistry(); registry.register(tool);
+  const log = new OperationLog(join(dir, 'operations.jsonl'));
+  const binding = { context: { taskId: 'task-1' }, bindingDigest: 'binding', dispose: () => {}, withHandlerValues: async (f: any) => f(new Map()) } as unknown as BoundGovernedAction;
+  const runtime: GovernedExecutionRuntime = {
+    refresh: async () => ({ ok: true }), propagateStale: async () => {}, bind: async () => binding, handlerArgs: () => ({}), revalidate: async () => binding,
+    lineage: () => ({ taskId: 'task-1', semanticInputIds: ['price'], sourceRevisionIds: ['source@1'], artifactRefs: [{ artifactId: 'source', revision: 1 }], valueDecisionRefs: [{ artifactId: 'decision', revision: 1 }], sourceRefreshId: 'refresh', targetReviewId: 'review', gateDecisionId: 'gate', writeAuthorizationId: 'authorization' }),
+    verify: async ({ attempt }) => ({ evidence: { recordType: 'verification_evidence', evidenceId: 'evidence', intentId: attempt.intentId, attemptId: attempt.attemptId, actionId: attempt.actionId, taskId: attempt.taskId, verdict: 'not_satisfied', reasonCode: 'external_state_not_achieved' }, outcome: { status: 'failure', actionId: attempt.actionId, evidenceId: 'evidence', reasonCode: 'external_state_not_achieved' } }),
+  };
+  const execution = new ToolExecutionService({ registry, toolDeps: { product: { get: async () => null }, order: {} } as unknown as ToolDeps, policy: makeLenientPolicy(), thresholds, ask: async () => 'yes', log, control: { authorize: () => ({ ok: true }) }, governance: runtime });
+  const result = await execution.execute(request());
+  assert.equal(handlerCalls, 1);
+  assert.equal(result.status, 'failed');
+  assert.equal(result.status === 'failed' && result.reason, 'external_state_not_achieved');
+  assert.deepEqual((await log.load()).map(entry => entry.recordType), ['action_intent', 'action_attempt', 'verification_evidence', 'governed_terminal']);
+  await rm(dir, { recursive: true, force: true });
+});
+
 test('governed pre-intent failures cause zero writes and never legacy executed', async () => {
   for (const failAt of ['refresh', 'propagate', 'bind'] as const) {
     let handlerCalls = 0;

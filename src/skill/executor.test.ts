@@ -24,6 +24,54 @@ function browser() {
   };
 }
 
+test('an LLM YES cannot bypass a governed verification failure', async () => {
+  const managed = browser();
+  let goalChecks = 0;
+  const result = await executeSkill(skill, {
+    browserSession: managed as any,
+    registry: { toOpenAITools: () => [] } as any,
+    llm: { chat: async () => ++goalChecks === 1
+      ? { toolCalls: [{ name: 'click_element', rawArguments: '{"element_description":"Submit"}' }], text: '' }
+      : { toolCalls: [], text: 'YES' } } as any,
+    executionService: { execute: async () => ({ status: 'failed', reason: 'external_state_not_achieved', content: 'external_state_not_achieved', governedOutcome: { status: 'failure', actionId: 'action-1', evidenceId: 'evidence-1', reasonCode: 'external_state_not_achieved' } }) } as any,
+    runId: 'governed-evidence-failure',
+  });
+  assert.equal(result.success, false);
+  assert.equal(result.reason, 'failed');
+  assert.equal(goalChecks, 1);
+});
+
+test('unknown Skill outcome never replays the action', async () => {
+  const managed = browser();
+  let executions = 0;
+  const result = await executeSkill(skill, {
+    browserSession: managed as any,
+    registry: { toOpenAITools: () => [] } as any,
+    llm: { chat: async () => ({ toolCalls: [{ name: 'click_element', rawArguments: '{"element_description":"Submit"}' }], text: '' }) } as any,
+    executionService: { execute: async () => { executions++; return { status: 'unknown', reason: 'transport_unknown', content: 'The operation outcome is unknown. Do not retry automatically.' }; } } as any,
+    runId: 'unknown-no-replay',
+  });
+  assert.equal(executions, 1);
+  assert.equal(result.success, false);
+  assert.equal(result.reason, 'unknown');
+  assert.match(result.error ?? '', /Do not retry automatically/);
+});
+
+test('recovery-required Skill outcome closes the current cycle', async () => {
+  const managed = browser();
+  let executions = 0;
+  const result = await executeSkill(skill, {
+    browserSession: managed as any,
+    registry: { toOpenAITools: () => [] } as any,
+    llm: { chat: async () => ({ toolCalls: [{ name: 'click_element', rawArguments: '{"element_description":"Submit"}' }], text: '' }) } as any,
+    executionService: { execute: async () => { executions++; return { status: 'recovery_required', reason: 'control_state_invalid', detail: 'browser_control_state_invalid', content: 'browser_control_state_invalid' }; } } as any,
+    runId: 'recovery-closed-cycle',
+  });
+  assert.equal(executions, 1);
+  assert.equal(result.success, false);
+  assert.equal(result.reason, 'recovery_required');
+});
+
 test('skill orchestration preserves its run identity and supports repeated observation activation', async () => {
   const managed = browser();
   const seen: Array<{ runId: string; signal?: AbortSignal }> = [];

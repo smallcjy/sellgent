@@ -62,9 +62,21 @@ export async function executeSkill(
         context.currentPage = result.freshObservation as any;
         continue;
       }
-      if (result.status !== 'executed') return failed(context, result.content, result.status === 'unknown' ? 'target_not_achieved' : 'failed');
+      // A governed action is complete only when the execution service exposes
+      // externally verified success. Handler success remains an attempt fact.
+      if (result.status === 'recovery_required') return failed(context, result.content, 'recovery_required');
+      if (result.status === 'unknown') return failed(context, result.content, 'unknown');
+      if (result.status !== 'executed') return failed(context, result.content, 'failed');
       context.currentPage = (await observe(deps)) as any;
-      if (await checkGoal(context, deps.llm, deps.signal)) return { success: true, reason: 'goal_achieved', rounds: context.roundCount, history: context.executionHistory };
+      // Goal checks are optional planning signals only. They cannot promote an
+      // ungoverned handler completion into a governed action success.
+      if (result.governedOutcome?.status === 'success') {
+        await checkGoal(context, deps.llm, deps.signal);
+        return { success: true, reason: 'goal_achieved', rounds: context.roundCount, history: context.executionHistory };
+      }
+      if (!result.governedOutcome && await checkGoal(context, deps.llm, deps.signal)) {
+        return { success: true, reason: 'goal_achieved', rounds: context.roundCount, history: context.executionHistory };
+      }
     }
     return { success: false, reason: 'target_not_achieved', rounds: context.roundCount, history: context.executionHistory, error: 'Skill goal was not achieved before the round limit.' };
   } catch (error) {
@@ -140,7 +152,7 @@ function throwIfAborted(signal?: AbortSignal): void {
   if (signal?.aborted) throw new Error('Skill execution was cancelled');
 }
 
-function failed(context: SkillExecutionContext, error: string, reason: 'failed' | 'target_not_achieved' | 'error' = 'error'): SkillResult {
+function failed(context: SkillExecutionContext, error: string, reason: 'failed' | 'target_not_achieved' | 'error' | 'unknown' | 'recovery_required' = 'error'): SkillResult {
   return { success: false, reason, rounds: context.roundCount, history: context.executionHistory, error };
 }
 

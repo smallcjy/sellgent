@@ -67,6 +67,8 @@ export class BrowserControlCoordinator {
       }
 
       try {
+        // Resumption begins a new observation/replan cycle. The coordinator never
+        // retains an action permit, target review, decision revision, or confirmation.
         throwIfAborted(signal);
         this.publish({ type: 'resume_requested', generation: this.session.getGeneration() }, runId);
         this.session.beginResume();

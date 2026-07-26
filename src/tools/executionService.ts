@@ -33,11 +33,12 @@ export interface ToolExecutionRequest {
 }
 
 export type ToolExecutionResult =
-  | { status: 'executed'; content: string; browserOutcome?: BrowserTaskOutcome }
-  | { status: 'cancelled' | 'stale' | 'blocked' | 'failed'; reason: string; content: string; browserOutcome?: BrowserTaskOutcome }
+  /** `executed` means an external effect was verified when `governedOutcome` is present. */
+  | { status: 'executed'; content: string; browserOutcome?: BrowserTaskOutcome; governedOutcome?: GovernedTerminalOutcome }
+  | { status: 'cancelled' | 'stale' | 'blocked' | 'failed'; reason: string; content: string; browserOutcome?: BrowserTaskOutcome; governedOutcome?: GovernedTerminalOutcome }
   | { status: 'replan_required'; reason: 'human_intervention_resumed'; freshObservation: unknown; content: string; browserOutcome?: BrowserTaskOutcome }
-  | { status: 'unknown'; reason: string; content: string; browserOutcome?: BrowserTaskOutcome }
-  | { status: 'recovery_required'; reason: 'human_intervention' | 'control_state_invalid'; detail: string; content: string; browserOutcome?: BrowserTaskOutcome }
+  | { status: 'unknown'; reason: string; content: string; browserOutcome?: BrowserTaskOutcome; governedOutcome?: GovernedTerminalOutcome }
+  | { status: 'recovery_required'; reason: 'human_intervention' | 'control_state_invalid'; detail: string; content: string; browserOutcome?: BrowserTaskOutcome; governedOutcome?: GovernedTerminalOutcome }
   | { status: 'unresolved'; reason: string; semanticInputIds: readonly string[]; content: string; browserOutcome?: BrowserTaskOutcome }
   | { status: 'authoring_corrected'; correction: string; authoring: AuthoringOutcome; content: string; browserOutcome?: BrowserTaskOutcome };
 
@@ -211,7 +212,9 @@ export class ToolExecutionService {
         ? await governance.verify({ request, tool, binding, attempt })
         : governedTransportResult(attempt);
       const close = await ledger.appendStaged(ledger.stageComplete(intentResult.intent, attempt, verified.evidence, verified.outcome));
-      return governedResult(close.outcome);
+      // Handler completion is only an attempt fact; the derived browser completion below
+      // is emitted only after the governed verifier returned externally satisfied evidence.
+      return withBrowserOutcome(governedResult(close.outcome), tool);
     } finally {
       binding.dispose();
     }
@@ -494,10 +497,11 @@ function governedTransportResult(attempt: ActionAttempt): { evidence: Verificati
 
 function governedResult(outcome: GovernedTerminalOutcome): ToolExecutionResult {
   switch (outcome.status) {
-    case 'success': return { status: 'executed', content: JSON.stringify(outcome) };
-    case 'failure': return { status: 'failed', reason: outcome.reasonCode, content: outcome.reasonCode };
-    case 'unknown': return { status: 'unknown', reason: outcome.reasonCode, content: 'The operation outcome is unknown. Do not retry automatically.' };
-    case 'recovery_required': return { status: 'recovery_required', reason: outcome.reasonCode, detail: outcome.detail, content: outcome.detail };
+    // A governed `executed` result is reachable only through satisfied external evidence.
+    case 'success': return { status: 'executed', content: JSON.stringify(outcome), governedOutcome: outcome };
+    case 'failure': return { status: 'failed', reason: outcome.reasonCode, content: outcome.reasonCode, governedOutcome: outcome };
+    case 'unknown': return { status: 'unknown', reason: outcome.reasonCode, content: 'The operation outcome is unknown. Do not retry automatically.', governedOutcome: outcome };
+    case 'recovery_required': return { status: 'recovery_required', reason: outcome.reasonCode, detail: outcome.detail, content: outcome.detail, governedOutcome: outcome };
   }
 }
 
