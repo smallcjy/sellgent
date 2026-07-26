@@ -16,7 +16,7 @@ function setup(raw: unknown = definition, validation: SkillResult = { success: t
   const service = new SkillAuthoringService({
     generator,
     validateDefinition: async () => validation,
-    repository: { async save(value: SkillDefinition) { saved++; return { name: value.name, contentHash: 'a'.repeat(64) }; } } as any,
+    repository: { async inspect() { return undefined; }, async save(value: SkillDefinition) { saved++; return { name: value.name, contentHash: 'a'.repeat(64) }; } },
   });
   return { service, counts: () => ({ generated, saved }) };
 }
@@ -51,7 +51,7 @@ test('validation failure requires a corrected revision before a new validation c
     validateDefinition: async () => validationCalls++ === 0
       ? { success: false, reason: 'target_not_achieved', rounds: 1, history: [] }
       : { success: true, reason: 'goal_achieved', rounds: 1, history: [] },
-    repository: { async save(value: SkillDefinition) { return { name: value.name, contentHash: 'a'.repeat(64) }; } } as any,
+    repository: { async inspect() { return undefined; }, async save(value: SkillDefinition) { return { name: value.name, contentHash: 'a'.repeat(64) }; } },
   });
   const ready = await service.start('authoring-correction', { goal: 'Submit a visible form.' });
   if (ready.status !== 'candidate_ready') return;
@@ -97,6 +97,67 @@ test('save rejection prevents repository persistence', async () => {
   await service.validate(ready.candidate.candidateId, 1);
   assert.deepEqual(await service.decideSave(ready.candidate.candidateId, 1, 'reject'), { status: 'not_saved', reason: 'rejected' });
   assert.equal(counts().saved, 0);
+});
+
+test('save conflict requires explicit CAS-safe replace or rename', async () => {
+  let saved = 0;
+  let currentHash = 'a'.repeat(64);
+  const service = new SkillAuthoringService({
+    generator: { async generate() { return definition; } },
+    validateDefinition: async () => ({ success: true, reason: 'goal_achieved', rounds: 1, history: [] }),
+    repository: {
+      async inspect() { return { name: definition.name, contentHash: currentHash }; },
+      async save(_definition: SkillDefinition, options?: { expectedContentHash?: string }) {
+        if (options?.expectedContentHash !== currentHash) throw new Error('Skill name conflict');
+        saved++;
+        return { name: definition.name, contentHash: 'b'.repeat(64) };
+      },
+    },
+  });
+  const ready = await service.start('authoring-conflict', { goal: 'Submit a visible form.' });
+  if (ready.status !== 'candidate_ready') return;
+  await service.decidePreview(ready.candidate.candidateId, 1, 'approve');
+  await service.validate(ready.candidate.candidateId, 1);
+  const conflict = await service.decideSave(ready.candidate.candidateId, 1, 'approve');
+  assert.equal(conflict.status, 'save_conflict');
+  assert.equal(saved, 0);
+  currentHash = 'c'.repeat(64);
+  const replaced = await service.resolveSaveConflict(ready.candidate.candidateId, 1, 'replace');
+  assert.equal(replaced.status, 'saved');
+  assert.equal(saved, 1);
+
+  const second = await service.start('authoring-rename-conflict', { goal: 'Submit a visible form.' });
+  if (second.status !== 'candidate_ready') return;
+  await service.decidePreview(second.candidate.candidateId, 1, 'approve');
+  await service.validate(second.candidate.candidateId, 1);
+  const secondConflict = await service.decideSave(second.candidate.candidateId, 1, 'approve');
+  assert.equal(secondConflict.status, 'save_conflict');
+  const renamed = await service.resolveSaveConflict(second.candidate.candidateId, 1, 'rename', 'submit-form-copy');
+  assert.equal(renamed.status, 'candidate_ready');
+  if (renamed.status === 'candidate_ready') {
+    assert.equal(renamed.candidate.revision, 2);
+    assert.equal(renamed.candidate.definition?.name, 'submit-form-copy');
+  }
+  assert.equal(saved, 1);
+});
+
+test('late save conflict after approval does not persist or silently replace', async () => {
+  let saveCalls = 0;
+  const service = new SkillAuthoringService({
+    generator: { async generate() { return definition; } },
+    validateDefinition: async () => ({ success: true, reason: 'goal_achieved', rounds: 1, history: [] }),
+    repository: {
+      async inspect() { return undefined; },
+      async save() { saveCalls++; throw new Error('Skill name conflict'); },
+    },
+  });
+  const ready = await service.start('authoring-race', { goal: 'Submit a visible form.' });
+  if (ready.status !== 'candidate_ready') return;
+  await service.decidePreview(ready.candidate.candidateId, 1, 'approve');
+  await service.validate(ready.candidate.candidateId, 1);
+  const result = await service.decideSave(ready.candidate.candidateId, 1, 'approve');
+  assert.equal(result.status, 'failed');
+  assert.equal(saveCalls, 1);
 });
 
 test('SensitiveInputGuard messages never echo rejected values', () => {

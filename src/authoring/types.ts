@@ -20,7 +20,8 @@ export type AuthoringReasonCode =
   | 'terminal_candidate'
   | 'decision_already_consumed'
   | 'candidate_invalid'
-  | 'sensitive_input';
+  | 'sensitive_input'
+  | 'name_conflict';
 
 export interface AuthoringCandidate {
   authoringId: string;

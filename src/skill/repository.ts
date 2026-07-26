@@ -45,6 +45,16 @@ export class SkillRepository {
     return result;
   }
 
+  async inspect(name: string): Promise<{ name: string; contentHash: string } | undefined> {
+    assertSafeSkillName(name);
+    const index = await this.readIndex();
+    const entry = index.skills.find(item => item.name === name);
+    if (!entry) return undefined;
+    const content = await readFile(confinedSkillPath(this.skillsDir, name), 'utf-8');
+    if (hash(content) !== entry.contentHash) throw new Error('Verified Skill content hash mismatch');
+    return { name: entry.name, contentHash: entry.contentHash };
+  }
+
   async load(name: string): Promise<SkillDefinition> {
     assertSafeSkillName(name);
     const index = await this.readIndex();

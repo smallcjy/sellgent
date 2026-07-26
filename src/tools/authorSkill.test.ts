@@ -11,7 +11,7 @@ function service() {
   const instance = new SkillAuthoringService({
     generator: { async generate() { return definition; } },
     validateDefinition: async () => ({ success: true, reason: 'goal_achieved', rounds: 1, history: [] }),
-    repository: { async save(value: SkillDefinition) { saves++; return { name: value.name, contentHash: 'a'.repeat(64) }; } } as any,
+    repository: { async inspect() { return undefined; }, async save(value: SkillDefinition) { saves++; return { name: value.name, contentHash: 'a'.repeat(64) }; } },
   });
   return { instance, saves: () => saves };
 }

@@ -11,11 +11,18 @@ import type { AuthoringCandidate, CandidateResult } from './types.js';
 
 export type PreviewDecision = 'approve' | 'reject' | 'cancel';
 export type SaveDecision = 'approve' | 'reject' | 'cancel';
+export type SaveConflictDecision = 'replace' | 'rename' | 'cancel';
+export type SaveConflict = { name: string; contentHash: string };
+export type SaveRepository = Pick<SkillRepository, 'save'>;
+export type SkillAuthoringRepository = SaveRepository & {
+  inspect: (name: string) => Promise<SaveConflict | undefined>;
+};
 export type AuthoringOutcome =
   | { status: 'candidate_ready'; candidate: Readonly<AuthoringCandidate>; preview: string }
   | { status: 'clarifying'; message: string }
   | { status: 'validating'; candidate: Readonly<AuthoringCandidate> }
   | { status: 'awaiting_save_approval'; candidate: Readonly<AuthoringCandidate>; preview: string }
+  | { status: 'save_conflict'; candidate: Readonly<AuthoringCandidate>; conflict: SaveConflict }
   | { status: 'saved'; name: string }
   | { status: 'not_saved'; reason: 'cancelled' | 'rejected' | 'validation_failed' }
   | { status: 'failed'; phase: 'input' | 'generation' | 'validation' | 'persistence'; reason: string };
@@ -26,7 +33,7 @@ export interface SkillAuthoringServiceDeps {
   store?: AuthoringCandidateStore;
   guard?: SensitiveInputGuard;
   validateDefinition: (definition: SkillDefinition, signal?: AbortSignal) => Promise<SkillResult>;
-  repository: Pick<SkillRepository, 'save'>;
+  repository: SkillAuthoringRepository;
   log?: Pick<OperationLog, 'append'>;
   trace?: Pick<TraceEmitter, 'emit'>;
 }
@@ -110,19 +117,75 @@ export class SkillAuthoringService {
   }
 
   async decideSave(candidateId: string, revision: number, decision: SaveDecision): Promise<AuthoringOutcome> {
-    const claimed = this.store.decideSave(candidateId, revision, decision, randomUUID());
+    const candidate = this.store.get(candidateId);
+    if (!candidate?.definition || candidate.revision !== revision || candidate.state !== 'awaiting_save_approval') {
+      return { status: 'failed', phase: 'persistence', reason: 'revision_conflict' };
+    }
+    if (decision === 'cancel' || decision === 'reject') {
+      const claimed = this.store.decideSave(candidateId, revision, decision, randomUUID());
+      if (!claimed.ok) return this.storeFailure('persistence', claimed);
+      return { status: 'not_saved', reason: decision === 'cancel' ? 'cancelled' : 'rejected' };
+    }
+
+    const conflict = await this.inspectConflict(candidate.definition.name);
+    if (conflict) return { status: 'save_conflict', candidate, conflict };
+    return this.persist(candidateId, revision);
+  }
+
+  async resolveSaveConflict(candidateId: string, revision: number, decision: SaveConflictDecision, name?: string): Promise<AuthoringOutcome> {
+    const candidate = this.store.get(candidateId);
+    if (!candidate?.definition || candidate.revision !== revision || candidate.state !== 'awaiting_save_approval') {
+      return { status: 'failed', phase: 'persistence', reason: 'revision_conflict' };
+    }
+    if (decision === 'cancel') {
+      const cancelled = this.store.decideSave(candidateId, revision, 'cancel', randomUUID());
+      if (!cancelled.ok) return this.storeFailure('persistence', cancelled);
+      return { status: 'not_saved', reason: 'cancelled' };
+    }
+    if (decision === 'rename') {
+      if (!name) return { status: 'failed', phase: 'persistence', reason: 'A new Skill name is required.' };
+      try {
+        const definition = this.validator({ ...candidate.definition, name });
+        const renamed = this.store.renameForConflict(candidateId, revision, definition);
+        if (!renamed.ok) return this.storeFailure('persistence', renamed);
+        await this.audit(renamed.candidate, 'preview_presented');
+        return { status: 'candidate_ready', candidate: renamed.candidate, preview: renderPreview(definition) };
+      } catch (error) {
+        return { status: 'failed', phase: 'persistence', reason: safeError(error) };
+      }
+    }
+    const current = await this.inspectConflict(candidate.definition.name);
+    if (!current) return { status: 'failed', phase: 'persistence', reason: 'name_conflict_changed' };
+    return this.persist(candidateId, revision, current.contentHash);
+  }
+
+  private async persist(candidateId: string, revision: number, expectedContentHash?: string): Promise<AuthoringOutcome> {
+    const claimed = this.store.decideSave(candidateId, revision, 'approve', randomUUID());
     if (!claimed.ok) return this.storeFailure('persistence', claimed);
-    if (decision === 'cancel') return { status: 'not_saved', reason: 'cancelled' };
-    if (decision === 'reject') return { status: 'not_saved', reason: 'rejected' };
     try {
-      const saved = await this.deps.repository.save(claimed.candidate.definition!);
+      const saved = await this.deps.repository.save(claimed.candidate.definition!, expectedContentHash === undefined ? {} : { expectedContentHash });
       const persisted = this.store.markPersisted(candidateId, revision);
       if (!persisted.ok) return this.storeFailure('persistence', persisted);
       await this.audit(persisted.candidate, 'persisted');
       return { status: 'saved', name: saved.name };
     } catch (error) {
+      const message = safeError(error);
+      if (message === 'Skill name conflict') {
+        const restored = this.store.awaitSaveResolution(candidateId, revision);
+        const candidate = this.store.get(candidateId);
+        if (!restored.ok || !candidate?.definition) return this.storeFailure('persistence', restored);
+        const conflict = await this.inspectConflict(candidate.definition.name);
+        if (conflict) return { status: 'save_conflict', candidate, conflict };
+      }
       this.store.markFailed(candidateId, revision);
-      return { status: 'failed', phase: 'persistence', reason: safeError(error) };
+      return { status: 'failed', phase: 'persistence', reason: message };
+    }
+  }
+
+  private async inspectConflict(name: string): Promise<SaveConflict | undefined> {
+    try { return await this.deps.repository.inspect(name); } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+      throw error;
     }
   }
 

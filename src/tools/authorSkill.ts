@@ -33,6 +33,20 @@ export const authorSkillTool: Tool<AuthorSkillArgs> = {
     const saveDecision = (await deps.ask(`\nSKILL AUTHORING — VALIDATED\n${validated.preview}\nSAVE APPROVAL — WAITING FOR YOUR DECISION\nType "approve" to save, "reject" to decline, or "cancel" to stop authoring: `)).trim().toLowerCase();
     if (!['approve', 'reject', 'cancel'].includes(saveDecision)) return { success: false, error: 'Save decision must be approve, reject, or cancel.' };
     const saved = await authoring.decideSave(candidate.candidateId, candidate.revision, saveDecision as 'approve' | 'reject' | 'cancel');
-    return { success: saved.status === 'saved', authoring: saved };
+    if (saved.status !== 'save_conflict' || !deps.ask) return { success: saved.status === 'saved', authoring: saved };
+    const resolution = (await deps.ask(`\nSKILL NAME CONFLICT — WAITING FOR YOUR DECISION\nSkill "${saved.conflict.name}" already exists. Type "replace", "rename <name>", or "cancel": `)).trim();
+    const normalized = resolution.toLowerCase();
+    if (normalized === 'replace') {
+      const resolved = await authoring.resolveSaveConflict(candidate.candidateId, candidate.revision, 'replace');
+      return { success: resolved.status === 'saved', authoring: resolved };
+    }
+    if (normalized === 'cancel') {
+      const resolved = await authoring.resolveSaveConflict(candidate.candidateId, candidate.revision, 'cancel');
+      return { success: false, authoring: resolved };
+    }
+    const rename = /^rename\s+([a-z][a-z0-9-]{0,63})$/i.exec(resolution);
+    if (!rename) return { success: false, error: 'Conflict decision must be replace, rename <name>, or cancel.' };
+    const resolved = await authoring.resolveSaveConflict(candidate.candidateId, candidate.revision, 'rename', rename[1].toLowerCase());
+    return { success: false, authoring: resolved };
   },
 };

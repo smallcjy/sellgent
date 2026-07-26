@@ -79,6 +79,26 @@ export class AuthoringCandidateStore {
     return this.transition(candidate.candidate, decision === 'cancel' ? 'cancelled' : 'failed');
   }
 
+  /** Renaming after a conflict invalidates validation and requires a new preview. */
+  renameForConflict(candidateId: string, expectedRevision: number, definition: SkillDefinition): CandidateResult {
+    const candidate = this.current(candidateId, expectedRevision);
+    if (!candidate.ok) return candidate;
+    if (candidate.candidate.state !== 'awaiting_save_approval') return { ok: false, reason: 'invalid_transition' };
+    candidate.candidate.revision++;
+    candidate.candidate.definition = definition;
+    candidate.candidate.previewDecision = undefined;
+    candidate.candidate.validation = undefined;
+    return this.transition(candidate.candidate, 'awaiting_preview_decision');
+  }
+
+  /** Returns a candidate to explicit save approval after a CAS-safe name conflict. */
+  awaitSaveResolution(candidateId: string, expectedRevision: number): CandidateResult {
+    const candidate = this.current(candidateId, expectedRevision);
+    if (!candidate.ok) return candidate;
+    if (candidate.candidate.state !== 'persisting') return { ok: false, reason: 'invalid_transition' };
+    return this.transition(candidate.candidate, 'awaiting_save_approval');
+  }
+
   markPersisted(candidateId: string, expectedRevision: number): CandidateResult {
     const candidate = this.current(candidateId, expectedRevision);
     if (!candidate.ok) return candidate;
