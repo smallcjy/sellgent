@@ -1,0 +1,37 @@
+import type { SkillDefinition } from '../skill/types.js';
+
+export type CandidateState =
+  | 'clarifying'
+  | 'previewable'
+  | 'awaiting_preview_decision'
+  | 'preview_approved'
+  | 'validating'
+  | 'validation_failed'
+  | 'validated'
+  | 'awaiting_save_approval'
+  | 'persisting'
+  | 'persisted'
+  | 'cancelled'
+  | 'failed';
+
+export type AuthoringReasonCode =
+  | 'invalid_transition'
+  | 'revision_conflict'
+  | 'terminal_candidate'
+  | 'decision_already_consumed'
+  | 'candidate_invalid'
+  | 'sensitive_input';
+
+export interface AuthoringCandidate {
+  authoringId: string;
+  candidateId: string;
+  revision: number;
+  state: CandidateState;
+  definition?: SkillDefinition;
+  previewDecision?: { id: string; revision: number; status: 'approved' };
+  validation?: { runId: string; revision: number; status: 'succeeded' };
+}
+
+export type CandidateResult =
+  | { ok: true; candidate: Readonly<AuthoringCandidate> }
+  | { ok: false; reason: AuthoringReasonCode };

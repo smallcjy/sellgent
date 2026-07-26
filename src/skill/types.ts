@@ -31,7 +31,7 @@ export interface SkillDefinition {
     key_elements?: Array<{
       /** Human-readable description (e.g., "Submit button"). */
       description: string;
-      /** Locator hint (e.g., "role=button, text contains 'Submit'"). */
+      /** Natural-language semantic hint; locator expressions are forbidden. */
       hint: string;
     }>;
   };

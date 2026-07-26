@@ -1,0 +1,79 @@
+import type { SkillDefinition } from '../skill/types.js';
+import type { AuthoringCandidate, CandidateResult, CandidateState } from './types.js';
+
+const terminalStates = new Set<CandidateState>(['persisted', 'cancelled', 'failed']);
+
+export class AuthoringCandidateStore {
+  private readonly candidates = new Map<string, AuthoringCandidate>();
+  private nextId = 0;
+
+  create(authoringId: string): Readonly<AuthoringCandidate> {
+    const candidate: AuthoringCandidate = {
+      authoringId,
+      candidateId: `candidate-${++this.nextId}`,
+      revision: 0,
+      state: 'clarifying',
+    };
+    this.candidates.set(candidate.candidateId, candidate);
+    return this.snapshot(candidate);
+  }
+
+  get(candidateId: string): Readonly<AuthoringCandidate> | undefined {
+    const candidate = this.candidates.get(candidateId);
+    return candidate && this.snapshot(candidate);
+  }
+
+  publishRevision(candidateId: string, expectedRevision: number, definition: SkillDefinition): CandidateResult {
+    const candidate = this.current(candidateId, expectedRevision);
+    if (!candidate.ok) return candidate;
+    if (terminalStates.has(candidate.candidate.state)) return { ok: false, reason: 'terminal_candidate' };
+    candidate.candidate.revision++;
+    candidate.candidate.definition = definition;
+    candidate.candidate.previewDecision = undefined;
+    candidate.candidate.validation = undefined;
+    candidate.candidate.state = 'awaiting_preview_decision';
+    return { ok: true, candidate: this.snapshot(candidate.candidate) };
+  }
+
+  decidePreview(candidateId: string, expectedRevision: number, decision: 'approve' | 'reject' | 'cancel', decisionId: string): CandidateResult {
+    const candidate = this.current(candidateId, expectedRevision);
+    if (!candidate.ok) return candidate;
+    if (candidate.candidate.state !== 'awaiting_preview_decision') return { ok: false, reason: 'invalid_transition' };
+    if (decision === 'cancel') return this.transition(candidate.candidate, 'cancelled');
+    if (decision === 'reject') return this.transition(candidate.candidate, 'previewable');
+    candidate.candidate.previewDecision = { id: decisionId, revision: expectedRevision, status: 'approved' };
+    return this.transition(candidate.candidate, 'preview_approved');
+  }
+
+  markValidated(candidateId: string, expectedRevision: number, runId: string): CandidateResult {
+    const candidate = this.current(candidateId, expectedRevision);
+    if (!candidate.ok) return candidate;
+    if (candidate.candidate.state !== 'preview_approved' || candidate.candidate.previewDecision?.revision !== expectedRevision) {
+      return { ok: false, reason: 'invalid_transition' };
+    }
+    candidate.candidate.validation = { runId, revision: expectedRevision, status: 'succeeded' };
+    return this.transition(candidate.candidate, 'validated');
+  }
+
+  cancel(candidateId: string, expectedRevision: number): CandidateResult {
+    const candidate = this.current(candidateId, expectedRevision);
+    if (!candidate.ok) return candidate;
+    if (terminalStates.has(candidate.candidate.state)) return { ok: false, reason: 'terminal_candidate' };
+    return this.transition(candidate.candidate, 'cancelled');
+  }
+
+  private current(candidateId: string, expectedRevision: number): { ok: true; candidate: AuthoringCandidate } | { ok: false; reason: 'revision_conflict' } {
+    const candidate = this.candidates.get(candidateId);
+    if (!candidate || candidate.revision !== expectedRevision) return { ok: false, reason: 'revision_conflict' };
+    return { ok: true, candidate };
+  }
+
+  private transition(candidate: AuthoringCandidate, state: CandidateState): CandidateResult {
+    candidate.state = state;
+    return { ok: true, candidate: this.snapshot(candidate) };
+  }
+
+  private snapshot(candidate: AuthoringCandidate): Readonly<AuthoringCandidate> {
+    return Object.freeze({ ...candidate });
+  }
+}
