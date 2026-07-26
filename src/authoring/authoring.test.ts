@@ -26,6 +26,7 @@ test('Candidate store applies revision CAS and one preview decision', () => {
   const approved = store.decidePreview(candidate.candidateId, 1, 'approve', 'decision-1');
   assert.equal(approved.ok, true);
   assert.equal(store.decidePreview(candidate.candidateId, 1, 'approve', 'decision-2').ok, false);
+  assert.equal(store.beginValidation(candidate.candidateId, 1).ok, true);
   assert.equal(store.markValidated(candidate.candidateId, 1, 'run-1').ok, true);
   assert.equal(store.cancel(candidate.candidateId, 1).ok, true);
   assert.equal(store.publishRevision(candidate.candidateId, 1, definition).ok, false);

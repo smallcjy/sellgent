@@ -45,14 +45,52 @@ export class AuthoringCandidateStore {
     return this.transition(candidate.candidate, 'preview_approved');
   }
 
-  markValidated(candidateId: string, expectedRevision: number, runId: string): CandidateResult {
+  beginValidation(candidateId: string, expectedRevision: number): CandidateResult {
     const candidate = this.current(candidateId, expectedRevision);
     if (!candidate.ok) return candidate;
     if (candidate.candidate.state !== 'preview_approved' || candidate.candidate.previewDecision?.revision !== expectedRevision) {
       return { ok: false, reason: 'invalid_transition' };
     }
+    return this.transition(candidate.candidate, 'validating');
+  }
+
+  markValidationFailed(candidateId: string, expectedRevision: number): CandidateResult {
+    const candidate = this.current(candidateId, expectedRevision);
+    if (!candidate.ok) return candidate;
+    if (candidate.candidate.state !== 'validating') return { ok: false, reason: 'invalid_transition' };
+    return this.transition(candidate.candidate, 'validation_failed');
+  }
+
+  markValidated(candidateId: string, expectedRevision: number, runId: string): CandidateResult {
+    const candidate = this.current(candidateId, expectedRevision);
+    if (!candidate.ok) return candidate;
+    if (candidate.candidate.state !== 'validating' || candidate.candidate.previewDecision?.revision !== expectedRevision) {
+      return { ok: false, reason: 'invalid_transition' };
+    }
     candidate.candidate.validation = { runId, revision: expectedRevision, status: 'succeeded' };
-    return this.transition(candidate.candidate, 'validated');
+    return this.transition(candidate.candidate, 'awaiting_save_approval');
+  }
+
+  decideSave(candidateId: string, expectedRevision: number, decision: 'approve' | 'reject' | 'cancel', _decisionId: string): CandidateResult {
+    const candidate = this.current(candidateId, expectedRevision);
+    if (!candidate.ok) return candidate;
+    if (candidate.candidate.state !== 'awaiting_save_approval' || candidate.candidate.validation?.revision !== expectedRevision) return { ok: false, reason: 'invalid_transition' };
+    if (decision === 'approve') return this.transition(candidate.candidate, 'persisting');
+    return this.transition(candidate.candidate, decision === 'cancel' ? 'cancelled' : 'failed');
+  }
+
+  markPersisted(candidateId: string, expectedRevision: number): CandidateResult {
+    const candidate = this.current(candidateId, expectedRevision);
+    if (!candidate.ok) return candidate;
+    if (candidate.candidate.state !== 'persisting') return { ok: false, reason: 'invalid_transition' };
+    return this.transition(candidate.candidate, 'persisted');
+  }
+
+  markFailed(candidateId: string, expectedRevision: number): CandidateResult {
+    const candidate = this.current(candidateId, expectedRevision);
+    if (!candidate.ok) return candidate;
+    if (terminalStates.has(candidate.candidate.state)) return { ok: false, reason: 'terminal_candidate' };
+    return this.transition(candidate.candidate, 'failed');
   }
 
   cancel(candidateId: string, expectedRevision: number): CandidateResult {

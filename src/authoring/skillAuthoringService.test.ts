@@ -1,0 +1,107 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import type { SkillDefinition, SkillResult } from '../skill/types.js';
+import { SkillAuthoringService } from './skillAuthoringService.js';
+import type { SkillCandidateGenerator } from './candidateGenerator.js';
+import { SensitiveInputGuard } from './sensitiveInputGuard.js';
+
+const definition: SkillDefinition = {
+  name: 'submit-form', goal: 'Submit the form', page_hints: { url_pattern: 'https://example.test/*' }, constraints: {},
+};
+
+function setup(raw: unknown = definition, validation: SkillResult = { success: true, reason: 'goal_achieved', rounds: 1, history: [] }) {
+  let generated = 0;
+  let saved = 0;
+  const generator: SkillCandidateGenerator = { async generate() { generated++; return raw; } };
+  const service = new SkillAuthoringService({
+    generator,
+    validateDefinition: async () => validation,
+    repository: { async save(value: SkillDefinition) { saved++; return { name: value.name, contentHash: 'a'.repeat(64) }; } } as any,
+  });
+  return { service, counts: () => ({ generated, saved }) };
+}
+
+test('authoring generates, previews, validates, and persists only after separate approvals', async () => {
+  const { service, counts } = setup();
+  const ready = await service.start('authoring-1', { goal: 'Submit a visible form.' });
+  assert.equal(ready.status, 'candidate_ready');
+  if (ready.status !== 'candidate_ready') return;
+  assert.equal(counts().saved, 0);
+  assert.equal((await service.decidePreview(ready.candidate.candidateId, 1, 'approve')).status, 'validating');
+  const validated = await service.validate(ready.candidate.candidateId, 1);
+  assert.equal(validated.status, 'awaiting_save_approval');
+  assert.equal(counts().saved, 0);
+  const saved = await service.decideSave(ready.candidate.candidateId, 1, 'approve');
+  assert.deepEqual(saved, { status: 'saved', name: 'submit-form' });
+  assert.equal(counts().saved, 1);
+});
+
+test('invalid generation never reaches validation or persistence', async () => {
+  const { service, counts } = setup({ ...definition, steps: ['click submit'] });
+  const outcome = await service.start('authoring-2', { goal: 'Submit a visible form.' });
+  assert.equal(outcome.status, 'failed');
+  assert.equal(counts().saved, 0);
+});
+
+test('validation failure requires a corrected revision before a new validation can succeed', async () => {
+  let validationCalls = 0;
+  const generator: SkillCandidateGenerator = { async generate() { return definition; } };
+  const service = new SkillAuthoringService({
+    generator,
+    validateDefinition: async () => validationCalls++ === 0
+      ? { success: false, reason: 'target_not_achieved', rounds: 1, history: [] }
+      : { success: true, reason: 'goal_achieved', rounds: 1, history: [] },
+    repository: { async save(value: SkillDefinition) { return { name: value.name, contentHash: 'a'.repeat(64) }; } } as any,
+  });
+  const ready = await service.start('authoring-correction', { goal: 'Submit a visible form.' });
+  if (ready.status !== 'candidate_ready') return;
+  await service.decidePreview(ready.candidate.candidateId, 1, 'approve');
+  assert.deepEqual(await service.validate(ready.candidate.candidateId, 1), { status: 'not_saved', reason: 'validation_failed' });
+  const revised = await service.revise(ready.candidate.candidateId, 1, 'Use the visible submit control.');
+  assert.equal(revised.status, 'candidate_ready');
+  if (revised.status !== 'candidate_ready') return;
+  await service.decidePreview(revised.candidate.candidateId, 2, 'approve');
+  assert.equal((await service.validate(revised.candidate.candidateId, 2)).status, 'awaiting_save_approval');
+});
+
+test('preview rejection and cancellation prevent validation and persistence', async () => {
+  const rejected = setup();
+  const ready = await rejected.service.start('authoring-3', { goal: 'Submit a visible form.' });
+  assert.equal(ready.status, 'candidate_ready');
+  if (ready.status !== 'candidate_ready') return;
+  assert.deepEqual(await rejected.service.decidePreview(ready.candidate.candidateId, 1, 'reject'), { status: 'not_saved', reason: 'rejected' });
+  assert.equal(rejected.counts().saved, 0);
+
+  const cancelled = setup();
+  const second = await cancelled.service.start('authoring-4', { goal: 'Submit a visible form.' });
+  if (second.status !== 'candidate_ready') return;
+  assert.deepEqual(await cancelled.service.decidePreview(second.candidate.candidateId, 1, 'cancel'), { status: 'not_saved', reason: 'cancelled' });
+  assert.equal(cancelled.counts().saved, 0);
+});
+
+test('secret input is blocked before generation and error does not disclose it', async () => {
+  const { service, counts } = setup();
+  const secret = 'Authorization: Bearer this-is-a-secret-value';
+  const result = await service.start('authoring-5', { goal: secret });
+  assert.equal(result.status, 'failed');
+  assert.equal(counts().generated, 0);
+  assert.equal(counts().saved, 0);
+  assert.doesNotMatch(JSON.stringify(result), /this-is-a-secret-value/);
+});
+
+test('save rejection prevents repository persistence', async () => {
+  const { service, counts } = setup();
+  const ready = await service.start('authoring-6', { goal: 'Submit a visible form.' });
+  if (ready.status !== 'candidate_ready') return;
+  await service.decidePreview(ready.candidate.candidateId, 1, 'approve');
+  await service.validate(ready.candidate.candidateId, 1);
+  assert.deepEqual(await service.decideSave(ready.candidate.candidateId, 1, 'reject'), { status: 'not_saved', reason: 'rejected' });
+  assert.equal(counts().saved, 0);
+});
+
+test('SensitiveInputGuard messages never echo rejected values', () => {
+  const value = 'password=very-secret-value';
+  const result = new SensitiveInputGuard().assess(value);
+  assert.equal(result.kind, 'rejected');
+  if (result.kind === 'rejected') assert.doesNotMatch(result.message, /very-secret-value/);
+});

@@ -88,7 +88,24 @@ export interface OperationLogEntry extends WriteOperationFields {
   reconciledStatus?: OperationStatus;
 }
 
-export type OperationLogRecord = OperationLogEntry | BrowserControlLogEntry;
+export type SkillAuthoringEventName =
+  | 'started' | 'preview_presented' | 'preview_approved' | 'preview_rejected'
+  | 'validation_started' | 'validation_succeeded' | 'validation_failed' | 'persisted' | 'cancelled';
+
+export interface SkillAuthoringLogEntry {
+  recordType: 'skill_authoring';
+  timestamp: string;
+  eventId: string;
+  authoringId: string;
+  candidateId?: string;
+  candidateRevision?: number;
+  event: SkillAuthoringEventName;
+  /** Absent for authoring records; retained to keep generic log readers compatible. */
+  status?: OperationStatus;
+  after?: unknown;
+}
+
+export type OperationLogRecord = OperationLogEntry | BrowserControlLogEntry | SkillAuthoringLogEntry;
 
 /**
  * 操作日志 —— 写类操作 append JSONL。
@@ -122,7 +139,9 @@ export class OperationLog {
         out.push(
           'recordType' in parsed && parsed.recordType === 'browser_control'
             ? parsed
-            : { ...parsed, recordType: 'write_operation' } as OperationLogEntry,
+            : 'recordType' in parsed && parsed.recordType === 'skill_authoring'
+              ? parsed
+              : { ...parsed, recordType: 'write_operation' } as OperationLogEntry,
         );
       } catch {
         /* 坏行跳过 */
