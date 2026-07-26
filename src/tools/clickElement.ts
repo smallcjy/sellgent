@@ -18,9 +18,20 @@ export const clickElementTool: Tool<ClickElementArgs> = {
     const session = managedSession(deps);
     const permit = requirePermit(deps);
     const page = await session.observe(permit);
-    const element = await locateElement(args.element_description, { url_pattern: '*' }, { origin: page.origin ?? page.url, refs: { ...page.refs } });
-    if (!element) return { success: false, error: `Element not found: ${args.element_description}` };
-    const result = await session.run({ kind: 'click', ref: element.ref }, permit);
+    const location = await locateElement({
+      action: 'click',
+      description: args.element_description,
+      pageHints: { url_pattern: '*' },
+      snapshot: { origin: page.origin ?? page.url, refs: { ...page.refs } },
+    });
+    if (location.status !== 'found') {
+      return { success: false, error: location.status === 'ambiguous' ? 'Multiple matching elements were found' : `Element not found: ${args.element_description}` };
+    }
+    if (deps.execution?.approvedBrowserTarget
+      && (deps.execution.approvedBrowserTarget.action !== 'click' || deps.execution.approvedBrowserTarget.fingerprint !== location.element.fingerprint)) {
+      return { success: false, error: 'Browser target changed after confirmation' };
+    }
+    const result = await session.run({ kind: 'click', ref: location.element.ref }, permit);
     if (result.status === 'unknown') throw new UnknownWriteError(result.error ?? 'Click outcome unknown');
     return result.status === 'executed' ? { success: true, element: args.element_description } : { success: false, error: result.error ?? 'Click failed' };
   },

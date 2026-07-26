@@ -21,6 +21,7 @@ export interface ToolExecutionRequest {
   toolName: string;
   rawArguments: string | unknown;
   browserPermit?: BrowserCommandPermit;
+  approvedBrowserTarget?: { action: 'click' | 'fill'; fingerprint: string };
   signal?: AbortSignal;
 }
 
@@ -86,6 +87,10 @@ export class ToolExecutionService {
     if (subject.kind === 'unknown') {
       return this.terminal(request, this.result('blocked', 'browser_target_unavailable'), prepared.tool, prepared.args, subject);
     }
+    const approvedTarget = await this.loadApprovedBrowserTarget(prepared.tool, prepared.args);
+    if (isBrowserWriteTool(prepared.tool) && this.deps.browser && !approvedTarget) {
+      return this.terminal(request, this.result('blocked', 'browser_target_unavailable'), prepared.tool, prepared.args, subject);
+    }
     const gate = gateDecision(prepared.tool, prepared.args, subject, this.deps.policy, this.deps.thresholds);
     const preview = decoratePreviewWithRisk(
       this.buildPreview(prepared.tool, prepared.args, subject),
@@ -98,6 +103,7 @@ export class ToolExecutionService {
 
     const reauthorized = await this.deps.control.authorize(prepared.tool, request.browserPermit, request.signal);
     if (!('ok' in reauthorized && reauthorized.ok)) return this.terminal(request, reauthorized as ToolExecutionResult);
+    if (approvedTarget) request = { ...request, approvedBrowserTarget: approvedTarget };
     return this.executeHandler(request, prepared.tool, prepared.args, subject, gate);
   }
 
@@ -159,16 +165,17 @@ export class ToolExecutionService {
         const permit = this.deps.toolDeps.browserPermit;
         if (!permit) return { kind: 'unknown' };
         const page = await this.deps.browser.session.observe(permit);
-        const element = await locateElement(
-          args.element_description,
-          { url_pattern: '*' },
-          { origin: page.origin ?? page.url, refs: { ...page.refs } },
-        );
-        if (!element) return { kind: 'unknown' };
+        const location = await locateElement({
+          action: tool.name === 'fill_field' ? 'fill' : 'click',
+          description: args.element_description,
+          pageHints: { url_pattern: '*' },
+          snapshot: { origin: page.origin ?? page.url, refs: { ...page.refs } },
+        });
+        if (location.status !== 'found') return { kind: 'unknown' };
         return {
           kind: 'browser',
           page: redactedPage(page.url),
-          element: { description: element.name ?? element.description, role: element.role },
+          element: { description: location.element.name ?? location.element.description, role: location.element.role },
         };
       }
       if (tool.loadSubject) return await tool.loadSubject(args, this.deps.toolDeps);
@@ -177,6 +184,25 @@ export class ToolExecutionService {
       if (typeof productId === 'string') return { kind: 'product', current: await this.deps.toolDeps.product.get(productId) ?? undefined };
     } catch { /* subject failures intentionally become unknown */ }
     return { kind: 'unknown' };
+  }
+
+  private async loadApprovedBrowserTarget(tool: Tool<any>, args: any): Promise<{ action: 'click' | 'fill'; fingerprint: string } | undefined> {
+    try {
+      if (!isBrowserWriteTool(tool) || !this.deps.browser) return undefined;
+      const permit = this.deps.toolDeps.browserPermit;
+      if (!permit) return undefined;
+      const page = await this.deps.browser.session.observe(permit);
+      const action = tool.name === 'fill_field' ? 'fill' : 'click';
+      const location = await locateElement({
+        action,
+        description: args.element_description,
+        pageHints: { url_pattern: '*' },
+        snapshot: { origin: page.origin ?? page.url, refs: { ...page.refs } },
+      });
+      return location.status === 'found' ? { action, fingerprint: location.element.fingerprint } : undefined;
+    } catch {
+      return undefined;
+    }
   }
 
   private buildPreview(tool: Tool<any>, args: any, subject: GateSubject): OperationPreview {
@@ -198,7 +224,14 @@ export class ToolExecutionService {
   private async executeHandler(request: ToolExecutionRequest, tool: Tool<any>, args: any, subject?: GateSubject, gate?: ReturnType<typeof gateDecision>): Promise<ToolExecutionResult> {
     try {
       if (request.signal?.aborted) return this.terminal(request, this.result('cancelled', 'user_interrupted'), tool, args, subject, gate);
-      const handlerDeps: ToolDeps = { ...this.deps.toolDeps, execution: { runId: request.runId, signal: request.signal } };
+      const handlerDeps: ToolDeps = {
+        ...this.deps.toolDeps,
+        execution: {
+          runId: request.runId,
+          signal: request.signal,
+          ...(request.approvedBrowserTarget ? { approvedBrowserTarget: request.approvedBrowserTarget } : {}),
+        },
+      };
       const value = await tool.handler(args, handlerDeps);
       const handlerResult = classifyHandlerResult(value);
       if (handlerResult) return this.terminal(request, handlerResult, tool, args, subject, gate);

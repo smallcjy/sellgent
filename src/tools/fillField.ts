@@ -22,9 +22,20 @@ export const fillFieldTool: Tool<FillFieldArgs> = {
     const session = managedSession(deps);
     const permit = requirePermit(deps);
     const page = await session.observe(permit);
-    const element = await locateElement(args.element_description, { url_pattern: '*' }, { origin: page.origin ?? page.url, refs: { ...page.refs } });
-    if (!element) return { success: false, error: `Element not found: ${args.element_description}` };
-    const result = await session.run({ kind: 'fill', ref: element.ref, value: args.value }, permit);
+    const location = await locateElement({
+      action: 'fill',
+      description: args.element_description,
+      pageHints: { url_pattern: '*' },
+      snapshot: { origin: page.origin ?? page.url, refs: { ...page.refs } },
+    });
+    if (location.status !== 'found') {
+      return { success: false, error: location.status === 'ambiguous' ? 'Multiple matching fields were found' : `Element not found: ${args.element_description}` };
+    }
+    if (deps.execution?.approvedBrowserTarget
+      && (deps.execution.approvedBrowserTarget.action !== 'fill' || deps.execution.approvedBrowserTarget.fingerprint !== location.element.fingerprint)) {
+      return { success: false, error: 'Browser target changed after confirmation' };
+    }
+    const result = await session.run({ kind: 'fill', ref: location.element.ref, value: args.value }, permit);
     if (result.status === 'unknown') throw new UnknownWriteError(result.error ?? 'Fill outcome unknown');
     return result.status === 'executed' ? { success: true, element: args.element_description } : { success: false, error: result.error ?? 'Fill failed' };
   },

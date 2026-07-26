@@ -76,7 +76,7 @@ const pageHints = {
 
 // Test 1: Hint matching
 console.log('Test 1: Hint matching (using page_hints)');
-const element1 = await locateElement('price input', pageHints, mockSnapshot);
+const element1 = await locateElement({ action: 'fill', description: 'price input', pageHints, snapshot: mockSnapshot });
 if (element1) {
   console.log('   ✅ Found element:', {
     ref: element1.ref,
@@ -89,7 +89,7 @@ if (element1) {
 
 // Test 2: Semantic search (Chinese keywords)
 console.log('Test 2: Semantic search fallback (Chinese keywords)');
-const element2 = await locateElement('价格输入框', { url_pattern: '*' }, mockSnapshot);
+const element2 = await locateElement({ action: 'fill', description: '价格输入框', pageHints: { url_pattern: '*' }, snapshot: mockSnapshot });
 if (element2) {
   console.log('   ✅ Found element:', {
     ref: element2.ref,
@@ -102,7 +102,7 @@ if (element2) {
 
 // Test 3: Semantic search (English keywords)
 console.log('Test 3: Semantic search fallback (English button keyword)');
-const element3 = await locateElement('submit button', { url_pattern: '*' }, mockSnapshot);
+const element3 = await locateElement({ action: 'click', description: 'submit button', pageHints: { url_pattern: '*' }, snapshot: mockSnapshot });
 if (element3) {
   console.log('   ✅ Found element:', {
     ref: element3.ref,
@@ -115,7 +115,7 @@ if (element3) {
 
 // Test 4: Not found
 console.log('Test 4: Element not found (returns null)');
-const element4 = await locateElement('nonexistent element', { url_pattern: '*' }, mockSnapshot);
+const element4 = await locateElement({ action: 'click', description: 'nonexistent element', pageHints: { url_pattern: '*' }, snapshot: mockSnapshot });
 if (element4) {
   console.log('   ❌ Should not find element');
 } else {

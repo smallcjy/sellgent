@@ -1,16 +1,17 @@
 /**
  * Element locator strategy (v0.7.0 CP3).
  *
- * Pure function that translates natural language element descriptions
- * into browser node references using a two-tier strategy:
- * 1. Hint matching (if skill defines key_elements)
- * 2. Semantic search fallback (text/role inference)
+ * Pure function that translates natural-language element descriptions into
+ * browser node references. It only selects an action-compatible element when
+ * the evidence is unique; uncertainty is returned for the caller to block.
  */
 
 import type { BrowserSnapshot, SnapshotNode } from '../platform/browser.js';
 import type { SkillDefinition } from './types.js';
 
-/** Element location result. */
+export type LocateAction = 'click' | 'fill';
+
+/** Element location result safe to use for a browser action. */
 export interface LocatedElement {
   /** Browser node reference (e.g., "e123"). */
   ref: string;
@@ -20,135 +21,167 @@ export interface LocatedElement {
   role: string;
   /** Node name (accessible name). */
   name?: string;
+  /** Deterministic evidence used to select this target. */
+  fingerprint: string;
 }
 
-/**
- * Locate element using two-tier strategy: hint matching → semantic search (Req §3.1).
- *
- * @param elementDescription - Natural language description (e.g., "submit button")
- * @param pageHints - Skill definition's page_hints (optional key_elements)
- * @param snapshot - Current page snapshot (accessibility tree)
- * @returns LocatedElement or null (if both tiers fail)
- */
-export async function locateElement(
-  elementDescription: string,
-  pageHints: SkillDefinition['page_hints'],
-  snapshot: BrowserSnapshot
-): Promise<LocatedElement | null> {
-  // Strategy 1: Hint matching (priority if skill defines key_elements)
-  if (pageHints.key_elements) {
-    const hintMatch = findByHint(elementDescription, pageHints.key_elements, snapshot);
-    if (hintMatch) return hintMatch;
-  }
+export type LocateElementResult =
+  | { status: 'found'; element: LocatedElement; strategy: 'hint' | 'semantic' }
+  | { status: 'not_found'; reason: 'empty_snapshot' | 'no_action_compatible_candidate' | 'no_semantic_match' }
+  | { status: 'ambiguous'; candidates: Array<{ role: string; name?: string }> };
 
-  // Strategy 2: Semantic search fallback (text contains / role matching)
-  const semanticMatch = findBySemantic(elementDescription, snapshot);
-  if (semanticMatch) return semanticMatch;
-
-  // Both tiers failed → return null (caller returns explicit error, NF-2.3 / AC #5)
-  return null;
+export interface LocateElementOptions {
+  action: LocateAction;
+  description: string;
+  pageHints: SkillDefinition['page_hints'];
+  snapshot: BrowserSnapshot;
 }
 
-/** Strategy 1: Match by hint (role + text contains). */
+const FILLABLE_ROLES = new Set(['textbox', 'searchbox', 'combobox']);
+const CLICKABLE_ROLES = new Set(['button', 'link', 'checkbox', 'radio', 'menuitem', 'tab']);
+const ROLE_TERMS = ['按钮', 'button', '链接', 'link', '输入框', '文本框', 'input', 'textbox', '搜索框', '搜索栏', '搜索输入框', 'search box', 'search field', 'search input', 'searchbox', 'combobox'];
+const GENERIC_TERMS = ['百度首页的', '百度首页', '首页的', '首页', '的', '框', '栏', 'field', 'box'];
+
+/** Locate an action-compatible element using hints first, then semantic matching. */
+export async function locateElement(options: LocateElementOptions): Promise<LocateElementResult> {
+  const entries = Object.entries(options.snapshot.refs);
+  if (entries.length === 0) return { status: 'not_found', reason: 'empty_snapshot' };
+
+  const compatible = entries.filter(([, node]) => isActionCompatible(node, options.action));
+  if (compatible.length === 0) return { status: 'not_found', reason: 'no_action_compatible_candidate' };
+
+  const hintResult = findByHint(options, compatible);
+  if (hintResult) return hintResult;
+  return findBySemantic(options, compatible);
+}
+
 function findByHint(
-  description: string,
-  keyElements: Array<{ description: string; hint: string }>,
-  snapshot: BrowserSnapshot
-): LocatedElement | null {
-  // Find hint matching the description
-  const hint = keyElements.find(e =>
-    e.description.toLowerCase() === description.toLowerCase()
+  options: LocateElementOptions,
+  candidates: Array<[string, SnapshotNode]>,
+): LocateElementResult | undefined {
+  const hint = options.pageHints.key_elements?.find((entry) =>
+    entry.description.toLowerCase() === options.description.toLowerCase(),
   );
-  if (!hint) return null;
+  if (!hint) return undefined;
 
-  // Parse hint (simplified: assumes format "role=button, text contains 'Submit'")
-  const hintParts = parseHint(hint.hint); // { role?: string, textContains?: string }
+  const parts = parseHint(hint.hint);
+  const matches = candidates.filter(([, node]) =>
+    (!parts.role || node.role === parts.role)
+    && (!parts.textContains || includesNormalized(node.name, parts.textContains)),
+  );
+  return decide(options.description, matches, 'hint', false);
+}
 
-  // Search snapshot.refs for matching node
-  for (const [ref, node] of Object.entries(snapshot.refs)) {
-    if (hintParts.role && node.role !== hintParts.role) continue;
-    if (hintParts.textContains && !node.name?.includes(hintParts.textContains)) continue;
-    // Match succeeded
+function findBySemantic(
+  options: LocateElementOptions,
+  candidates: Array<[string, SnapshotNode]>,
+): LocateElementResult {
+  const query = parseQuery(options.description, options.action);
+  const roleCandidates = query.roles.length === 0
+    ? candidates
+    : candidates.filter(([, node]) => query.roles.includes(node.role));
+  if (roleCandidates.length === 0) return { status: 'not_found', reason: 'no_action_compatible_candidate' };
+
+  const scored = roleCandidates.map(([ref, node]) => ({ ref, node, score: score(node, query) }));
+  const strongest = Math.max(...scored.map((candidate) => candidate.score));
+  const hasContentEvidence = query.terms.length === 0 || strongest > 20;
+  const matches = hasContentEvidence
+    ? scored.filter((candidate) => candidate.score === strongest && candidate.score > 0)
+      .map(({ ref, node }) => [ref, node] as [string, SnapshotNode])
+    : [];
+
+  if (matches.length > 0) return decide(options.description, matches, 'semantic', false);
+
+  // A semantic field intent may safely use a role-only fallback only if there
+  // is one action-compatible candidate. Dynamic search suggestions are often
+  // exposed as the accessible name instead of a stable "search" label.
+  if (query.roles.length > 0 && roleCandidates.length === 1) {
+    return decide(options.description, roleCandidates, 'semantic', true);
+  }
+  return { status: 'not_found', reason: 'no_semantic_match' };
+}
+
+function decide(
+  description: string,
+  candidates: Array<[string, SnapshotNode]>,
+  strategy: 'hint' | 'semantic',
+  roleOnly: boolean,
+): LocateElementResult {
+  if (candidates.length === 0) return { status: 'not_found', reason: 'no_semantic_match' };
+  if (candidates.length > 1) {
     return {
+      status: 'ambiguous',
+      candidates: candidates.map(([, node]) => ({ role: node.role, ...(node.name ? { name: node.name } : {}) })),
+    };
+  }
+  const [ref, node] = candidates[0];
+  return {
+    status: 'found',
+    strategy,
+    element: {
       ref,
       description,
       role: node.role,
-      name: node.name,
-    };
-  }
-
-  return null;
+      ...(node.name ? { name: node.name } : {}),
+      fingerprint: targetFingerprint(node, roleOnly),
+    },
+  };
 }
 
-/** Strategy 2: Semantic search (text contains / role inference). */
-function findBySemantic(
-  description: string,
-  snapshot: BrowserSnapshot
-): LocatedElement | null {
-  const lowerDesc = description.toLowerCase();
-
-  // Simple strategy: keyword → role mapping
-  let targetRole: string | undefined;
-  const roleKeywords = ['按钮', 'button', '输入框', 'input', 'textbox', '链接', 'link'];
-
-  if (lowerDesc.includes('按钮') || lowerDesc.includes('button')) {
-    targetRole = 'button';
-  } else if (lowerDesc.includes('输入框') || lowerDesc.includes('input') || lowerDesc.includes('textbox')) {
-    targetRole = 'textbox';
-  } else if (lowerDesc.includes('链接') || lowerDesc.includes('link')) {
-    targetRole = 'link';
-  }
-
-  // Search snapshot.refs: role match + text contains description keywords (excluding role keywords)
-  for (const [ref, node] of Object.entries(snapshot.refs)) {
-    if (targetRole && node.role !== targetRole) continue;
-    if (containsKeywords(node.name || '', description, roleKeywords)) {
-      return {
-        ref,
-        description,
-        role: node.role,
-        name: node.name,
-      };
-    }
-  }
-
-  return null;
+function parseQuery(description: string, action: LocateAction): { roles: string[]; terms: string[]; searchIntent: boolean } {
+  const normalized = normalize(description);
+  const searchIntent = ['搜索框', '搜索栏', '搜索输入框', 'search box', 'search field', 'search input', 'searchbox'].some((term) => normalized.includes(normalize(term)));
+  const roles = searchIntent
+    ? ['searchbox', 'textbox', 'combobox']
+    : normalized.includes('按钮') || normalized.includes('button')
+      ? ['button']
+      : normalized.includes('链接') || normalized.includes('link')
+        ? ['link']
+        : normalized.includes('输入框') || normalized.includes('文本框') || normalized.includes('input') || normalized.includes('textbox') || normalized.includes('combobox')
+          ? [...FILLABLE_ROLES]
+          : [];
+  let remaining = normalized;
+  for (const term of [...ROLE_TERMS, ...GENERIC_TERMS]) remaining = remaining.replaceAll(normalize(term), ' ');
+  const terms = remaining.split(/\s+/).filter((term) => term.length > 1);
+  return { roles: roles.filter((role) => isRoleCompatible(role, action)), terms, searchIntent };
 }
 
-/** Helper: Parse hint string (simplified implementation). */
+function score(node: SnapshotNode, query: { roles: string[]; terms: string[]; searchIntent: boolean }): number {
+  const name = normalize(node.name ?? '');
+  let value = query.roles.includes(node.role) ? 20 : 0;
+  if (query.searchIntent && node.role === 'searchbox') value += 20;
+  for (const term of query.terms) if (name.includes(term)) value += 30;
+  return value;
+}
+
+function isActionCompatible(node: SnapshotNode, action: LocateAction): boolean {
+  return isRoleCompatible(node.role, action);
+}
+
+function isRoleCompatible(role: string, action: LocateAction): boolean {
+  return action === 'fill' ? FILLABLE_ROLES.has(role) : CLICKABLE_ROLES.has(role);
+}
+
 function parseHint(hint: string): { role?: string; textContains?: string } {
   const result: { role?: string; textContains?: string } = {};
-  const parts = hint.split(',').map(s => s.trim());
-
-  for (const part of parts) {
-    if (part.startsWith('role=')) {
-      result.role = part.substring(5);
-    } else if (part.includes('text contains')) {
+  for (const part of hint.split(',').map((value) => value.trim())) {
+    if (part.startsWith('role=')) result.role = part.substring(5);
+    else if (part.includes('text contains')) {
       const match = part.match(/text contains ['"](.+)['"]/);
       if (match) result.textContains = match[1];
     }
   }
-
   return result;
 }
 
-/** Helper: Check if text contains keywords from description (excluding role keywords). */
-function containsKeywords(text: string, description: string, roleKeywords: string[]): boolean {
-  const lowerText = text.toLowerCase();
-  const lowerDesc = description.toLowerCase();
+function targetFingerprint(node: SnapshotNode, roleOnly: boolean): string {
+  return `${node.role}:${roleOnly ? '' : normalize(node.name ?? '')}`;
+}
 
-  // Remove role keywords from description to extract meaningful content keywords
-  let contentDesc = lowerDesc;
-  for (const roleKw of roleKeywords) {
-    contentDesc = contentDesc.replace(roleKw, '');
-  }
+function includesNormalized(value: string | undefined, target: string): boolean {
+  return normalize(value ?? '').includes(normalize(target));
+}
 
-  // Tokenize remaining content
-  const keywords = contentDesc.trim().split(/\s+/).filter(kw => kw.length > 0);
-
-  // If no content keywords remain, match any element (role-only description)
-  if (keywords.length === 0) return true;
-
-  // Check if text contains any of the content keywords
-  return keywords.some(kw => lowerText.includes(kw));
+function normalize(value: string): string {
+  return value.toLowerCase().trim().replace(/\s+/g, ' ');
 }

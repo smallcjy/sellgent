@@ -294,3 +294,40 @@ test('browser preview redacts values and product preview retains product renderi
   assert.match(productPrompt, /\$10.*\$9/);
   await rm(product.dir, { recursive: true, force: true });
 });
+
+test('ambiguous browser targets never prompt or execute', async () => {
+  let confirms = 0;
+  const ambiguous = browserPage({ refs: {
+    first: { role: 'button', name: 'Save draft' },
+    second: { role: 'button', name: 'Save and publish' },
+  } });
+  const driver = new BrowserFake(ambiguous, ambiguous, ambiguous);
+  const setup = await browserService(clickElementTool, driver, async () => { confirms++; return 'yes'; });
+  const result = await setup.service.execute(request({ toolName: 'click_element', rawArguments: { element_description: 'save button' } }));
+  assert.equal(result.status, 'blocked');
+  assert.equal(confirms, 0);
+  assert.equal(driver.calls.includes('click'), false);
+  await rm(setup.dir, { recursive: true, force: true });
+});
+
+test('a changed semantic target after confirmation is blocked before click', async () => {
+  const stable = browserPage({ refs: { save: { role: 'button', name: 'Save changes' } } });
+  const changed = browserPage({ refs: { save: { role: 'button', name: 'Save account' } } });
+  const driver = new BrowserFake(stable, stable, stable, changed);
+  const setup = await browserService(clickElementTool, driver);
+  const result = await setup.service.execute(request({ toolName: 'click_element', rawArguments: { element_description: 'save button' } }));
+  assert.equal(result.status, 'failed');
+  assert.equal(driver.calls.includes('click'), false);
+  await rm(setup.dir, { recursive: true, force: true });
+});
+
+test('a refreshed ref for the same semantic target can execute', async () => {
+  const stable = browserPage({ refs: { old: { role: 'button', name: 'Save changes' } } });
+  const refreshed = browserPage({ refs: { fresh: { role: 'button', name: 'Save changes' } } });
+  const driver = new BrowserFake(stable, stable, refreshed, refreshed);
+  const setup = await browserService(clickElementTool, driver);
+  const result = await setup.service.execute(request({ toolName: 'click_element', rawArguments: { element_description: 'save button' } }));
+  assert.equal(result.status, 'executed');
+  assert.equal(driver.calls.includes('click'), true);
+  await rm(setup.dir, { recursive: true, force: true });
+});

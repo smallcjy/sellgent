@@ -47,7 +47,7 @@ export interface ToolDeps extends StoreBundle {
   /** Central execution boundary used by orchestration tools. */
   executionService?: ToolExecutionService;
   /** Request-scoped identity and cancellation, never persisted. */
-  execution?: { runId: string; signal?: AbortSignal };
+  execution?: { runId: string; signal?: AbortSignal; approvedBrowserTarget?: { action: 'click' | 'fill'; fingerprint: string } };
 }
 
 /**
