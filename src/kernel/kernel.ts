@@ -123,6 +123,9 @@ export class Kernel {
   workspaceStatus(): WorkspaceStatus {
     return this.workspaceEnabled ? this.taskRuntime.workspaceStatus() : { kind: 'disabled', taskState: this.taskRuntime.taskState };
   }
+  taskId(): string { return this.taskRuntime.taskId; }
+  currentWorkspaceInventory(): InventoryResult | undefined { return this.taskRuntime.currentInventory; }
+  currentInputPlan(): readonly InputPlanEntry[] { return this.taskRuntime.currentInputPlan; }
   refreshWorkspace(signal?: AbortSignal): Promise<InventoryResult> {
     return this.taskRuntime.refreshWorkspace(signal);
   }
@@ -135,8 +138,10 @@ export class Kernel {
   chooseExecutionMode(choice?: FallbackChoice): ExecutionMode {
     return this.taskRuntime.chooseExecutionMode(choice, this.workspaceEnabled);
   }
-  closeTask(): void {
+  closeTask(): { readonly abandoned: boolean } {
+    const abandoned = this.taskRuntime.hasUnresolvedOrPendingState;
     this.taskRuntime.close();
+    return { abandoned };
   }
   cancelTask(): void {
     this.taskRuntime.close('cancelled');

@@ -25,6 +25,10 @@ import { Spinner } from './spinner.js';
 import { RawInput } from './rawInput.js';
 import { InputHistory } from './lineEditor.js';
 import { SensitiveInputGuard } from '../authoring/sensitiveInputGuard.js';
+import { realpath } from 'node:fs/promises';
+import { join } from 'node:path';
+import { renderClarificationBatches, renderInputPlan, renderWorkspaceStatus, summarizeSources } from './governanceRender.js';
+import type { WorkspaceScope } from '../workspace/types.js';
 
 /** 跨重启输入历史召回上限：读入的历史行数上限，避免历史文件无界增长拖慢启动。 */
 const MAX_PERSISTED_HISTORY_LINES = 100;
@@ -47,6 +51,11 @@ function formatToolArgs(args: unknown): string {
 function isSensitiveArgument(key: string, value: unknown): boolean {
   return /(?:token|code|password|passcode|secret|otp|captcha|verification.?code|auth(?:orization)?|credential|api.?key|cookie|session|value|email|username|user)/i.test(key)
     || typeof value === 'object';
+}
+
+function safeErrorMessage(error: unknown): string {
+  const message = error instanceof Error ? error.message : 'unknown error';
+  return /(?:token|password|secret|credential|api.?key|authorization|bearer)/i.test(message) ? 'sensitive error details were withheld' : message;
 }
 export { formatToolArgs };
 
@@ -315,6 +324,7 @@ export class Cli implements HumanControlDecisionSource {
       title,
       '',
       hint('Sessions', '"sessions" · "sessions new [name]" · "sessions load <id>"'),
+      hint('Workspace', '"workspace use <path>" · "workspace status" · "workspace refresh" · "workspace close"'),
       '',
       dim(`  ${glyph.prompt} Ctrl+C interrupts a running command; press again while idle to exit.`),
       dim(`  ${glyph.prompt} Type exit / quit to leave.`),
@@ -379,6 +389,12 @@ export class Cli implements HumanControlDecisionSource {
         // 记录本次会话新输入，退出前批量落盘。
         this.newInputLines.push(input);
         if (input === 'exit' || input === 'quit') break;
+
+        // ── workspace commands are explicit lifecycle controls, not a wizard ──
+        if (input === 'workspace status' || input === 'workspace refresh' || input === 'workspace close' || input.startsWith('workspace use ')) {
+          await this.dispatchWorkspace(kernel, input);
+          continue;
+        }
 
         // ── undo 指令分发（确定性显式指令，不经 LLM）──
         if (input === 'undo' || input === 'undo last' || input === 'undo session') {
@@ -500,6 +516,55 @@ export class Cli implements HumanControlDecisionSource {
     }
     console.log('Selected session was empty or corrupted; starting a new session.\n');
     return kernel.createSession();
+  }
+
+  private async dispatchWorkspace(kernel: Kernel, input: string): Promise<void> {
+    if (input === 'workspace status') {
+      console.log('\n' + renderWorkspaceStatus(kernel.workspaceStatus(), kernel.currentWorkspaceInventory(), kernel.currentInputPlan()));
+      const entries = kernel.currentInputPlan();
+      if (entries.length > 0) console.log('\n' + renderInputPlan(entries) + '\n' + renderClarificationBatches(entries));
+      return;
+    }
+    if (input === 'workspace refresh') {
+      try {
+        const inventory = await kernel.refreshWorkspace();
+        console.log(`\nWorkspace refresh: ${summarizeSources(inventory.status === 'ready' ? inventory.sources : [])}`);
+        console.log(renderWorkspaceStatus(kernel.workspaceStatus(), inventory, kernel.currentInputPlan()));
+      } catch (error) {
+        console.log(`\nWorkspace refresh did not complete: ${safeErrorMessage(error)}`);
+      }
+      return;
+    }
+    if (input === 'workspace close') {
+      const { abandoned } = kernel.closeTask();
+      console.log(abandoned
+        ? '\nWorkspace closed. Unresolved or pending governed state was abandoned; no fallback was entered.'
+        : '\nWorkspace closed. No governed state was retained and no fallback was entered.');
+      return;
+    }
+    const requested = input.slice('workspace use '.length).trim();
+    if (!requested) {
+      console.log('\nWorkspace use requires a path.');
+      return;
+    }
+    try {
+      const root = await realpath(requested);
+      const [sources, proposals, output, control] = await Promise.all(['sources', 'proposals', 'output', 'control'].map(async name => realpath(join(root, name))));
+      const scope: WorkspaceScope = {
+        taskId: kernel.taskId(), root,
+        regions: [
+          { kind: 'user_source', canonicalRoot: sources },
+          { kind: 'agent_proposal', canonicalRoot: proposals },
+          { kind: 'output', canonicalRoot: output },
+          { kind: 'system_control', canonicalRoot: control },
+        ],
+      };
+      kernel.openWorkspace(scope);
+      console.log('\nWorkspace selected. The scope contains four declared ownership regions; no files were read.');
+      console.log(renderWorkspaceStatus(kernel.workspaceStatus()));
+    } catch {
+      console.log('\nWorkspace selection failed. Select an existing task workspace with sources, proposals, output, and control regions.');
+    }
   }
 
   /**

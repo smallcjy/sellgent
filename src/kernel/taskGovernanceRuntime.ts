@@ -43,6 +43,10 @@ export class TaskGovernanceRuntime {
   get workspaceScope(): WorkspaceScope | undefined { return this.scope; }
   get currentInventory(): InventoryResult | undefined { return this.inventory; }
   get currentInputPlan(): readonly InputPlanEntry[] { return this.inputPlan; }
+  get hasUnresolvedOrPendingState(): boolean {
+    return this.inputPlan.some(entry => entry.status === 'unresolved' || entry.status === 'stale')
+      || this.lineage.incompleteIntentIds().length > 0;
+  }
 
   openWorkspace(scope: WorkspaceScope): WorkspaceStatus {
     this.assertOpen();

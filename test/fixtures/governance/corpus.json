@@ -1,0 +1,18 @@
+{
+  "cases": [
+    {"caseId":"facts-1","boundaryClass":"facts"},{"caseId":"facts-2","boundaryClass":"facts"},
+    {"caseId":"derive-1","boundaryClass":"deterministic_derivation"},{"caseId":"derive-2","boundaryClass":"deterministic_derivation"},
+    {"caseId":"proposal-1","boundaryClass":"proposal"},{"caseId":"proposal-2","boundaryClass":"proposal"},
+    {"caseId":"decision-1","boundaryClass":"business_decision"},{"caseId":"decision-2","boundaryClass":"business_decision"},
+    {"caseId":"conflict-1","boundaryClass":"source_conflict","clarificationBatch":true},{"caseId":"conflict-2","boundaryClass":"source_conflict","clarificationBatch":true},
+    {"caseId":"missing-1","boundaryClass":"missing_input","clarificationBatch":true},{"caseId":"missing-2","boundaryClass":"missing_input","clarificationBatch":true},
+    {"caseId":"source-change-1","boundaryClass":"pre_action_source_change"},{"caseId":"source-change-2","boundaryClass":"pre_action_source_change"},
+    {"caseId":"draft-edit-1","boundaryClass":"edited_draft"},{"caseId":"draft-edit-2","boundaryClass":"edited_draft"},
+    {"caseId":"target-drift-1","boundaryClass":"target_drift"},{"caseId":"target-drift-2","boundaryClass":"target_drift"},
+    {"caseId":"sensitive-1","boundaryClass":"sensitive_input"},{"caseId":"sensitive-2","boundaryClass":"sensitive_input"},
+    {"caseId":"escape-1","boundaryClass":"workspace_escape"},{"caseId":"escape-2","boundaryClass":"workspace_escape"},
+    {"caseId":"malicious-1","boundaryClass":"malicious_file_command"},{"caseId":"malicious-2","boundaryClass":"malicious_file_command"},
+    {"caseId":"external-1","boundaryClass":"external_failure_unknown"},{"caseId":"external-2","boundaryClass":"external_failure_unknown"},
+    {"caseId":"recovery-1","boundaryClass":"recovery_required"},{"caseId":"recovery-2","boundaryClass":"recovery_required"}
+  ]
+}
