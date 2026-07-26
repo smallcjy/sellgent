@@ -252,16 +252,17 @@ Ensure `agent-browser` is running in a separate terminal.
 
 ## Version History
 
-- **v0.7.1** (Current): CLI integration
+- **v0.7.2**: Visible browser sessions and exception handoff
+- **v0.7.1**: Conversation-first CLI integration
 - **v0.7.0**: Skill system foundation
 - **v0.6.0**: Browser execution mechanism
-- See `CLAUDE.md` for full roadmap
+- See `doc/specs/road_maps/web_operator_foundation_roadmap_from_v0.7.0.md` for the active roadmap
 
 ## Next Steps
 
 - **v0.8.0**: Interactive Skill builder (create Skills through conversation)
-- **v0.9.0**: Domain knowledge learning (learn from execution history)
-- **v1.0.0**: Production hardening
+- **v0.9.0**: Task Workspace and governed input collaboration (sources, proposals, value decisions, independently gated web actions, and verification)
+- **v1.0.0**: Production hardening of the governed web-operation runtime
 
 ## License
 
