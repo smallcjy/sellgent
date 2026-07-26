@@ -9,7 +9,8 @@ import { OperationLog } from '../logging/operationLog.js';
 import { UnknownWriteError } from '../platform/writeOutcome.js';
 import type { Tool, ToolDeps } from './registry.js';
 import { ToolRegistry } from './registry.js';
-import { ToolExecutionService, type ToolExecutionControl, type ToolExecutionRequest, type ToolExecutionResult } from './executionService.js';
+import { ToolExecutionService, type GovernedExecutionRuntime, type ToolExecutionControl, type ToolExecutionRequest, type ToolExecutionResult } from './executionService.js';
+import type { BoundGovernedAction } from '../governance/actionBinder.js';
 import { BrowserSessionManager } from '../browser/browserSessionManager.js';
 import { BrowserControlCoordinator } from '../browser/browserControlCoordinator.js';
 import { TargetReviewCoordinator } from '../authoring/targetReviewCoordinator.js';
@@ -103,6 +104,89 @@ function writeTool(handler: () => Promise<unknown>, overrides: Partial<Tool<any>
 }
 
 
+test('governed runtime orders every control before one handler and durable terminal', async () => {
+  const events: string[] = [];
+  let handlerCalls = 0;
+  const tool = writeTool(async () => { events.push('handler'); handlerCalls++; return { success: true }; });
+  const dir = await mkdtemp(join(tmpdir(), 'execution-governed-'));
+  const registry = new ToolRegistry(); registry.register(tool);
+  const log = new OperationLog(join(dir, 'operations.jsonl'));
+  const binding = { context: { taskId: 'task-1' }, bindingDigest: 'binding', dispose: () => events.push('dispose'), withHandlerValues: async (f: any) => f(new Map([['price', 10]])) } as unknown as BoundGovernedAction;
+  const runtime: GovernedExecutionRuntime = {
+    refresh: async () => { events.push('refresh'); return { ok: true }; },
+    propagateStale: async () => { events.push('propagate'); },
+    bind: async () => { events.push('bind'); return binding; },
+    handlerArgs: () => ({}),
+    revalidate: async () => { events.push('revalidate'); return binding; },
+    lineage: () => ({ taskId: 'task-1', semanticInputIds: ['price'], sourceRevisionIds: ['source@1'], artifactRefs: [{ artifactId: 'source', revision: 1 }], valueDecisionRefs: [{ artifactId: 'decision', revision: 1 }], sourceRefreshId: 'refresh', targetReviewId: 'review', gateDecisionId: 'gate', writeAuthorizationId: 'authorization' }),
+    verify: async ({ attempt }) => { events.push('verify'); return { evidence: { recordType: 'verification_evidence', evidenceId: 'evidence', intentId: attempt.intentId, attemptId: attempt.attemptId, actionId: attempt.actionId, taskId: attempt.taskId, verdict: 'satisfied', reasonCode: 'observed' }, outcome: { status: 'success', actionId: attempt.actionId, evidenceId: 'evidence' } }; },
+  };
+  const execution = new ToolExecutionService({ registry, toolDeps: { product: { get: async () => null }, order: {} } as unknown as ToolDeps, policy: makeLenientPolicy(), thresholds, ask: async () => { events.push('confirm'); return 'yes'; }, log, control: { authorize: () => { events.push('authorize'); return { ok: true }; } }, governance: runtime });
+  const result = await execution.execute(request());
+  assert.equal(result.status, 'executed');
+  assert.equal(handlerCalls, 1);
+  assert.deepEqual(events, ['refresh', 'propagate', 'bind', 'authorize', 'confirm', 'authorize', 'revalidate', 'handler', 'verify', 'dispose']);
+  assert.deepEqual((await log.load()).map(entry => entry.recordType), ['action_intent', 'action_attempt', 'verification_evidence', 'governed_terminal']);
+  await rm(dir, { recursive: true, force: true });
+});
+
+test('governed pre-intent failures cause zero writes and never legacy executed', async () => {
+  for (const failAt of ['refresh', 'propagate', 'bind'] as const) {
+    let handlerCalls = 0;
+    const tool = writeTool(async () => { handlerCalls++; return { success: true }; });
+    const dir = await mkdtemp(join(tmpdir(), 'execution-governed-failure-'));
+    const registry = new ToolRegistry(); registry.register(tool);
+    const log = new OperationLog(join(dir, 'operations.jsonl'));
+    const runtime = {
+      refresh: async () => failAt === 'refresh' ? { ok: false as const, result: { status: 'unresolved' as const, reason: 'refresh_failed', semanticInputIds: [], content: 'refresh_failed' } } : { ok: true as const },
+      propagateStale: async () => { if (failAt === 'propagate') throw new Error('propagation_failed'); },
+      bind: async () => { if (failAt === 'bind') throw new Error('binding_failed'); return {} as BoundGovernedAction; },
+    } as unknown as GovernedExecutionRuntime;
+    const execution = new ToolExecutionService({ registry, toolDeps: { product: { get: async () => null }, order: {} } as unknown as ToolDeps, policy: makeLenientPolicy(), thresholds, ask: async () => 'yes', log, control: { authorize: () => ({ ok: true }) }, governance: runtime });
+    const result = await execution.execute(request());
+    assert.notEqual(result.status, 'executed');
+    assert.equal(handlerCalls, 0);
+    assert.equal((await log.load()).length, 0);
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('governed revalidation drift rejects before intent and handler', async () => {
+  let handlerCalls = 0;
+  const tool = writeTool(async () => { handlerCalls++; return { success: true }; });
+  const setup = await service(tool, { authorize: () => ({ ok: true }) }, async () => 'yes');
+  const binding = { context: { taskId: 'task-1' }, bindingDigest: 'binding', dispose: () => {}, withHandlerValues: async () => ({}) } as unknown as BoundGovernedAction;
+  const runtime: GovernedExecutionRuntime = {
+    refresh: async () => ({ ok: true }), propagateStale: async () => {}, bind: async () => binding, handlerArgs: () => ({}),
+    revalidate: async () => { throw new Error('binding drift'); },
+    lineage: () => { throw new Error('unreachable'); }, verify: async () => { throw new Error('unreachable'); },
+  };
+  (setup.service as unknown as { deps: { governance?: GovernedExecutionRuntime } }).deps.governance = runtime;
+  const result = await setup.service.execute(request());
+  assert.equal(result.status, 'unresolved');
+  assert.equal(handlerCalls, 0);
+  assert.equal((await setup.log.load()).length, 0);
+  await rm(setup.dir, { recursive: true, force: true });
+});
+
+test('governed terminal append failure maps possible external effect to unknown', async () => {
+  let handlerCalls = 0;
+  const tool = writeTool(async () => { handlerCalls++; return { success: true }; });
+  const setup = await service(tool, { authorize: () => ({ ok: true }) }, async () => 'yes');
+  const binding = { context: { taskId: 'task-1' }, bindingDigest: 'binding', dispose: () => {}, withHandlerValues: async (f: any) => f(new Map()) } as unknown as BoundGovernedAction;
+  const runtime: GovernedExecutionRuntime = {
+    refresh: async () => ({ ok: true }), propagateStale: async () => {}, bind: async () => binding, handlerArgs: () => ({}), revalidate: async () => binding,
+    lineage: () => ({ taskId: 'task-1', semanticInputIds: ['price'], sourceRevisionIds: ['source@1'], artifactRefs: [{ artifactId: 'source', revision: 1 }], valueDecisionRefs: [{ artifactId: 'decision', revision: 1 }], sourceRefreshId: 'refresh', targetReviewId: 'review', gateDecisionId: 'gate', writeAuthorizationId: 'authorization' }),
+    verify: async ({ attempt }) => ({ evidence: { recordType: 'verification_evidence', evidenceId: 'evidence', intentId: attempt.intentId, attemptId: attempt.attemptId, actionId: attempt.actionId, taskId: attempt.taskId, verdict: 'satisfied', reasonCode: 'observed' }, outcome: { status: 'success', actionId: attempt.actionId, evidenceId: 'evidence' } }),
+  };
+  (setup.service as unknown as { deps: { governance?: GovernedExecutionRuntime; log: { append: (entry: unknown) => Promise<void> } } }).deps.governance = runtime;
+  let appends = 0;
+  (setup.service as unknown as { deps: { log: { append: (entry: unknown) => Promise<void> } } }).deps.log.append = async () => { if (++appends === 4) throw new Error('terminal append failed'); };
+  const result = await setup.service.execute(request());
+  assert.equal(result.status, 'unknown');
+  assert.equal(handlerCalls, 1);
+  await rm(setup.dir, { recursive: true, force: true });
+});
 test('initial blank observation permits the first navigation and fresh blocked landing waits for human replan', async () => {
   const driver = new BrowserFake(
     { complete: true, url: 'about:blank', refs: {} },

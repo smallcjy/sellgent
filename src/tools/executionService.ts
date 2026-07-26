@@ -12,7 +12,10 @@ import { TargetReviewCoordinator, type TargetReviewGrant } from '../authoring/ta
 import { buildTargetReviewPresentation, type TargetReviewAction, type TargetReviewPresentation } from '../authoring/targetReviewPresentation.js';
 import type { AuthoringOutcome } from '../authoring/skillAuthoringService.js';
 import type { BrowserDriver } from '../platform/browserDriver.js';
-import { OperationLog, type ActionSource, type OperationLogEntry } from '../logging/operationLog.js';
+import { randomUUID } from 'node:crypto';
+import { GovernedOperationLedger, OperationLog, type ActionSource, type OperationLogEntry } from '../logging/operationLog.js';
+import type { BoundGovernedAction } from '../governance/actionBinder.js';
+import type { ActionAttempt, GovernedTerminalOutcome, VerificationEvidence } from '../governance/lineage.js';
 import type { Tool, ToolDeps, ToolRegistry } from './registry.js';
 
 export interface ToolExecutionRequest {
@@ -34,6 +37,8 @@ export type ToolExecutionResult =
   | { status: 'cancelled' | 'stale' | 'blocked' | 'failed'; reason: string; content: string; browserOutcome?: BrowserTaskOutcome }
   | { status: 'replan_required'; reason: 'human_intervention_resumed'; freshObservation: unknown; content: string; browserOutcome?: BrowserTaskOutcome }
   | { status: 'unknown'; reason: string; content: string; browserOutcome?: BrowserTaskOutcome }
+  | { status: 'recovery_required'; reason: 'human_intervention' | 'control_state_invalid'; detail: string; content: string; browserOutcome?: BrowserTaskOutcome }
+  | { status: 'unresolved'; reason: string; semanticInputIds: readonly string[]; content: string; browserOutcome?: BrowserTaskOutcome }
   | { status: 'authoring_corrected'; correction: string; authoring: AuthoringOutcome; content: string; browserOutcome?: BrowserTaskOutcome };
 
 export interface ToolExecutionControl {
@@ -44,6 +49,18 @@ export interface ToolExecutionControl {
   ): Promise<ToolExecutionResult | { ok: true }> | ToolExecutionResult | { ok: true };
 }
 
+/** Optional CP7 control plane. Omission preserves v0.8 execution behavior. */
+export interface GovernedExecutionRuntime {
+  refresh(request: ToolExecutionRequest): Promise<{ ok: true } | { ok: false; result: ToolExecutionResult }>;
+  propagateStale(request: ToolExecutionRequest): Promise<void>;
+  bind(request: ToolExecutionRequest, tool: Tool<any>, args: unknown): Promise<BoundGovernedAction>;
+  /** Resolves semantic decision values into the handler's existing deterministic argument contract. */
+  handlerArgs(binding: BoundGovernedAction, tool: Tool<any>, args: unknown, values: ReadonlyMap<string, unknown>): Promise<unknown> | unknown;
+  revalidate(binding: BoundGovernedAction, request: ToolExecutionRequest): Promise<BoundGovernedAction>;
+  verify(input: { request: ToolExecutionRequest; tool: Tool<any>; binding: BoundGovernedAction; attempt: ActionAttempt }): Promise<{ evidence: VerificationEvidence; outcome: GovernedTerminalOutcome }>;
+  lineage(binding: BoundGovernedAction, targetReviewId: string, gateDecisionId: string, writeAuthorizationId: string): import('../governance/lineage.js').GovernanceLineageRefs;
+}
+
 export interface ToolExecutionServiceDeps {
   registry: ToolRegistry;
   toolDeps: ToolDeps;
@@ -52,6 +69,8 @@ export interface ToolExecutionServiceDeps {
   ask: AskFn;
   log: OperationLog;
   control: ToolExecutionControl;
+  /** Injected only when a selected Workspace supplies governed action context. */
+  governance?: GovernedExecutionRuntime;
   trace?: { emit(input: import('../trace/types.js').TraceEventInput): void };
   browser?: {
     session: BrowserSessionManager;
@@ -83,6 +102,10 @@ export class ToolExecutionService {
   private async executeOne(request: ToolExecutionRequest): Promise<ToolExecutionResult> {
     const prepared = this.prepare(request);
     if ('result' in prepared) return this.terminal(request, prepared.result);
+
+    if (prepared.tool.kind !== 'read' && this.deps.governance) {
+      return this.executeGovernedWrite(request, prepared.tool, prepared.args, this.deps.governance);
+    }
 
     const browserPrepared = await this.prepareBrowser(request, prepared.tool);
     if ('result' in browserPrepared) return this.terminal(request, browserPrepared.result, prepared.tool, browserPrepared.args);
@@ -123,6 +146,80 @@ export class ToolExecutionService {
     if (finalTarget) return this.terminal(request, finalTarget, prepared.tool, prepared.args, subject, gate);
     if (approvedTarget) request = { ...request, approvedBrowserTarget: approvedTarget };
     return this.executeHandler(request, prepared.tool, prepared.args, subject, gate);
+  }
+
+  private async executeGovernedWrite(request: ToolExecutionRequest, tool: Tool<any>, args: any, governance: GovernedExecutionRuntime): Promise<ToolExecutionResult> {
+    const refreshed = await governance.refresh(request);
+    if (!refreshed.ok) return refreshed.result;
+    try { await governance.propagateStale(request); }
+    catch (error) { return this.governedPreIntentFailure(error); }
+
+    let binding: BoundGovernedAction;
+    try { binding = await governance.bind(request, tool, args); }
+    catch (error) { return this.governedPreIntentFailure(error); }
+
+    try {
+      const browserPrepared = await this.prepareBrowser(request, tool);
+      if ('result' in browserPrepared) return browserPrepared.result;
+      request = { ...request, browserPermit: browserPrepared.permit };
+
+      const authorized = await this.deps.control.authorize(tool, request.browserPermit, request.signal);
+      if (!('ok' in authorized && authorized.ok)) return authorized as ToolExecutionResult;
+
+      const subject = await this.loadSubject(tool, args);
+      if (subject.kind === 'unknown') return this.result('blocked', 'browser_target_unavailable');
+      const targetReview = await this.reviewBrowserTarget(request, tool, args);
+      if ('result' in targetReview) return targetReview.result;
+      if (targetReview.grant) request = { ...request, targetReviewGrant: targetReview.grant };
+
+      const gate = gateDecision(tool, args, subject, this.deps.policy, this.deps.thresholds);
+      const preview = decoratePreviewWithRisk(this.buildPreview(tool, args, subject), gate.effectiveRisk, gate.sensitive);
+      const decision = isBrowserWriteTool(tool) ? forceHumanDecision(gate.decision) : gate.decision;
+      if (!(await this.confirm(decision, preview))) return this.result('cancelled', 'human_denied');
+
+      const reauthorized = await this.deps.control.authorize(tool, request.browserPermit, request.signal);
+      if (!('ok' in reauthorized && reauthorized.ok)) return reauthorized as ToolExecutionResult;
+      const finalTarget = await this.revalidateTargetGrant(request, tool, args);
+      if (finalTarget) return finalTarget;
+      try { binding = await governance.revalidate(binding, request); }
+      catch (error) { return this.governedPreIntentFailure(error); }
+
+      const ledger = new GovernedOperationLedger(this.deps.log);
+      const targetReviewId = request.targetReviewGrant?.targetReviewId ?? `target:none:${request.actionId}`;
+      const gateDecisionId = `gate:${request.actionId}:${gate.effectiveRisk}:${gate.decision}`;
+      const writeAuthorizationId = `authorization:${request.actionId}:${decision}`;
+      const intentResult = await ledger.appendActionIntent({
+        intentId: randomUUID(), actionId: request.actionId, taskId: binding.context.taskId, bindingDigest: binding.bindingDigest,
+        lineage: governance.lineage(binding, targetReviewId, gateDecisionId, writeAuthorizationId), reasonCode: 'authorized', safeSummary: tool.name,
+      });
+      if (!intentResult.ok) return this.result('failed', intentResult.reasonCode);
+
+      let attempt: ActionAttempt;
+      let handlerValue: unknown;
+      try {
+        handlerValue = await binding.withHandlerValues(async values => tool.handler(await governance.handlerArgs(binding, tool, args, values) as any, {
+          ...this.deps.toolDeps, execution: { runId: request.runId, actionId: request.actionId, signal: request.signal, ...(request.targetReviewGrant ? { targetReviewGrant: request.targetReviewGrant } : {}) },
+        }));
+        const handlerResult = classifyHandlerResult(handlerValue);
+        attempt = { recordType: 'action_attempt', attemptId: randomUUID(), intentId: intentResult.intent.intentId, actionId: request.actionId, taskId: binding.context.taskId,
+          transportStatus: handlerResult?.status === 'unknown' ? 'unknown' : handlerResult ? 'known_failed' : 'issued', mayHaveChangedExternalState: !handlerResult || handlerResult.status === 'unknown', reasonCode: handlerResult ? ('reason' in handlerResult ? handlerResult.reason : 'handler_failed') : 'issued' };
+      } catch (error) {
+        attempt = { recordType: 'action_attempt', attemptId: randomUUID(), intentId: intentResult.intent.intentId, actionId: request.actionId, taskId: binding.context.taskId,
+          transportStatus: error instanceof UnknownWriteError ? 'unknown' : 'known_failed', mayHaveChangedExternalState: error instanceof UnknownWriteError, reasonCode: error instanceof Error ? error.message : 'handler_failed' };
+      }
+      const verified = attempt.transportStatus === 'issued'
+        ? await governance.verify({ request, tool, binding, attempt })
+        : governedTransportResult(attempt);
+      const close = await ledger.appendStaged(ledger.stageComplete(intentResult.intent, attempt, verified.evidence, verified.outcome));
+      return governedResult(close.outcome);
+    } finally {
+      binding.dispose();
+    }
+  }
+
+  private governedPreIntentFailure(error: unknown): ToolExecutionResult {
+    const reason = error instanceof Error ? error.message : 'governance_control_invalid';
+    return { status: 'unresolved', reason, semanticInputIds: [], content: reason };
   }
 
   private async prepareBrowser(
@@ -357,7 +454,7 @@ export class ToolExecutionService {
     }
   }
 
-  private result(status: Exclude<ToolExecutionResult['status'], 'executed' | 'replan_required'>, reason: string, browserOutcome?: BrowserTaskOutcome): ToolExecutionResult {
+  private result(status: Exclude<ToolExecutionResult['status'], 'executed' | 'replan_required' | 'recovery_required' | 'unresolved'>, reason: string, browserOutcome?: BrowserTaskOutcome): ToolExecutionResult {
     return { status, reason, content: status === 'unknown' ? 'The operation outcome is unknown. Do not retry automatically.' : reason, ...(browserOutcome ? { browserOutcome } : {}) } as ToolExecutionResult;
   }
 
@@ -378,9 +475,29 @@ export class ToolExecutionService {
     this.deps.trace?.emit({
       type: 'browser_action_terminal',
       actionId: request.actionId,
-      status: result.status === 'authoring_corrected' ? 'cancelled' : result.status,
+      status: result.status === 'authoring_corrected' || result.status === 'recovery_required' || result.status === 'unresolved' ? 'cancelled' : result.status,
     });
     return result;
+  }
+}
+
+function governedTransportResult(attempt: ActionAttempt): { evidence: VerificationEvidence; outcome: GovernedTerminalOutcome } {
+  const unknown = attempt.transportStatus === 'unknown';
+  const evidence: VerificationEvidence = {
+    recordType: 'verification_evidence', evidenceId: randomUUID(), intentId: attempt.intentId, attemptId: attempt.attemptId,
+    actionId: attempt.actionId, taskId: attempt.taskId, verdict: unknown ? 'transport_unknown' : 'known_failed', reasonCode: attempt.reasonCode,
+  };
+  return { evidence, outcome: unknown
+    ? { status: 'unknown', actionId: attempt.actionId, reasonCode: attempt.reasonCode }
+    : { status: 'failure', actionId: attempt.actionId, evidenceId: evidence.evidenceId, reasonCode: attempt.reasonCode } };
+}
+
+function governedResult(outcome: GovernedTerminalOutcome): ToolExecutionResult {
+  switch (outcome.status) {
+    case 'success': return { status: 'executed', content: JSON.stringify(outcome) };
+    case 'failure': return { status: 'failed', reason: outcome.reasonCode, content: outcome.reasonCode };
+    case 'unknown': return { status: 'unknown', reason: outcome.reasonCode, content: 'The operation outcome is unknown. Do not retry automatically.' };
+    case 'recovery_required': return { status: 'recovery_required', reason: outcome.reasonCode, detail: outcome.detail, content: outcome.detail };
   }
 }
 

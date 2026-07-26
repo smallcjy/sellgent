@@ -41,6 +41,14 @@ test('target review returns correction only after highlight cleanup', async () =
   assert.deepEqual(events, ['highlight', 'correct', 'clear']);
 });
 
+test('target review emits a durable audit with its real review identifier', async () => {
+  const entries: unknown[] = [];
+  const coordinator = new TargetReviewCoordinator(driver([]), { append: async (entry: unknown) => { entries.push(entry); } } as any);
+  const result = await coordinator.review(request(approve));
+  assert.equal(result.status, 'approved');
+  assert.equal(entries.length, 1);
+  assert.equal((entries[0] as any).targetReviewId, result.status === 'approved' ? result.grant.targetReviewId : undefined);
+});
 test('target grants reject replay and any changed target identity', async () => {
   const coordinator = new TargetReviewCoordinator(driver([]));
   const reviewed = await coordinator.review(request(approve));

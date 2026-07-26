@@ -134,7 +134,7 @@ async function main(): Promise<void> {
     trace: browserTrace,
     audit: (event) => { void auditControl(event).catch(() => ui.onNotice('Browser audit could not be recorded.')); },
   });
-  const targetReview = new TargetReviewCoordinator(browserDriver);
+  const targetReview = new TargetReviewCoordinator(browserDriver, log);
   const runtimeInputChannel = new InMemoryEphemeralRuntimeInputChannel(cli.ask);
   let authoringService: SkillAuthoringService | undefined;
   const askTargetDecision = async (presentation: TargetReviewPresentation): Promise<TargetReviewDecision> => {

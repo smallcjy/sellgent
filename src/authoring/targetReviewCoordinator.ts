@@ -14,6 +14,7 @@ export interface TargetReviewRequest {
 }
 
 export type TargetReviewGrant = Readonly<{
+  targetReviewId: string;
   actionId: string;
   sessionId: string;
   browserGeneration: number;
@@ -61,7 +62,7 @@ export class TargetReviewCoordinator {
     else if (decision === 'cancel') outcome = { status: 'cancelled', reason: 'target_review_cancelled' };
     else if (typeof decision === 'object' && decision.kind === 'correction') outcome = { status: 'corrected', correction: decision.text };
     else if (decision !== 'approve') outcome = { status: 'rejected', reason: 'target_review_rejected' };
-    else outcome = { status: 'approved', grant: bind(request) };
+    else outcome = { status: 'approved', grant: bind(request, targetReviewId) };
     return this.audited(request, targetReviewId, outcome);
   }
 
@@ -79,7 +80,7 @@ export class TargetReviewCoordinator {
     return outcome;
   }
 
-  consumeIfExactMatch(grant: TargetReviewGrant, current: Omit<TargetReviewGrant, 'actionId'> & { actionId?: string }): boolean {
+  consumeIfExactMatch(grant: TargetReviewGrant, current: Omit<TargetReviewGrant, 'actionId' | 'targetReviewId'> & { actionId?: string; targetReviewId?: string }): boolean {
     const key = grantKey(grant);
     if (this.consumed.has(key)) return false;
     if ((current.actionId ?? grant.actionId) !== grant.actionId
@@ -94,7 +95,7 @@ export class TargetReviewCoordinator {
   }
 }
 
-function bind(request: TargetReviewRequest): TargetReviewGrant {
-  return { actionId: request.actionId, sessionId: request.sessionId, browserGeneration: request.browserGeneration, ...request.target };
+function bind(request: TargetReviewRequest, targetReviewId: string): TargetReviewGrant {
+  return { targetReviewId, actionId: request.actionId, sessionId: request.sessionId, browserGeneration: request.browserGeneration, ...request.target };
 }
 function grantKey(grant: TargetReviewGrant): string { return `${grant.actionId}:${grant.sessionId}:${grant.observationId}:${grant.targetToken}`; }
