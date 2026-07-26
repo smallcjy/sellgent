@@ -10,6 +10,7 @@ export interface BrowserExecOptions {
   timeout?: number;
   signal?: AbortSignal;
   spawnFn?: SpawnFunction;
+  globalArgs?: string[];
 }
 
 const ALLOWED_COMMANDS = new Set<BrowserCommand>(['connect', 'open', 'snapshot', 'tab', 'get', 'click', 'fill', 'close']);
@@ -26,7 +27,7 @@ export async function browserExec(
 
   const timeout = options.timeout ?? 30_000;
   const spawnFn = options.spawnFn ?? (spawn as SpawnFunction);
-  const cmdArgs = ['-y', 'agent-browser@0.33.0', '--json', '--session', options.sessionName, command, ...args];
+  const cmdArgs = ['-y', 'agent-browser@0.33.0', '--json', '--session', options.sessionName, ...(options.globalArgs ?? []), command, ...args];
 
   return new Promise((resolve, reject) => {
     let stdout = '';
@@ -46,9 +47,9 @@ export async function browserExec(
     options.signal?.addEventListener('abort', onAbort, { once: true });
     child.stdout?.on('data', (chunk: Buffer) => { stdout += chunk.toString(); });
     child.stderr?.on('data', (chunk: Buffer) => { stderr += chunk.toString(); });
-    child.on('close', (code: number | null) => settle(() => {
+    child.on('exit', (code: number | null, signal: NodeJS.Signals | null) => settle(() => {
       if (code !== 0) {
-        reject(new Error(`Browser command failed (exit ${code}): ${sanitizeError(stderr || stdout)}`));
+        reject(new Error(`Browser command failed (${code === null ? `signal ${signal ?? 'unknown'}` : `exit ${code}`}): ${sanitizeError(stderr || stdout)}`));
         return;
       }
       try {

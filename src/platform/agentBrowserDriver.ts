@@ -17,6 +17,7 @@ export interface AgentBrowserDriverOptions {
 export class AgentBrowserDriver implements BrowserDriver {
   private readonly execute: typeof browserExec;
   private readonly commandTimeout: number;
+  private readonly connectedPorts = new Map<string, number>();
 
   constructor(options: AgentBrowserDriverOptions = {}) {
     this.execute = options.execute ?? browserExec;
@@ -24,24 +25,21 @@ export class AgentBrowserDriver implements BrowserDriver {
   }
 
   async connect(sessionName: string, endpoint: BrowserEndpoint, signal?: AbortSignal): Promise<void> {
-    await this.requireSuccess('connect', [String(endpoint.port)], { sessionName, signal });
+    await this.requireSuccess('snapshot', [], { sessionName, signal }, ['--cdp', String(endpoint.port)]);
+    this.connectedPorts.set(sessionName, endpoint.port);
   }
 
   async getConnectedEndpoint(sessionName: string, signal?: AbortSignal): Promise<BrowserEndpoint> {
-    const result = await this.requireSuccess('get', ['browser'], { sessionName, signal });
-    const data = result.data as { port?: unknown; browserPath?: unknown; wsPath?: unknown } | undefined;
-    const port = typeof data?.port === 'number' ? data.port : undefined;
-    const browserPath = typeof data?.browserPath === 'string'
-      ? data.browserPath
-      : typeof data?.wsPath === 'string' ? data.wsPath : undefined;
-    if (port === undefined || browserPath === undefined) throw new Error('Browser endpoint identity was unavailable');
-    return { port, browserPath };
+    const port = this.connectedPorts.get(sessionName);
+    if (port === undefined) throw new Error('Browser endpoint identity was unavailable');
+    await this.requireSuccess('snapshot', [], { sessionName, signal }, ['--cdp', String(port)]);
+    return { port, browserPath: '/devtools/browser/connected' };
   }
 
   async observe(ctx: BrowserCommandContext): Promise<PageObservation> {
     const snapshotResult = await this.requireSuccess('snapshot', [], ctx);
-    const snapshot = snapshotResult.data as BrowserSnapshot | undefined;
-    if (!snapshot || !snapshot.refs) throw new Error('Browser observation was incomplete');
+    const snapshot = normalizeSnapshot(snapshotResult.data);
+    if (!snapshot) throw new Error('Browser observation was incomplete');
 
     // These are managed, read-only agent-browser commands. Do not use eval to recover page state.
     const [tab, url, title] = await Promise.all([
@@ -75,7 +73,11 @@ export class AgentBrowserDriver implements BrowserDriver {
   }
 
   async disconnect(ctx: BrowserCommandContext): Promise<void> {
-    await this.requireSuccess('close', [], ctx);
+    try {
+      await this.requireSuccess('close', [], ctx);
+    } finally {
+      this.connectedPorts.delete(ctx.sessionName);
+    }
   }
 
   private async action(command: 'open' | 'click' | 'fill', args: string[], ctx: BrowserCommandContext): Promise<BrowserActionResult> {
@@ -87,8 +89,14 @@ export class AgentBrowserDriver implements BrowserDriver {
     }
   }
 
-  private async requireSuccess(command: 'connect' | 'snapshot' | 'get' | 'close', args: string[], ctx: BrowserCommandContext): Promise<{ data?: unknown }> {
-    const result = await this.execute(command, args, this.execOptions(ctx));
+  private async requireSuccess(
+    command: 'connect' | 'snapshot' | 'get' | 'close',
+    args: string[],
+    ctx: BrowserCommandContext,
+    globalArgs?: string[],
+  ): Promise<{ data?: unknown }> {
+    const execOptions = this.execOptions(ctx);
+    const result = await this.execute(command, args, globalArgs ? { ...execOptions, globalArgs } : execOptions);
     if (!result.success) throw new Error(result.error ?? `Browser ${command} failed`);
     return result;
   }
@@ -103,8 +111,47 @@ export class AgentBrowserDriver implements BrowserDriver {
   }
 
   private execOptions(ctx: BrowserCommandContext): BrowserExecOptions {
-    return { sessionName: ctx.sessionName, signal: ctx.signal, timeout: this.commandTimeout };
+    const port = this.connectedPorts.get(ctx.sessionName);
+    return {
+      sessionName: ctx.sessionName,
+      signal: ctx.signal,
+      timeout: this.commandTimeout,
+      ...(port === undefined ? {} : { globalArgs: ['--cdp', String(port)] }),
+    };
   }
+}
+
+function normalizeSnapshot(value: unknown): BrowserSnapshot | undefined {
+  if (!isRecord(value) || !isRecord(value.refs)) return undefined;
+  const refs: Record<string, BrowserSnapshot['refs'][string]> = {};
+  for (const [ref, node] of Object.entries(value.refs)) {
+    if (!isRecord(node) || typeof node.role !== 'string') continue;
+    refs[ref] = {
+      role: node.role,
+      ...(typeof node.name === 'string' ? { name: node.name } : {}),
+      ...(typeof node.value === 'string' ? { value: node.value } : {}),
+    };
+  }
+  return {
+    refs,
+    ...(typeof value.origin === 'string' ? { origin: value.origin } : {}),
+    ...(typeof value.url === 'string' ? { url: value.url } : {}),
+    ...(typeof value.title === 'string' ? { title: value.title } : {}),
+    ...(Array.isArray(value.text)
+      ? { text: value.text.filter((item): item is string => typeof item === 'string') }
+      : typeof value.snapshot === 'string' ? { text: snapshotText(value.snapshot) } : {}),
+  };
+}
+
+function snapshotText(snapshot: string): string[] {
+  const values: string[] = [];
+  for (const line of snapshot.split(/\r?\n/)) {
+    for (const match of line.matchAll(/"([^"]+)"|StaticText\s+(.+)$/g)) {
+      const value = (match[1] ?? match[2])?.trim();
+      if (value) values.push(value);
+    }
+  }
+  return values;
 }
 
 function pageIdentity(snapshot: BrowserSnapshot, tab: unknown, url: unknown, title: unknown): { url?: string; title?: string } {

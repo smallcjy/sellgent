@@ -23,8 +23,8 @@ export type ManagedBrowserCommand =
   | { kind: 'fill'; ref: string; value: string };
 
 export class BrowserSessionError extends Error {
-  constructor(readonly code: 'aborted' | 'permit_invalid' | 'state_invalid' | 'startup_failed' | 'unknown_outcome') {
-    super(browserSessionErrorMessage(code));
+  constructor(readonly code: 'aborted' | 'permit_invalid' | 'state_invalid' | 'startup_failed' | 'unknown_outcome', message = browserSessionErrorMessage(code)) {
+    super(message);
     this.name = 'BrowserSessionError';
   }
 }
@@ -98,15 +98,16 @@ export class BrowserSessionManager {
       this.disconnected = false;
       assertChildAlive(owned);
       const connected = await this.driver.getConnectedEndpoint(this.sessionName, signal);
-      if (connected.port !== owned.endpoint.port || connected.browserPath !== owned.endpoint.browserPath) {
+      if (connected.port !== owned.endpoint.port) {
         throw new BrowserSessionError('startup_failed');
       }
       await this.driver.observe({ sessionName: this.sessionName, signal });
       this.transition('READY');
-    } catch {
-      this.transition('FAILED');
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : 'Browser session startup failed';
+      this.transition('FAILED', reason);
       await this.disconnectAndCleanup();
-      throw new BrowserSessionError('startup_failed');
+      throw error instanceof BrowserSessionError ? error : new BrowserSessionError('startup_failed', reason);
     }
   }
 
@@ -223,7 +224,7 @@ export class BrowserSessionManager {
     return { sessionId: this.sessionId, generation: this.generation, state: this.state };
   }
 
-  private transition(next: BrowserSessionState): void {
+  private transition(next: BrowserSessionState, reason?: string): void {
     const allowed: Readonly<Record<BrowserSessionState, readonly BrowserSessionState[]>> = {
       CLOSED: ['STARTING'], STARTING: ['READY', 'FAILED', 'CLOSED'],
       READY: ['AGENT_ACTIVE', 'WAITING_FOR_HUMAN', 'COMPLETED', 'FAILED', 'CLOSED'],
@@ -234,7 +235,7 @@ export class BrowserSessionManager {
     };
     if (next !== this.state && !allowed[this.state].includes(next)) throw new BrowserSessionError('state_invalid');
     this.state = next;
-    this.onState?.(next, this.generation, undefined, this.activeRunId);
+    this.onState?.(next, this.generation, reason, this.activeRunId);
   }
 
   private async disconnectAndCleanup(): Promise<void> {

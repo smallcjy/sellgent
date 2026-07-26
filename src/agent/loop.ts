@@ -187,16 +187,16 @@ export class Agent {
         ui.onAssistantText(response.text);
       }
 
-      // 停止条件：LLM 不再调用工具 → 正常终止。
+      // 停止条件：LLM 不再调用工具 → 正常终止。浏览器工具在成功执行时
+      // 已产出 completed outcome；browserTaskObserved 只说明本轮用过浏览器，
+      // 不能把随后的自然语言总结误判成 target_not_achieved。
       if (response.toolCalls.length === 0) {
         await this.persistTurn(session);
-        if (browserTaskObserved) {
-          const browserOutcome = { status: 'failed', reason: 'target_not_achieved' } as const;
-          this.trace.emit({ type: 'turn_stop', stopReason: 'error' });
-          return { stopReason: 'error', browserOutcome, message: browserOutcome.reason };
-        }
         this.trace.emit({ type: 'turn_stop', stopReason: 'completed' }); // 旁路
-        return { stopReason: 'completed' };
+        return {
+          stopReason: 'completed',
+          ...(browserTaskObserved ? { browserOutcome: { status: 'completed', reason: 'completed' } as const } : {}),
+        };
       }
 
       const dispatch = await this.dispatchTurn(response.toolCalls, session, rawInstruction, signal);

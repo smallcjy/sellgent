@@ -155,7 +155,7 @@ describe('BrowserSessionManager', () => {
     assert.equal(driver.calls.filter((call) => call === 'click').length, 0);
   });
 
-  it('fails startup on endpoint identity mismatch and cleans up owned Chrome', async () => {
+  it('fails startup when agent-browser connects to a different owned Chrome port', async () => {
     const chrome = owned();
     const driver = new FakeDriver();
     driver.connected = { port: 45679, browserPath: '/devtools/browser/not-owned' };
@@ -164,6 +164,15 @@ describe('BrowserSessionManager', () => {
     assert.equal(harness.session.getState(), 'FAILED');
     assert.deepEqual(driver.calls, ['connect', 'identity', 'disconnect']);
     assert.equal(harness.cleanupCalls, 1);
+  });
+
+  it('accepts agent-browser canonicalizing the browser WebSocket path on the owned Chrome port', async () => {
+    const driver = new FakeDriver();
+    driver.connected = { port: 45678, browserPath: '/devtools/browser/canonicalized' };
+    const harness = manager(driver, owned());
+    await harness.session.ensureReady();
+    assert.equal(harness.session.getState(), 'READY');
+    assert.deepEqual(driver.calls, ['connect', 'identity', 'observe']);
   });
 
   it('preserves an unknown write outcome without retrying', async () => {
