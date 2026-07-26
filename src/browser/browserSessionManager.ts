@@ -153,6 +153,20 @@ export class BrowserSessionManager {
     });
   }
 
+  async highlightTarget(target: import('../platform/browserDriver.js').BrowserTargetIdentity, permit: BrowserCommandPermit, signal?: AbortSignal): Promise<import('../platform/browserDriver.js').BrowserHighlightHandle> {
+    return this.serialize(async () => {
+      this.assertExecutable(permit, signal);
+      return this.driver.highlightTarget(target, { sessionName: this.sessionName, signal });
+    });
+  }
+
+  async clearHighlight(handle: import('../platform/browserDriver.js').BrowserHighlightHandle, permit: BrowserCommandPermit, signal?: AbortSignal): Promise<'cleared' | 'stale'> {
+    return this.serialize(async () => {
+      this.assertExecutable(permit, signal);
+      return this.driver.clearHighlight(handle, { sessionName: this.sessionName, signal });
+    });
+  }
+
   async observe(permit: BrowserCommandPermit, signal?: AbortSignal): Promise<PageObservation> {
     return this.serialize(async () => {
       this.assertExecutable(permit, signal);

@@ -8,6 +8,7 @@ import { BrowserSessionManager } from '../browser/browserSessionManager.js';
 import { assessBlocking } from '../browser/blockingStateDetector.js';
 import { locateElement } from '../skill/locator.js';
 import { BrowserControlCoordinator } from '../browser/browserControlCoordinator.js';
+import { TargetReviewCoordinator, type TargetReviewGrant } from '../authoring/targetReviewCoordinator.js';
 import type { BrowserDriver } from '../platform/browserDriver.js';
 import { OperationLog, type ActionSource } from '../logging/operationLog.js';
 import type { Tool, ToolDeps, ToolRegistry } from './registry.js';
@@ -22,6 +23,7 @@ export interface ToolExecutionRequest {
   rawArguments: string | unknown;
   browserPermit?: BrowserCommandPermit;
   approvedBrowserTarget?: { action: 'click' | 'fill'; fingerprint: string };
+  targetReviewGrant?: TargetReviewGrant;
   signal?: AbortSignal;
 }
 
@@ -53,6 +55,8 @@ export interface ToolExecutionServiceDeps {
     driver: BrowserDriver;
     coordinator: BrowserControlCoordinator;
     registerRun?: (sessionId: string, runId: string) => void;
+    targetReview?: TargetReviewCoordinator;
+    askTargetApproval?: (input: { page: string; action: 'click' | 'fill'; target: string }) => Promise<boolean>;
   };
 }
 
@@ -87,6 +91,9 @@ export class ToolExecutionService {
     if (subject.kind === 'unknown') {
       return this.terminal(request, this.result('blocked', 'browser_target_unavailable'), prepared.tool, prepared.args, subject);
     }
+    const targetReview = await this.reviewBrowserTarget(request, prepared.tool, prepared.args);
+    if ('result' in targetReview) return this.terminal(request, targetReview.result, prepared.tool, prepared.args, subject);
+    if (targetReview.grant) request = { ...request, targetReviewGrant: targetReview.grant };
     const approvedTarget = await this.loadApprovedBrowserTarget(prepared.tool, prepared.args);
     if (isBrowserWriteTool(prepared.tool) && this.deps.browser && !approvedTarget) {
       return this.terminal(request, this.result('blocked', 'browser_target_unavailable'), prepared.tool, prepared.args, subject);
@@ -103,6 +110,8 @@ export class ToolExecutionService {
 
     const reauthorized = await this.deps.control.authorize(prepared.tool, request.browserPermit, request.signal);
     if (!('ok' in reauthorized && reauthorized.ok)) return this.terminal(request, reauthorized as ToolExecutionResult);
+    const finalTarget = await this.revalidateTargetGrant(request, prepared.tool, prepared.args);
+    if (finalTarget) return this.terminal(request, finalTarget, prepared.tool, prepared.args, subject, gate);
     if (approvedTarget) request = { ...request, approvedBrowserTarget: approvedTarget };
     return this.executeHandler(request, prepared.tool, prepared.args, subject, gate);
   }
@@ -186,6 +195,49 @@ export class ToolExecutionService {
     return { kind: 'unknown' };
   }
 
+  private async revalidateTargetGrant(request: ToolExecutionRequest, tool: Tool<any>, args: any): Promise<ToolExecutionResult | undefined> {
+    if (!isBrowserWriteTool(tool) || !this.deps.browser || !request.targetReviewGrant) return undefined;
+    const permit = this.deps.toolDeps.browserPermit;
+    const coordinator = this.deps.browser.targetReview;
+    if (!permit || !coordinator) return this.result('blocked', 'browser_target_review_unavailable');
+    try {
+      const page = await this.deps.browser.session.observe(permit, request.signal);
+      const action = tool.name === 'fill_field' ? 'fill' : 'click';
+      const location = await locateElement({ action, description: args.element_description, pageHints: { url_pattern: '*' }, snapshot: { origin: page.origin ?? page.url, refs: { ...page.refs } } });
+      if (location.status !== 'found') return this.result('stale', 'browser_target_changed');
+      const target = page.targets?.[location.element.ref];
+      if (!target || !coordinator.consumeIfExactMatch(request.targetReviewGrant, {
+        sessionId: this.deps.browser.session.getSessionId(), browserGeneration: this.deps.browser.session.getGeneration(), ...target,
+      })) return this.result('stale', 'browser_target_review_stale');
+    } catch {
+      return this.result('stale', 'browser_target_review_stale');
+    }
+    return undefined;
+  }
+
+  private async reviewBrowserTarget(request: ToolExecutionRequest, tool: Tool<any>, args: any): Promise<{ grant?: TargetReviewGrant } | { result: ToolExecutionResult }> {
+    if (!isBrowserWriteTool(tool) || !this.deps.browser) return {};
+    const coordinator = this.deps.browser.targetReview;
+    const permit = this.deps.toolDeps.browserPermit;
+    if (!coordinator || !permit) return {};
+    try {
+      const page = await this.deps.browser.session.observe(permit, request.signal);
+      const action = tool.name === 'fill_field' ? 'fill' : 'click';
+      const location = await locateElement({ action, description: args.element_description, pageHints: { url_pattern: '*' }, snapshot: { origin: page.origin ?? page.url, refs: { ...page.refs } } });
+      if (location.status !== 'found') return { result: this.result('blocked', 'browser_target_unavailable') };
+      const target = page.targets?.[location.element.ref];
+      if (!target) return { result: this.result('blocked', 'browser_target_identity_unavailable') };
+      const outcome = await coordinator.review({
+        actionId: request.actionId, sessionId: this.deps.browser.session.getSessionId(), browserGeneration: this.deps.browser.session.getGeneration(), target,
+        context: { sessionName: this.deps.browser.session.getSessionName(), signal: request.signal },
+        approve: () => this.deps.browser!.askTargetApproval?.({ page: page.url, action, target: location.element.name ?? location.element.description }) ?? Promise.resolve(false),
+      });
+      return outcome.status === 'approved' ? { grant: outcome.grant } : { result: this.result(outcome.status === 'rejected' ? 'cancelled' : 'stale', outcome.reason) };
+    } catch (error) {
+      return { result: this.result('failed', error instanceof Error ? error.message : 'Browser target review failed') };
+    }
+  }
+
   private async loadApprovedBrowserTarget(tool: Tool<any>, args: any): Promise<{ action: 'click' | 'fill'; fingerprint: string } | undefined> {
     try {
       if (!isBrowserWriteTool(tool) || !this.deps.browser) return undefined;
@@ -230,6 +282,7 @@ export class ToolExecutionService {
           runId: request.runId,
           signal: request.signal,
           ...(request.approvedBrowserTarget ? { approvedBrowserTarget: request.approvedBrowserTarget } : {}),
+          ...(request.targetReviewGrant ? { targetReviewGrant: request.targetReviewGrant } : {}),
         },
       };
       const value = await tool.handler(args, handlerDeps);

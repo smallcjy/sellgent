@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import type { BrowserResult } from './browser.js';
 
-export type BrowserCommand = 'connect' | 'open' | 'snapshot' | 'tab' | 'get' | 'click' | 'fill' | 'close';
+export type BrowserCommand = 'connect' | 'open' | 'snapshot' | 'tab' | 'get' | 'click' | 'fill' | 'close' | 'highlight_target' | 'clear_highlight';
 export type SpawnFunction = (command: string, args: string[], options?: SpawnOptions) => ChildProcess;
 
 export interface BrowserExecOptions {
@@ -15,7 +15,7 @@ export interface BrowserExecOptions {
   globalArgs?: string[];
 }
 
-const ALLOWED_COMMANDS = new Set<BrowserCommand>(['connect', 'open', 'snapshot', 'tab', 'get', 'click', 'fill', 'close']);
+const ALLOWED_COMMANDS = new Set<BrowserCommand>(['connect', 'open', 'snapshot', 'tab', 'get', 'click', 'fill', 'close', 'highlight_target', 'clear_highlight']);
 const projectRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const agentBrowserBinary = join(projectRoot, 'vendor', 'agent-browser', 'target', 'release', process.platform === 'win32' ? 'agent-browser.exe' : 'agent-browser');
 

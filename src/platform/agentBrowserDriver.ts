@@ -56,8 +56,21 @@ export class AgentBrowserDriver implements BrowserDriver {
       origin: originOf(identity.url),
       title: identity.title,
       refs: snapshot.refs,
+      targets: normalizeTargets(snapshotResult.data, snapshot.refs, identity.url),
       text: safeSemantics(snapshot),
     };
+  }
+
+  async highlightTarget(target: import('./browserDriver.js').BrowserTargetIdentity, ctx: BrowserCommandContext): Promise<import('./browserDriver.js').BrowserHighlightHandle> {
+    const result = await this.requireSuccess('highlight_target', [target.observationId, target.targetToken], ctx);
+    if (!isRecord(result.data) || typeof result.data.handle !== 'string') throw new Error('Browser highlight handle was unavailable');
+    return { handle: result.data.handle };
+  }
+
+  async clearHighlight(handle: import('./browserDriver.js').BrowserHighlightHandle, ctx: BrowserCommandContext): Promise<'cleared' | 'stale'> {
+    const result = await this.execute('clear_highlight', [handle.handle], this.execOptions(ctx));
+    if (!result.success) return 'stale';
+    return isRecord(result.data) && result.data.status === 'cleared' ? 'cleared' : 'stale';
   }
 
   async open(url: string, ctx: BrowserCommandContext): Promise<BrowserActionResult> {
@@ -90,7 +103,7 @@ export class AgentBrowserDriver implements BrowserDriver {
   }
 
   private async requireSuccess(
-    command: 'connect' | 'snapshot' | 'get' | 'close',
+    command: 'connect' | 'snapshot' | 'get' | 'close' | 'highlight_target',
     args: string[],
     ctx: BrowserCommandContext,
     globalArgs?: string[],
@@ -120,6 +133,32 @@ export class AgentBrowserDriver implements BrowserDriver {
     };
   }
 }
+
+function normalizeTargets(value: unknown, refs: Record<string, BrowserSnapshot['refs'][string]>, url: string): Record<string, import('./browserDriver.js').BrowserTargetIdentity> | undefined {
+  if (!isRecord(value) || !isRecord(value.refs)) return undefined;
+  const observationId = stringField(value, 'observation_id');
+  const documentGeneration = stringField(value, 'document_generation');
+  if (!observationId || !documentGeneration) return undefined;
+  const targets: Record<string, import('./browserDriver.js').BrowserTargetIdentity> = {};
+  for (const [ref, raw] of Object.entries(value.refs)) {
+    if (!isRecord(raw) || !refs[ref]) continue;
+    const targetToken = stringField(raw, 'target_token');
+    const nodeIdentity = stringField(raw, 'node_identity');
+    if (!targetToken || !nodeIdentity) continue;
+    targets[ref] = {
+      observationId,
+      documentGeneration,
+      nodeIdentity,
+      targetToken,
+      semanticFingerprint: `${refs[ref].role}:${normalizeName(refs[ref].name)}`,
+      pageDigest: digestPage(url),
+    };
+  }
+  return Object.keys(targets).length ? targets : undefined;
+}
+
+function normalizeName(value: string | undefined): string { return (value ?? '').toLowerCase().trim().replace(/\s+/g, ' '); }
+function digestPage(value: string): string { let hash = 2166136261; for (const char of value) hash = Math.imul(hash ^ char.charCodeAt(0), 16777619); return (hash >>> 0).toString(16); }
 
 function normalizeSnapshot(value: unknown): BrowserSnapshot | undefined {
   if (!isRecord(value) || !isRecord(value.refs)) return undefined;

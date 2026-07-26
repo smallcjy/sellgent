@@ -10,12 +10,27 @@ export interface BrowserCommandContext {
   signal?: AbortSignal;
 }
 
+export interface BrowserTargetIdentity {
+  observationId: string;
+  documentGeneration: string;
+  nodeIdentity: string;
+  targetToken: string;
+  semanticFingerprint: string;
+  pageDigest: string;
+}
+
+export interface BrowserHighlightHandle {
+  handle: string;
+}
+
 export interface PageObservation {
   complete: boolean;
   url: string;
   origin?: string;
   title?: string;
   refs: Readonly<Record<string, SnapshotNode>>;
+  /** Opaque, fork-issued identity. It is never an LLM-facing selector. */
+  targets?: Readonly<Record<string, BrowserTargetIdentity>>;
   text?: readonly string[];
 }
 
@@ -32,6 +47,8 @@ export interface BrowserDriver {
   connect(sessionName: string, endpoint: BrowserEndpoint, signal?: AbortSignal): Promise<void>;
   getConnectedEndpoint(sessionName: string, signal?: AbortSignal): Promise<BrowserEndpoint>;
   observe(ctx: BrowserCommandContext): Promise<PageObservation>;
+  highlightTarget(target: BrowserTargetIdentity, ctx: BrowserCommandContext): Promise<BrowserHighlightHandle>;
+  clearHighlight(handle: BrowserHighlightHandle, ctx: BrowserCommandContext): Promise<'cleared' | 'stale'>;
   open(url: string, ctx: BrowserCommandContext): Promise<BrowserActionResult>;
   click(ref: string, ctx: BrowserCommandContext): Promise<BrowserActionResult>;
   fill(ref: string, value: string, ctx: BrowserCommandContext): Promise<BrowserActionResult>;

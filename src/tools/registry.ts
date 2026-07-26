@@ -9,6 +9,7 @@ import type { BrowserCommandContext, BrowserDriver } from '../platform/browserDr
 import type { BrowserCommandPermit } from '../browser/sessionTypes.js';
 import type { BrowserSessionManager } from '../browser/browserSessionManager.js';
 import type { ToolExecutionService } from './executionService.js';
+import type { TargetReviewGrant } from '../authoring/targetReviewCoordinator.js';
 
 /** 工具读写分类：决定是否走人工确认节点。 */
 export type ToolKind = 'read' | 'write';
@@ -47,7 +48,7 @@ export interface ToolDeps extends StoreBundle {
   /** Central execution boundary used by orchestration tools. */
   executionService?: ToolExecutionService;
   /** Request-scoped identity and cancellation, never persisted. */
-  execution?: { runId: string; signal?: AbortSignal; approvedBrowserTarget?: { action: 'click' | 'fill'; fingerprint: string } };
+  execution?: { runId: string; signal?: AbortSignal; approvedBrowserTarget?: { action: 'click' | 'fill'; fingerprint: string }; targetReviewGrant?: TargetReviewGrant };
 }
 
 /**
