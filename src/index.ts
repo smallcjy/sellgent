@@ -200,6 +200,8 @@ async function main(): Promise<void> {
       executionService,
       authoringService,
       browserSession,
+      runtimeInputChannel,
+      workspaceEnabled: config.workspace.enabled,
     },
     0, // sessionStartIndex
   );

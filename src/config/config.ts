@@ -44,6 +44,8 @@ export interface Config {
   order: OrderConfig;
   /** 工作流模板层配置。只含 compute_response_price 的默认封顶跌幅比例。 */
   workflow: WorkflowConfig;
+  /** Workspace governance is opt-in; disabled preserves the v0.8 conversational path. */
+  workspace: { enabled: boolean };
   /** Browser automation configuration. Tech-neutral: all fields optional. */
   browser?: {
     engine?: 'chrome' | 'firefox' | 'webkit';
@@ -298,6 +300,9 @@ export function loadConfig(): Config {
     // 绝不在此（或别处）新增任何「禁用硬门 / 关闭确认 / 跳过分级」字段。
     workflow: {
       responsePriceDropCapPct: numberEnv('WORKFLOW_RESPONSE_PRICE_DROP_CAP_PCT', 0.3),
+    },
+    workspace: {
+      enabled: boolEnv('WORKSPACE_ENABLED', false),
     },
     // Browser automation: tech-neutral (NF-7.1), only construct if ANY BROWSER_* env var exists.
     ...loadBrowserConfig(),

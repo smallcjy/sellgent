@@ -16,6 +16,12 @@ import { NoopTraceSink, type TraceSink } from '../trace/types.js';
 import type { BrowserSessionManager } from '../browser/browserSessionManager.js';
 import type { BrowserTaskOutcome } from '../browser/browserTask.js';
 import type { SkillAuthoringService } from '../authoring/skillAuthoringService.js';
+import type { EphemeralRuntimeInputChannel } from '../authoring/ephemeralRuntimeInputChannel.js';
+import type { ExplicitValueDecision, ValueDecisionResult } from '../governance/valueDecisionService.js';
+import type { FallbackChoice, ExecutionMode } from '../governance/fallbackGuard.js';
+import type { InputPlanEntry } from '../governance/inputPlan.js';
+import type { InventoryResult, WorkspaceScope } from '../workspace/types.js';
+import { TaskGovernanceRuntime, type WorkspaceStatus } from './taskGovernanceRuntime.js';
 
 /**
  * 注入边界：把原先散落在 index.ts 里手工 new 的依赖收敛为一处显式注入。
@@ -48,6 +54,10 @@ export interface KernelDeps {
   authoringService?: SkillAuthoringService;
   /** Optional browser task owned by this process. */
   browserSession?: BrowserSessionManager;
+  /** Process-local channel whose sensitive values are disposed on task close. */
+  runtimeInputChannel?: EphemeralRuntimeInputChannel;
+  /** Workspace is opt-in; disabled mode keeps the v0.8 conversational path. */
+  workspaceEnabled?: boolean;
 }
 
 /**
@@ -63,6 +73,8 @@ export class Kernel {
     private readonly sessionStore: SessionStore,
     private readonly browserSession?: BrowserSessionManager,
     private readonly authoringService?: SkillAuthoringService,
+    private readonly taskRuntime = new TaskGovernanceRuntime(),
+    private readonly workspaceEnabled = false,
   ) {}
 
   // ── 会话生命周期（转调 Agent）──
@@ -102,6 +114,32 @@ export class Kernel {
   async createNamedSession(name?: string): Promise<{ handle: SessionHandle; session: Session }> {
     const handle = await this.sessionStore.create(name);
     return { handle, session: this.agent.createSession() };
+  }
+
+  // ── Governed task lifecycle (Kernel exclusively owns the runtime) ──
+  openWorkspace(scope: WorkspaceScope): WorkspaceStatus {
+    return this.taskRuntime.openWorkspace(scope);
+  }
+  workspaceStatus(): WorkspaceStatus {
+    return this.workspaceEnabled ? this.taskRuntime.workspaceStatus() : { kind: 'disabled', taskState: this.taskRuntime.taskState };
+  }
+  refreshWorkspace(signal?: AbortSignal): Promise<InventoryResult> {
+    return this.taskRuntime.refreshWorkspace(signal);
+  }
+  buildOrRefreshInputPlan(candidate: unknown): readonly InputPlanEntry[] {
+    return this.taskRuntime.buildOrRefreshInputPlan(candidate);
+  }
+  recordValueDecisions(inputs: readonly ExplicitValueDecision[], actor: { kind: 'current_user'; actorId: string }): readonly ValueDecisionResult[] {
+    return this.taskRuntime.recordValueDecisions(inputs, actor);
+  }
+  chooseExecutionMode(choice?: FallbackChoice): ExecutionMode {
+    return this.taskRuntime.chooseExecutionMode(choice, this.workspaceEnabled);
+  }
+  closeTask(): void {
+    this.taskRuntime.close();
+  }
+  cancelTask(): void {
+    this.taskRuntime.close('cancelled');
   }
 
   // ── 一轮驱动（转调 Agent.runTurn，控制流原样；trace 旁路由 Agent 内部 emit）──
@@ -181,5 +219,13 @@ export function createKernel(
     sessionStartIndex,
   );
 
-  return new Kernel(agent, rollback, deps.sessionStore, deps.browserSession, deps.authoringService);
+  return new Kernel(
+    agent,
+    rollback,
+    deps.sessionStore,
+    deps.browserSession,
+    deps.authoringService,
+    new TaskGovernanceRuntime({ runtimeInputChannel: deps.runtimeInputChannel }),
+    deps.workspaceEnabled ?? false,
+  );
 }
