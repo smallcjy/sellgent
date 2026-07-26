@@ -100,6 +100,14 @@ export class AuthoringCandidateStore {
     return this.transition(candidate.candidate, 'cancelled');
   }
 
+  /** Cancels all non-terminal candidates when their owning session is discarded. */
+  cancelAll(): void {
+    for (const candidate of this.candidates.values()) {
+      if (!terminalStates.has(candidate.state)) candidate.state = 'cancelled';
+    }
+    this.candidates.clear();
+  }
+
   private current(candidateId: string, expectedRevision: number): { ok: true; candidate: AuthoringCandidate } | { ok: false; reason: 'revision_conflict' } {
     const candidate = this.candidates.get(candidateId);
     if (!candidate || candidate.revision !== expectedRevision) return { ok: false, reason: 'revision_conflict' };

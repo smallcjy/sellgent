@@ -24,6 +24,7 @@ import {
 import { Spinner } from './spinner.js';
 import { RawInput } from './rawInput.js';
 import { InputHistory } from './lineEditor.js';
+import { SensitiveInputGuard } from '../authoring/sensitiveInputGuard.js';
 
 /** 跨重启输入历史召回上限：读入的历史行数上限，避免历史文件无界增长拖慢启动。 */
 const MAX_PERSISTED_HISTORY_LINES = 100;
@@ -42,6 +43,7 @@ export class Cli implements HumanControlDecisionSource {
   private newInputLines: string[] = [];
   /** LLM 等待指示器（display-only）：turn 开始起转，首个输出 / 工具调用 / 通知到达即停。 */
   private readonly spinner = new Spinner();
+  private readonly sensitiveInputGuard = new SensitiveInputGuard();
 
   /**
    * @param exitWindowMs Ctrl+C 双击退出窗口（毫秒，默认 1000）。
@@ -370,6 +372,11 @@ export class Cli implements HumanControlDecisionSource {
         }
         if (res.kind === 'aborted') continue; // 理论上 readBox 不返回 aborted，保底
         const input = res.value.trim();
+        const admission = this.sensitiveInputGuard.assess(input);
+        if (admission.kind === 'rejected') {
+          console.log(dim(`\n${admission.message}`));
+          continue;
+        }
         if (input === '') {
           ctrlC.lastCtrlCAt = null; // 有效交互（哪怕空行）清空双击窗口
           continue;
@@ -434,6 +441,7 @@ export class Cli implements HumanControlDecisionSource {
         // stopReason === 'aborted' 时 runTurn 已发 'Interrupted; stopped safely.' 提示，回到 You: 输入态。
       }
     } finally {
+      kernel.cancelAuthoring();
       this.input.stop(); // 退出 raw 模式、摘除 keypress 监听、恢复终端（幂等）
       await kernel.closeBrowserTask();
       await this.persistNewInputLines(); // 退出前批量追加本次会话新输入
@@ -526,6 +534,7 @@ export class Cli implements HumanControlDecisionSource {
     }
 
     if (input === 'sessions new' || input.startsWith('sessions new ')) {
+      kernel.cancelAuthoring();
       const name = input === 'sessions new' ? undefined : input.slice('sessions new '.length).trim();
       const { session: created } = await kernel.createNamedSession(name || undefined);
       console.log(`\nStarted a new session${name ? ` "${name}"` : ''}.\n`);
@@ -533,6 +542,7 @@ export class Cli implements HumanControlDecisionSource {
     }
 
     if (input.startsWith('sessions load ')) {
+      kernel.cancelAuthoring();
       const id = input.slice('sessions load '.length).trim();
       const restored = await kernel.loadSessionById(id);
       if (!restored) {

@@ -29,6 +29,8 @@ import { UnknownWriteError } from '../platform/writeOutcome.js';
 import { ToolExecutionService } from '../tools/executionService.js';
 import { randomUUID } from 'node:crypto';
 import type { BrowserSessionState } from '../browser/sessionTypes.js';
+import { SensitiveInputGuard } from '../authoring/sensitiveInputGuard.js';
+import type { SkillAuthoringService } from '../authoring/skillAuthoringService.js';
 
 /** UI 回调：让关键步骤对用户可见。CLI 注入真实输出，测试注入收集器。 */
 export interface AgentUI {
@@ -78,6 +80,10 @@ export interface AgentDeps {
   trace?: TraceSink;
   /** Optional prebuilt service for browser-enabled runtime composition. */
   executionService?: ToolExecutionService;
+  /** Optional session-scoped authoring lifecycle. */
+  authoringService?: SkillAuthoringService;
+  /** Shared entrance guard: rejected input never reaches history, LLM, or trace. */
+  sensitiveInputGuard?: SensitiveInputGuard;
 }
 
 const SYSTEM_PROMPT = `You are an e-commerce operations assistant that helps the user query and modify the price and stock of a single product.
@@ -91,6 +97,7 @@ export class Agent {
   private readonly deps: AgentDeps;
   /** 只读 trace 发射器：恒非空，关闭 = NoopTraceSink。失败通知接 ui.onNotice（fail-safe）。 */
   private readonly trace: TraceEmitter;
+  private readonly sensitiveInputGuard: SensitiveInputGuard;
 
   constructor(deps: AgentDeps) {
     this.deps = deps;
@@ -98,6 +105,7 @@ export class Agent {
       deps.trace ?? new NoopTraceSink(),
       (msg) => deps.ui.onNotice(msg),
     );
+    this.sensitiveInputGuard = deps.sensitiveInputGuard ?? new SensitiveInputGuard();
   }
 
   /** 创建一段新会话（仅 system；多轮共享一个 Session 实例）。 */
@@ -126,6 +134,11 @@ export class Agent {
   ): Promise<LoopResult> {
     const { llm, registry, ui, maxRounds, budget, minKeepTurns, charsPerToken } =
       this.deps;
+    const admission = this.sensitiveInputGuard.assess(rawInstruction);
+    if (admission.kind === 'rejected') {
+      ui.onNotice(admission.message);
+      return { stopReason: 'error', message: admission.message };
+    }
     session.addUser(rawInstruction);
     const tools = registry.toOpenAITools();
     let browserTaskObserved = false;
@@ -293,7 +306,10 @@ export class Agent {
 
   private executionService(): ToolExecutionService {
     if (this.deps.executionService) return this.deps.executionService;
-    const toolDeps: import('../tools/registry.js').ToolDeps = { ...this.deps.stores, llm: this.deps.llm, registry: this.deps.registry };
+    const toolDeps: import('../tools/registry.js').ToolDeps = {
+      ...this.deps.stores, llm: this.deps.llm, registry: this.deps.registry,
+      authoringService: this.deps.authoringService, ask: this.deps.ask,
+    };
     const service = new ToolExecutionService({
       registry: this.deps.registry,
       toolDeps,

@@ -126,6 +126,11 @@ export class SkillAuthoringService {
     }
   }
 
+  /** Drops every in-memory candidate when its CLI session ends or is switched. */
+  cancelAndDispose(): void {
+    this.store.cancelAll();
+  }
+
   private admit(raw: string): { ok: true; value: string } | { ok: false; outcome: AuthoringOutcome } {
     const assessment = this.guard.assess(raw);
     if (assessment.kind === 'safe') return { ok: true, value: raw };

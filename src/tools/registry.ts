@@ -49,6 +49,10 @@ export interface ToolDeps extends StoreBundle {
   executionService?: ToolExecutionService;
   /** Request-scoped identity and cancellation, never persisted. */
   execution?: { runId: string; signal?: AbortSignal; approvedBrowserTarget?: { action: 'click' | 'fill'; fingerprint: string }; targetReviewGrant?: TargetReviewGrant };
+  /** Session-owned authoring lifecycle; unavailable outside conversational runtime. */
+  authoringService?: import('../authoring/skillAuthoringService.js').SkillAuthoringService;
+  /** Human inline decisions for lifecycle prompts. */
+  ask?: import('../confirm/confirm.js').AskFn;
 }
 
 /**

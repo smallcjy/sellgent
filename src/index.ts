@@ -16,6 +16,11 @@ import { fillFieldTool } from './tools/fillField.js';
 import { clickElementTool } from './tools/clickElement.js';
 import { listSkillsTool } from './tools/listSkills.js';
 import { executeSkillTool } from './tools/executeSkill.js';
+import { authorSkillTool } from './tools/authorSkill.js';
+import { SkillAuthoringService } from './authoring/skillAuthoringService.js';
+import { LlmSkillCandidateGenerator } from './authoring/candidateGenerator.js';
+import { SkillRepository } from './skill/repository.js';
+import { executeSkill } from './skill/executor.js';
 import { createKernel } from './kernel/kernel.js';
 import { Cli } from './cli/cli.js';
 import { OperationLog } from './logging/operationLog.js';
@@ -70,6 +75,7 @@ async function main(): Promise<void> {
   registry.register(clickElementTool);
   registry.register(listSkillsTool);
   registry.register(executeSkillTool);
+  registry.register(authorSkillTool);
 
   // 5. Setup dependencies (minimal for web operation agent)
   const log = new OperationLog(config.logFile);
@@ -139,6 +145,18 @@ async function main(): Promise<void> {
     trace: browserTrace,
   });
   toolDeps.executionService = executionService;
+  const authoringService = new SkillAuthoringService({
+    generator: new LlmSkillCandidateGenerator(llm),
+    repository: new SkillRepository(),
+    log,
+    trace: browserTrace,
+    validateDefinition: (definition, signal) => executeSkill(definition, {
+      llm, registry, executionService, browserSession,
+      runId: `authoring-validation-${crypto.randomUUID()}`, signal,
+    }),
+  });
+  toolDeps.authoringService = authoringService;
+  toolDeps.ask = cli.ask;
 
   // 6. Create Kernel (note: stores will be minimal/mock for web agent)
   const kernel = createKernel(
@@ -159,6 +177,7 @@ async function main(): Promise<void> {
       rejectStreak,
       trace,
       executionService,
+      authoringService,
       browserSession,
     },
     0, // sessionStartIndex
