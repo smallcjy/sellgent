@@ -25,6 +25,35 @@ function setup(raw: unknown = definition, validation: SkillResult = { success: t
   return { service, counts: () => ({ generated, saved }) };
 }
 
+test('generator clarification asks without publishing or validating a candidate', async () => {
+  let validations = 0;
+  const service = new SkillAuthoringService({
+    generator: { async generate() { return { kind: 'needs_clarification', question: 'Which visible page should this Skill operate on?' }; } },
+    validateDefinition: async () => { validations++; return { success: true, reason: 'goal_achieved', rounds: 1, history: [] }; },
+    repository: { async inspect() { return undefined; }, async save(value: SkillDefinition) { return { name: value.name, contentHash: 'a'.repeat(64) }; } },
+  });
+  const outcome = await service.start('clarifying-authoring', { goal: 'Help me create a Skill.' });
+  assert.deepEqual(outcome, { status: 'clarifying', message: 'Which visible page should this Skill operate on?' });
+  assert.equal(validations, 0);
+});
+
+test('cancelling an active validation prevents a delayed result from becoming saveable', async () => {
+  let release!: () => void;
+  const service = new SkillAuthoringService({
+    generator: { async generate() { return definition; } },
+    validateDefinition: async () => await new Promise<SkillResult>(resolve => { release = () => resolve({ success: true, reason: 'goal_achieved', rounds: 1, history: [] }); }),
+    repository: { async inspect() { return undefined; }, async save(value: SkillDefinition) { return { name: value.name, contentHash: 'a'.repeat(64) }; } },
+  });
+  const ready = await service.start('cancel-validation', { goal: 'Submit a visible form.' });
+  if (ready.status !== 'candidate_ready') return;
+  await service.decidePreview(ready.candidate.candidateId, ready.candidate.revision, 'approve');
+  const validating = service.validate(ready.candidate.candidateId, ready.candidate.revision);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(service.cancel(ready.candidate.candidateId, ready.candidate.revision), { status: 'not_saved', reason: 'cancelled' });
+  release();
+  assert.deepEqual(await validating, { status: 'not_saved', reason: 'cancelled' });
+});
+
 test('authoring generates, previews, validates, and persists only after separate approvals', async () => {
   const { service, counts } = setup();
   const ready = await service.start('authoring-1', { goal: 'Submit a visible form.' });

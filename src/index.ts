@@ -34,7 +34,8 @@ import { AgentBrowserDriver } from './platform/agentBrowserDriver.js';
 import { BrowserSessionManager } from './browser/browserSessionManager.js';
 import { BrowserControlCoordinator, type HumanControlEvent } from './browser/browserControlCoordinator.js';
 import { ToolExecutionService } from './tools/executionService.js';
-import { TargetReviewCoordinator } from './authoring/targetReviewCoordinator.js';
+import { TargetReviewCoordinator, type TargetReviewDecision } from './authoring/targetReviewCoordinator.js';
+import { InMemoryEphemeralRuntimeInputChannel } from './authoring/ephemeralRuntimeInputChannel.js';
 import type { ToolDeps } from './tools/registry.js';
 
 async function main(): Promise<void> {
@@ -133,9 +134,13 @@ async function main(): Promise<void> {
     audit: (event) => { void auditControl(event).catch(() => ui.onNotice('Browser audit could not be recorded.')); },
   });
   const targetReview = new TargetReviewCoordinator(browserDriver);
-  const askTargetApproval = async ({ page, action, target }: { page: string; action: 'click' | 'fill'; target: string }): Promise<boolean> => {
-    const answer = await cli.ask(`Review highlighted ${action} target "${target}" on ${page}. Proceed? (y/N) `);
-    return /^(y|yes)$/i.test(answer.trim());
+  const runtimeInputChannel = new InMemoryEphemeralRuntimeInputChannel(cli.ask);
+  let authoringService: SkillAuthoringService | undefined;
+  const askTargetDecision = async ({ page, action, target }: { page: string; action: 'click' | 'fill'; target: string }): Promise<TargetReviewDecision> => {
+    const answer = (await cli.ask(`\nTARGET REVIEW — WAITING FOR YOUR DECISION\nPage state: ${page}\nProposed action: ${action}\nTarget: ${target}\nExpected impact: ${action === 'fill' ? 'The field value will change.' : 'The control may change page state.'}\nWrite authorization required: yes\nType "approve" to confirm this target, "reject" to reject it, "cancel" to stop authoring, or describe the correction in your own words: `)).trim();
+    const normalized = answer.toLowerCase();
+    if (normalized === 'approve' || normalized === 'reject' || normalized === 'cancel') return normalized;
+    return answer ? { kind: 'correction', text: answer } : 'reject';
   };
   const executionService = new ToolExecutionService({
     registry, toolDeps, policy, thresholds, ask: cli.ask, log,
@@ -147,21 +152,28 @@ async function main(): Promise<void> {
         return { ok: true };
       },
     },
-    browser: { session: browserSession, driver: browserDriver, coordinator, targetReview, askTargetApproval },
+    browser: { session: browserSession, driver: browserDriver, coordinator, targetReview, askTargetDecision,
+      onTargetCorrection: async (request, correction) => {
+        const candidate = authoringService?.store.get((request.source as any).candidateId ?? '');
+        if (candidate) await authoringService?.revise(candidate.candidateId, candidate.revision, correction, request.signal);
+      } },
     trace: browserTrace,
   });
   toolDeps.executionService = executionService;
-  const authoringService = new SkillAuthoringService({
+  authoringService = new SkillAuthoringService({
     generator: new LlmSkillCandidateGenerator(llm),
     repository: new SkillRepository(),
     log,
     trace: browserTrace,
-    validateDefinition: (definition, signal) => executeSkill(definition, {
-      llm, registry, executionService, browserSession,
+    runtimeInputChannel,
+    validateDefinition: (definition, signal, context) => executeSkill(definition, {
+      llm, registry, executionService, browserSession, runtimeInputChannel,
+      source: { kind: 'authoring_validation', candidateId: context?.candidateId, candidateRevision: context?.revision },
       runId: `authoring-validation-${crypto.randomUUID()}`, signal,
     }),
   });
-  toolDeps.authoringService = authoringService;
+  toolDeps.authoringService = authoringService!;
+  toolDeps.runtimeInputChannel = runtimeInputChannel;
   toolDeps.ask = cli.ask;
 
   // 6. Create Kernel (note: stores will be minimal/mock for web agent)

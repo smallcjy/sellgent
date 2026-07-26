@@ -21,8 +21,10 @@ export type OperationStatus =
   | 'reconciled';
 
 export interface ActionSource {
-  kind: 'conversation' | 'skill';
+  kind: 'conversation' | 'skill' | 'authoring_validation';
   goalDigest: string;
+  candidateId?: string;
+  candidateRevision?: number;
 }
 
 interface WriteOperationFields {
@@ -89,7 +91,8 @@ export interface OperationLogEntry extends WriteOperationFields {
 }
 
 export type SkillAuthoringEventName =
-  | 'started' | 'goal_summary_recorded' | 'preview_presented' | 'preview_approved' | 'preview_rejected' | 'preview_cancelled'
+  | 'started' | 'goal_summary_recorded' | 'clarification_requested'
+  | 'preview_presented' | 'preview_approved' | 'preview_rejected' | 'preview_cancelled'
   | 'validation_started' | 'validation_succeeded' | 'validation_failed'
   | 'target_approved' | 'target_rejected' | 'target_stale'
   | 'save_approved' | 'save_rejected' | 'save_cancelled' | 'name_conflict'

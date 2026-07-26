@@ -14,33 +14,43 @@ function driver(events: string[], clear: 'cleared' | 'stale' = 'cleared'): Brows
   };
 }
 
-function request(approve: () => Promise<boolean>) { return { actionId: 'action-1', sessionId: 'session-1', browserGeneration: 1, target, context: { sessionName: 'managed' }, approve }; }
+function request(decide: () => Promise<import('./targetReviewCoordinator.js').TargetReviewDecision>) { return { actionId: 'action-1', sessionId: 'session-1', browserGeneration: 1, target, context: { sessionName: 'managed' }, decide }; }
+
+async function approve(): Promise<import('./targetReviewCoordinator.js').TargetReviewDecision> { return 'approve'; }
 
 test('target review clears the highlight before returning an approval grant', async () => {
   const events: string[] = [];
   const coordinator = new TargetReviewCoordinator(driver(events));
-  const result = await coordinator.review(request(async () => { events.push('approve'); return true; }));
+  const result = await coordinator.review(request(async () => { events.push('approve'); return 'approve'; }));
   assert.equal(result.status, 'approved');
   assert.deepEqual(events, ['highlight', 'approve', 'clear']);
 });
 
 test('target review rejection and clear failure fail closed', async () => {
   const rejected = new TargetReviewCoordinator(driver([]));
-  assert.deepEqual(await rejected.review(request(async () => false)), { status: 'rejected', reason: 'target_review_rejected' });
+  assert.deepEqual(await rejected.review(request(async () => 'reject')), { status: 'rejected', reason: 'target_review_rejected' });
   const failedClear = new TargetReviewCoordinator(driver([], 'stale'));
-  assert.deepEqual(await failedClear.review(request(async () => true)), { status: 'stale', reason: 'target_highlight_clear_failed' });
+  assert.deepEqual(await failedClear.review(request(approve)), { status: 'stale', reason: 'target_highlight_clear_failed' });
+});
+
+test('target review returns correction only after highlight cleanup', async () => {
+  const events: string[] = [];
+  const coordinator = new TargetReviewCoordinator(driver(events));
+  const result = await coordinator.review(request(async () => { events.push('correct'); return { kind: 'correction', text: 'Use the billing email field.' }; }));
+  assert.deepEqual(result, { status: 'corrected', correction: 'Use the billing email field.' });
+  assert.deepEqual(events, ['highlight', 'correct', 'clear']);
 });
 
 test('target grants reject replay and any changed target identity', async () => {
   const coordinator = new TargetReviewCoordinator(driver([]));
-  const reviewed = await coordinator.review(request(async () => true));
+  const reviewed = await coordinator.review(request(approve));
   assert.equal(reviewed.status, 'approved');
   if (reviewed.status !== 'approved') return;
   const base = { sessionId: 'session-1', browserGeneration: 1, ...target };
   assert.equal(coordinator.consumeIfExactMatch(reviewed.grant, base), true);
   assert.equal(coordinator.consumeIfExactMatch(reviewed.grant, base), false);
   const next = new TargetReviewCoordinator(driver([]));
-  const other = await next.review(request(async () => true));
+  const other = await next.review(request(approve));
   assert.equal(other.status, 'approved');
   if (other.status !== 'approved') return;
   assert.equal(next.consumeIfExactMatch(other.grant, { ...base, nodeIdentity: 'node-2' }), false);

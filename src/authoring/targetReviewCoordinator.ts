@@ -2,12 +2,14 @@ import { randomUUID } from 'node:crypto';
 import type { OperationLog } from '../logging/operationLog.js';
 import type { BrowserCommandContext, BrowserDriver, BrowserTargetIdentity } from '../platform/browserDriver.js';
 
+export type TargetReviewDecision = 'approve' | 'reject' | 'cancel' | { kind: 'correction'; text: string };
+
 export interface TargetReviewRequest {
   actionId: string;
   sessionId: string;
   browserGeneration: number;
   target: BrowserTargetIdentity;
-  approve: () => Promise<boolean>;
+  decide: () => Promise<TargetReviewDecision>;
   context: BrowserCommandContext;
 }
 
@@ -25,7 +27,8 @@ export type TargetReviewGrant = Readonly<{
 
 export type TargetReviewResult =
   | { status: 'approved'; grant: TargetReviewGrant }
-  | { status: 'rejected' | 'stale'; reason: string };
+  | { status: 'rejected' | 'cancelled' | 'stale'; reason: string }
+  | { status: 'corrected'; correction: string };
 
 /**
  * The target approval is deliberately independent from the shared write gate.
@@ -47,15 +50,17 @@ export class TargetReviewCoordinator {
       return this.audited(request, targetReviewId, outcome);
     }
 
-    let approved = false;
+    let decision: TargetReviewDecision = 'reject';
     try {
-      approved = await request.approve();
+      decision = await request.decide();
     } catch {
-      approved = false;
+      decision = 'reject';
     }
     const clear = await this.driver.clearHighlight(handle, request.context).catch(() => 'stale' as const);
     if (clear !== 'cleared') outcome = { status: 'stale', reason: 'target_highlight_clear_failed' };
-    else if (!approved) outcome = { status: 'rejected', reason: 'target_review_rejected' };
+    else if (decision === 'cancel') outcome = { status: 'cancelled', reason: 'target_review_cancelled' };
+    else if (typeof decision === 'object' && decision.kind === 'correction') outcome = { status: 'corrected', correction: decision.text };
+    else if (decision !== 'approve') outcome = { status: 'rejected', reason: 'target_review_rejected' };
     else outcome = { status: 'approved', grant: bind(request) };
     return this.audited(request, targetReviewId, outcome);
   }
@@ -65,8 +70,8 @@ export class TargetReviewCoordinator {
       await this.log?.append({
         recordType: 'skill_authoring', timestamp: new Date().toISOString(), eventId: randomUUID(), targetReviewId,
         authoringId: `action:${request.actionId}`, actionId: request.actionId, actor: 'user',
-        event: outcome.status === 'approved' ? 'target_approved' : outcome.status === 'rejected' ? 'target_rejected' : 'target_stale',
-        ...(outcome.status === 'approved' ? { safeSummary: { pageDigest: request.target.pageDigest } } : { reason: outcome.reason }),
+        event: outcome.status === 'approved' ? 'target_approved' : outcome.status === 'rejected' ? 'target_rejected' : outcome.status === 'corrected' ? 'target_rejected' : 'target_stale',
+        ...(outcome.status === 'approved' ? { safeSummary: { pageDigest: request.target.pageDigest } } : { reason: 'reason' in outcome ? outcome.reason : 'target_review_corrected' }),
       });
     } catch {
       return { status: 'stale', reason: 'target_review_audit_append_failed' };

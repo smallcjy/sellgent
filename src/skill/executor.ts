@@ -6,6 +6,7 @@ import type { SkillExecutionContext } from './context.js';
 import type { BrowserSessionManager } from '../browser/browserSessionManager.js';
 import { randomUUID } from 'node:crypto';
 import { digestInstruction } from '../trace/redact.js';
+import type { EphemeralRuntimeInputChannel } from '../authoring/ephemeralRuntimeInputChannel.js';
 
 export interface ExecuteSkillDeps {
   llm: LlmClient;
@@ -14,6 +15,8 @@ export interface ExecuteSkillDeps {
   browserSession: BrowserSessionManager;
   runId: string;
   signal?: AbortSignal;
+  runtimeInputChannel?: EphemeralRuntimeInputChannel;
+  source?: { kind: 'skill' | 'authoring_validation'; candidateId?: string; candidateRevision?: number };
 }
 
 /** Dynamic Skill loop over the same managed browser capability as conversation tools. */
@@ -42,14 +45,15 @@ export async function executeSkill(
       if (isForbiddenAction(skillDef, decision.toolName)) {
         return failed(context, `Skill constraint forbids action: ${decision.toolName}`, 'failed');
       }
+      const runtimeArgs = await resolveRuntimeInput(decision, skillDef, deps.runtimeInputChannel, deps.signal);
       const result = await deps.executionService.execute({
         actionId: randomUUID(),
         runId: deps.runId,
-        source: { kind: 'skill', goalDigest: digestInstruction(skillDef.goal) },
+        source: { kind: deps.source?.kind ?? 'skill', goalDigest: digestInstruction(skillDef.goal), ...(deps.source?.candidateId ? { candidateId: deps.source.candidateId } : {}), ...(deps.source?.candidateRevision !== undefined ? { candidateRevision: deps.source.candidateRevision } : {}) },
         rawInstructionDigest: digestInstruction(skillDef.goal),
         toolCallId: `skill-${context.roundCount}`,
         toolName: decision.toolName,
-        rawArguments: decision.args,
+        rawArguments: runtimeArgs,
         signal: deps.signal,
       });
       context.executionHistory.push({ round: context.roundCount, pageUrl: (context.currentPage as any).url, decision, result: historyResult(result), timestamp: Date.now() });
@@ -107,6 +111,24 @@ async function checkGoal(context: SkillExecutionContext, llm: LlmClient, signal?
   ], []);
   throwIfAborted(signal);
   return response.text?.trim().toUpperCase() === 'YES';
+}
+
+async function resolveRuntimeInput(
+  decision: { toolName: string; args: any },
+  skillDef: SkillDefinition,
+  channel: EphemeralRuntimeInputChannel | undefined,
+  signal?: AbortSignal,
+): Promise<any> {
+  const requested = decision.args?.runtime_input_name;
+  if (requested === undefined) return decision.args;
+  if (decision.toolName !== 'fill_field' || typeof requested !== 'string' || !channel) {
+    throw new Error('Runtime input request is unavailable');
+  }
+  const spec = skillDef.constraints.runtime_inputs?.find(input => input.name === requested);
+  if (!spec) throw new Error('Runtime input was not declared by this Skill');
+  const ref = await channel.request(spec, signal);
+  const { runtime_input_name: _ignored, ...args } = decision.args;
+  return { ...args, runtime_input: ref };
 }
 
 function isForbiddenAction(skillDef: SkillDefinition, toolName: string): boolean {

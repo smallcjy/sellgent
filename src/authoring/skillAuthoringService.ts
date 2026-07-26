@@ -4,7 +4,8 @@ import type { SkillRepository } from '../skill/repository.js';
 import { validateSkillDefinition } from '../skill/schema.js';
 import type { SkillDefinition, SkillResult } from '../skill/types.js';
 import type { TraceEmitter } from '../trace/emitter.js';
-import type { SkillCandidateGenerator } from './candidateGenerator.js';
+import type { SkillCandidateGenerator, CandidateGeneration } from './candidateGenerator.js';
+import type { EphemeralRuntimeInputChannel } from './ephemeralRuntimeInputChannel.js';
 import { AuthoringCandidateStore } from './candidateStore.js';
 import { SensitiveInputGuard } from './sensitiveInputGuard.js';
 import type { AuthoringCandidate, CandidateResult } from './types.js';
@@ -32,10 +33,11 @@ export interface SkillAuthoringServiceDeps {
   validator?: (raw: unknown) => SkillDefinition;
   store?: AuthoringCandidateStore;
   guard?: SensitiveInputGuard;
-  validateDefinition: (definition: SkillDefinition, signal?: AbortSignal) => Promise<SkillResult>;
+  validateDefinition: (definition: SkillDefinition, signal?: AbortSignal, context?: { candidateId: string; revision: number }) => Promise<SkillResult>;
   repository: SkillAuthoringRepository;
   log?: Pick<OperationLog, 'append'>;
   trace?: Pick<TraceEmitter, 'emit'>;
+  runtimeInputChannel?: EphemeralRuntimeInputChannel;
 }
 
 /** Session-scoped lifecycle. It deliberately does not register tools or interact with the CLI. */
@@ -53,13 +55,19 @@ export class SkillAuthoringService {
   async start(authoringId: string, input: { goal: string; pageContext?: string }, signal?: AbortSignal): Promise<AuthoringOutcome> {
     const admitted = this.admit(input.goal);
     if (!admitted.ok) return admitted.outcome;
+    const pageContext = input.pageContext === undefined ? undefined : this.admit(input.pageContext);
+    if (pageContext && !pageContext.ok) return pageContext.outcome;
     const candidate = this.store.create(authoringId);
     if (!(await this.audit(candidate, 'started')) || !(await this.audit(candidate, 'goal_summary_recorded', { safeSummary: { goalDigest: digest(admitted.value), safeGoalSummary: summarizeGoal(admitted.value) } }))) {
       return this.auditFailure('generation');
     }
     try {
-      const raw = await this.deps.generator.generate({ goal: admitted.value, pageContext: input.pageContext }, signal);
-      const definition = this.validator(raw);
+      const raw = await this.deps.generator.generate({ goal: admitted.value, pageContext: pageContext?.value }, signal);
+      if (isClarification(raw)) {
+        await this.audit(candidate, 'clarification_requested');
+        return { status: 'clarifying', message: raw.question };
+      }
+      const definition = this.validator(unwrapCandidate(raw));
       const published = this.store.publishRevision(candidate.candidateId, 0, definition);
       if (!published.ok) return this.storeFailure('generation', published);
       if (!(await this.audit(published.candidate, 'preview_presented'))) return this.auditFailure('generation');
@@ -76,7 +84,11 @@ export class SkillAuthoringService {
     if (!current?.definition) return { status: 'failed', phase: 'generation', reason: 'Candidate is unavailable.' };
     try {
       const raw = await this.deps.generator.generate({ goal: current.definition.goal, correction: admitted.value }, signal);
-      const definition = this.validator(raw);
+      if (isClarification(raw)) {
+        await this.audit(current, 'clarification_requested');
+        return { status: 'clarifying', message: raw.question };
+      }
+      const definition = this.validator(unwrapCandidate(raw));
       const published = this.store.publishRevision(candidateId, revision, definition);
       if (!published.ok) return this.storeFailure('generation', published);
       if (!(await this.audit(published.candidate, 'preview_presented'))) return this.auditFailure('generation');
@@ -100,8 +112,13 @@ export class SkillAuthoringService {
     const begun = this.store.beginValidation(candidateId, revision);
     if (!begun.ok) return this.storeFailure('validation', begun);
     if (!(await this.audit(begun.candidate, 'validation_started'))) return this.auditFailure('validation');
+    const validationSignal = anySignal(signal, this.store.validationSignal(candidateId, revision));
     try {
-      const result = await this.deps.validateDefinition(begun.candidate.definition!, signal);
+      const result = await this.deps.validateDefinition(begun.candidate.definition!, validationSignal, { candidateId, revision });
+      const current = this.store.get(candidateId);
+      if (!current || current.revision !== revision || current.state !== 'validating' || validationSignal?.aborted) {
+        return { status: 'not_saved', reason: 'cancelled' };
+      }
       if (!result.success) {
         const failed = this.store.markValidationFailed(candidateId, revision);
         if (!failed.ok) return this.storeFailure('validation', failed);
@@ -113,6 +130,10 @@ export class SkillAuthoringService {
       if (!(await this.audit(completed.candidate, 'validation_succeeded'))) return this.auditFailure('validation');
       return { status: 'awaiting_save_approval', candidate: completed.candidate, preview: renderPreview(completed.candidate.definition!) };
     } catch (error) {
+      const current = this.store.get(candidateId);
+      if (validationSignal?.aborted || !current || current.revision !== revision || current.state !== 'validating') {
+        return { status: 'not_saved', reason: 'cancelled' };
+      }
       const failed = this.store.markValidationFailed(candidateId, revision);
       if (failed.ok && !(await this.audit(failed.candidate, 'validation_failed'))) return this.auditFailure('validation');
       return { status: 'failed', phase: 'validation', reason: safeError(error) };
@@ -197,9 +218,18 @@ export class SkillAuthoringService {
     }
   }
 
+  cancel(candidateId: string, revision: number): AuthoringOutcome {
+    const cancelled = this.store.cancel(candidateId, revision);
+    if (!cancelled.ok) return this.storeFailure('validation', cancelled);
+    this.deps.runtimeInputChannel?.disposeAll();
+    void this.audit(cancelled.candidate, 'cancelled');
+    return { status: 'not_saved', reason: 'cancelled' };
+  }
+
   /** Drops every in-memory candidate when its CLI session ends or is switched. */
   cancelAndDispose(): void {
     this.store.cancelAll();
+    this.deps.runtimeInputChannel?.disposeAll();
   }
 
   private admit(raw: string): { ok: true; value: string } | { ok: false; outcome: AuthoringOutcome } {
@@ -234,6 +264,26 @@ function renderPreview(definition: SkillDefinition): string {
   return `Name: ${definition.name}\nGoal: ${definition.goal}\nPage: ${definition.page_hints.url_pattern}\nConstraints: ${Object.keys(definition.constraints).join(', ') || 'None'}`;
 }
 function safeError(error: unknown): string { return error instanceof Error ? error.message.replace(/(?:Bearer\s+)?[A-Za-z0-9._~+/=-]{16,}/g, '<REDACTED>') : 'Authoring failed.'; }
+function isClarification(value: unknown): value is Extract<CandidateGeneration, { kind: 'needs_clarification' }> {
+  return !!value && typeof value === 'object' && (value as { kind?: unknown }).kind === 'needs_clarification'
+    && typeof (value as { question?: unknown }).question === 'string';
+}
+function unwrapCandidate(value: unknown | CandidateGeneration): unknown {
+  return !!value && typeof value === 'object' && (value as { kind?: unknown }).kind === 'candidate'
+    ? (value as Extract<CandidateGeneration, { kind: 'candidate' }>).raw
+    : value;
+}
+function anySignal(...signals: Array<AbortSignal | undefined>): AbortSignal | undefined {
+  const active = signals.filter((signal): signal is AbortSignal => !!signal);
+  if (active.length === 0) return undefined;
+  if (active.length === 1) return active[0];
+  const controller = new AbortController();
+  for (const signal of active) {
+    if (signal.aborted) controller.abort();
+    else signal.addEventListener('abort', () => controller.abort(), { once: true });
+  }
+  return controller.signal;
+}
 function digest(value: string): string { return createHash('sha256').update(value).digest('hex'); }
 function summarizeGoal(_value: string): { objective: string; pageScope?: string; constraintLabels: string[] } {
   return { objective: 'User requested a Skill', constraintLabels: [] };

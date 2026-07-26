@@ -13,6 +13,7 @@ export class AuthoringCandidateStore {
       candidateId: `candidate-${++this.nextId}`,
       revision: 0,
       state: 'clarifying',
+      rootController: new AbortController(),
     };
     this.candidates.set(candidate.candidateId, candidate);
     return this.snapshot(candidate);
@@ -27,6 +28,8 @@ export class AuthoringCandidateStore {
     const candidate = this.current(candidateId, expectedRevision);
     if (!candidate.ok) return candidate;
     if (terminalStates.has(candidate.candidate.state)) return { ok: false, reason: 'terminal_candidate' };
+    candidate.candidate.validationController?.abort();
+    candidate.candidate.validationController = undefined;
     candidate.candidate.revision++;
     candidate.candidate.definition = definition;
     candidate.candidate.previewDecision = undefined;
@@ -58,7 +61,15 @@ export class AuthoringCandidateStore {
     if (candidate.candidate.state !== 'preview_approved' || candidate.candidate.previewDecision?.revision !== expectedRevision) {
       return { ok: false, reason: 'invalid_transition' };
     }
+    candidate.candidate.validationController?.abort();
+    candidate.candidate.validationController = new AbortController();
+    if (candidate.candidate.rootController?.signal.aborted) candidate.candidate.validationController.abort();
     return this.transition(candidate.candidate, 'validating');
+  }
+
+  validationSignal(candidateId: string, expectedRevision: number): AbortSignal | undefined {
+    const candidate = this.current(candidateId, expectedRevision);
+    return candidate.ok ? candidate.candidate.validationController?.signal : undefined;
   }
 
   markValidationFailed(candidateId: string, expectedRevision: number): CandidateResult {
@@ -126,13 +137,19 @@ export class AuthoringCandidateStore {
     const candidate = this.current(candidateId, expectedRevision);
     if (!candidate.ok) return candidate;
     if (terminalStates.has(candidate.candidate.state)) return { ok: false, reason: 'terminal_candidate' };
+    candidate.candidate.rootController?.abort();
+    candidate.candidate.validationController?.abort();
     return this.transition(candidate.candidate, 'cancelled');
   }
 
   /** Cancels all non-terminal candidates when their owning session is discarded. */
   cancelAll(): void {
     for (const candidate of this.candidates.values()) {
-      if (!terminalStates.has(candidate.state)) candidate.state = 'cancelled';
+      if (!terminalStates.has(candidate.state)) {
+        candidate.state = 'cancelled';
+        candidate.rootController?.abort();
+        candidate.validationController?.abort();
+      }
     }
     this.candidates.clear();
   }

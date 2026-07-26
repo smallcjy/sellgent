@@ -31,6 +31,9 @@ export interface AuthoringCandidate {
   definition?: SkillDefinition;
   previewDecision?: { id: string; revision: number; status: 'approved' | 'rejected' | 'cancelled' };
   validation?: { runId: string; revision: number; status: 'succeeded' };
+  /** Root cancellation also aborts the current validation attempt. Never persisted. */
+  rootController?: AbortController;
+  validationController?: AbortController;
   saveDecision?: { id: string; revision: number; status: 'approved' | 'rejected' | 'cancelled' };
 }
 

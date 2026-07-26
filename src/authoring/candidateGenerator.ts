@@ -1,8 +1,12 @@
 import type { LlmClient } from '../llm/client.js';
 
-/** Produces an untrusted JSON candidate. Deterministic validation decides eligibility. */
+export type CandidateGeneration =
+  | { kind: 'candidate'; raw: unknown }
+  | { kind: 'needs_clarification'; question: string };
+
+/** Produces an untrusted JSON candidate or a minimal safe clarification request. Deterministic validation decides eligibility. */
 export interface SkillCandidateGenerator {
-  generate(input: { goal: string; pageContext?: string; correction?: string }, signal?: AbortSignal): Promise<unknown>;
+  generate(input: { goal: string; pageContext?: string; correction?: string }, signal?: AbortSignal): Promise<unknown | CandidateGeneration>;
 }
 
 /**
@@ -16,7 +20,7 @@ export class LlmSkillCandidateGenerator implements SkillCandidateGenerator {
     const response = await this.llm.chat([
       {
         role: 'system',
-        content: 'Create one Skill definition as JSON only. Use exactly name, goal, page_hints, and constraints. A Skill describes a goal, semantic page hints, and constraints; never include steps, workflows, actions, selectors, browser commands, scripts, credentials, OTPs, cookies, tokens, or runtime values.',
+        content: 'Create one Skill definition as JSON only. If essential semantic information is missing, return exactly {"kind":"needs_clarification","question":"..."} with one minimal question. Otherwise use exactly name, goal, page_hints, and constraints. A Skill describes a goal, semantic page hints, and constraints; never include steps, workflows, actions, selectors, browser commands, scripts, credentials, OTPs, cookies, tokens, or runtime values.',
       },
       {
         role: 'user',

@@ -48,7 +48,11 @@ export interface ToolDeps extends StoreBundle {
   /** Central execution boundary used by orchestration tools. */
   executionService?: ToolExecutionService;
   /** Request-scoped identity and cancellation, never persisted. */
-  execution?: { runId: string; signal?: AbortSignal; approvedBrowserTarget?: { action: 'click' | 'fill'; fingerprint: string }; targetReviewGrant?: TargetReviewGrant };
+  execution?: { runId: string; actionId?: string; signal?: AbortSignal; approvedBrowserTarget?: { action: 'click' | 'fill'; fingerprint: string }; targetReviewGrant?: TargetReviewGrant };
+  /** Ephemeral one-shot channel for declared ordinary/personal runtime values. */
+  runtimeInputChannel?: import('../authoring/ephemeralRuntimeInputChannel.js').EphemeralRuntimeInputChannel;
+  /** Declared runtime input specs for the current Skill attempt only. */
+  runtimeInputSpecs?: import('../skill/types.js').RuntimeInputSpec[];
   /** Session-owned authoring lifecycle; unavailable outside conversational runtime. */
   authoringService?: import('../authoring/skillAuthoringService.js').SkillAuthoringService;
   /** Human inline decisions for lifecycle prompts. */

@@ -56,7 +56,10 @@ export interface ToolExecutionServiceDeps {
     coordinator: BrowserControlCoordinator;
     registerRun?: (sessionId: string, runId: string) => void;
     targetReview?: TargetReviewCoordinator;
+    askTargetDecision?: (input: { page: string; action: 'click' | 'fill'; target: string }) => Promise<import('../authoring/targetReviewCoordinator.js').TargetReviewDecision>;
+    /** Compatibility adapter for existing non-authoring consumers. */
     askTargetApproval?: (input: { page: string; action: 'click' | 'fill'; target: string }) => Promise<boolean>;
+    onTargetCorrection?: (request: ToolExecutionRequest, correction: string) => Promise<void>;
   };
 }
 
@@ -224,9 +227,12 @@ export class ToolExecutionService {
   private async reviewBrowserTarget(request: ToolExecutionRequest, tool: Tool<any>, args: any): Promise<{ grant?: TargetReviewGrant } | { result: ToolExecutionResult }> {
     if (!isTargetReviewTool(tool) || !this.deps.browser) return {};
     const coordinator = this.deps.browser.targetReview;
-    const approve = this.deps.browser.askTargetApproval;
+    const decide = this.deps.browser.askTargetDecision
+      ?? (this.deps.browser.askTargetApproval
+        ? async (input: { page: string; action: 'click' | 'fill'; target: string }) => (await this.deps.browser!.askTargetApproval!(input)) ? 'approve' as const : 'reject' as const
+        : undefined);
     const permit = this.deps.toolDeps.browserPermit;
-    if (!coordinator || !approve || !permit) return { result: this.result('blocked', 'browser_target_review_unavailable') };
+    if (!coordinator || !decide || !permit) return { result: this.result('blocked', 'browser_target_review_unavailable') };
     try {
       const page = await this.deps.browser.session.observe(permit, request.signal);
       const action = tool.name === 'fill_field' ? 'fill' : 'click';
@@ -237,9 +243,13 @@ export class ToolExecutionService {
       const outcome = await coordinator.review({
         actionId: request.actionId, sessionId: this.deps.browser.session.getSessionId(), browserGeneration: this.deps.browser.session.getGeneration(), target,
         context: { sessionName: this.deps.browser.session.getSessionName(), signal: request.signal },
-        approve: () => approve({ page: page.url, action, target: location.element.name ?? location.element.description }),
+        decide: () => decide({ page: page.url, action, target: location.element.name ?? location.element.description }),
       });
-      return outcome.status === 'approved' ? { grant: outcome.grant } : { result: this.result(outcome.status === 'rejected' ? 'cancelled' : 'stale', outcome.reason) };
+      if (outcome.status === 'corrected') {
+        await this.deps.browser.onTargetCorrection?.(request, outcome.correction);
+        return { result: this.result('cancelled', 'target_review_corrected') };
+      }
+      return outcome.status === 'approved' ? { grant: outcome.grant } : { result: this.result(outcome.status === 'rejected' || outcome.status === 'cancelled' ? 'cancelled' : 'stale', outcome.reason) };
     } catch (error) {
       return { result: this.result('failed', error instanceof Error ? error.message : 'Browser target review failed') };
     }
@@ -287,6 +297,7 @@ export class ToolExecutionService {
         ...this.deps.toolDeps,
         execution: {
           runId: request.runId,
+          actionId: request.actionId,
           signal: request.signal,
           ...(request.approvedBrowserTarget ? { approvedBrowserTarget: request.approvedBrowserTarget } : {}),
           ...(request.targetReviewGrant ? { targetReviewGrant: request.targetReviewGrant } : {}),
