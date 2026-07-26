@@ -1,5 +1,7 @@
 import { spawn } from 'node:child_process';
 import type { ChildProcess, SpawnOptions } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
 import type { BrowserResult } from './browser.js';
 
 export type BrowserCommand = 'connect' | 'open' | 'snapshot' | 'tab' | 'get' | 'click' | 'fill' | 'close';
@@ -14,6 +16,8 @@ export interface BrowserExecOptions {
 }
 
 const ALLOWED_COMMANDS = new Set<BrowserCommand>(['connect', 'open', 'snapshot', 'tab', 'get', 'click', 'fill', 'close']);
+const projectRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+const agentBrowserBinary = join(projectRoot, 'vendor', 'agent-browser', 'target', 'release', process.platform === 'win32' ? 'agent-browser.exe' : 'agent-browser');
 
 /** Runs a narrowly allowlisted agent-browser command in a required named session. */
 export async function browserExec(
@@ -27,7 +31,7 @@ export async function browserExec(
 
   const timeout = options.timeout ?? 30_000;
   const spawnFn = options.spawnFn ?? (spawn as SpawnFunction);
-  const cmdArgs = ['-y', 'agent-browser@0.33.0', '--json', '--session', options.sessionName, ...(options.globalArgs ?? []), command, ...args];
+  const cmdArgs = ['--json', '--session', options.sessionName, ...(options.globalArgs ?? []), command, ...args];
 
   return new Promise((resolve, reject) => {
     let stdout = '';
@@ -39,7 +43,7 @@ export async function browserExec(
       options.signal?.removeEventListener('abort', onAbort);
       fn();
     };
-    const child = spawnFn('npx', cmdArgs, { timeout, shell: true });
+    const child = spawnFn(agentBrowserBinary, cmdArgs, { timeout, shell: false });
     const onAbort = () => {
       child.kill();
       settle(() => reject(abortError()));

@@ -12,14 +12,12 @@ function childWith(result: unknown): ChildProcess {
   return child;
 }
 
-test('browserExec fixes agent-browser version and requires a session', async () => {
+test('browserExec runs the project-local fork binary and requires a session', async () => {
   const calls: Array<{ command: string; args: string[]; shell: string | boolean | undefined }> = [];
   await browserExec('open', ['https://example.com'], { sessionName: 'managed', spawnFn: (command, args, options) => { calls.push({ command, args, shell: options?.shell }); return childWith({ success: true }); } });
-  assert.equal(calls[0].command, 'npx');
-  assert.equal(calls[0].shell, true);
-  assert.equal(calls[0].args[0], '-y');
-  assert.equal(calls[0].args[1], 'agent-browser@0.33.0');
-  assert.equal(calls[0].args[5], 'open');
+  assert.match(calls[0].command, /vendor[\\/]agent-browser[\\/]target[\\/]release[\\/]agent-browser(?:\.exe)?$/);
+  assert.equal(calls[0].shell, false);
+  assert.deepEqual(calls[0].args.slice(0, 4), ['--json', '--session', 'managed', 'open']);
   await assert.rejects(() => browserExec('open', [], { sessionName: '' }), /session is required/);
 });
 
