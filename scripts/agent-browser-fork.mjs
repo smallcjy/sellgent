@@ -11,6 +11,7 @@ export const binaryName = process.platform === 'win32' ? 'agent-browser.exe' : '
 export const binaryPath = join(targetDir, 'release', binaryName);
 export const buildMetadataPath = `${binaryPath}.sellgent-build.json`;
 export const expectedForkUrl = 'git@github.com:smallcjy/sellgent-agent-browser.git';
+export const expectedUpstreamUrl = 'git@github.com:vercel-labs/agent-browser.git';
 
 export function requireForkSource() {
   if (!existsSync(cargoManifest)) {
@@ -18,8 +19,8 @@ export function requireForkSource() {
   }
 }
 
-export function git(args) {
-  return execFileSync('git', ['-C', forkDir, ...args], { encoding: 'utf8' }).trim();
+export function git(args, options = {}) {
+  return execFileSync('git', ['-C', forkDir, ...args], { encoding: 'utf8', ...options }).trim();
 }
 
 export function cargoVersion() {
