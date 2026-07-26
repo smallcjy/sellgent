@@ -35,6 +35,7 @@ import { BrowserSessionManager } from './browser/browserSessionManager.js';
 import { BrowserControlCoordinator, type HumanControlEvent } from './browser/browserControlCoordinator.js';
 import { ToolExecutionService } from './tools/executionService.js';
 import { TargetReviewCoordinator, type TargetReviewDecision } from './authoring/targetReviewCoordinator.js';
+import { renderTargetReviewPresentation, type TargetReviewPresentation } from './authoring/targetReviewPresentation.js';
 import { InMemoryEphemeralRuntimeInputChannel } from './authoring/ephemeralRuntimeInputChannel.js';
 import type { ToolDeps } from './tools/registry.js';
 
@@ -136,8 +137,8 @@ async function main(): Promise<void> {
   const targetReview = new TargetReviewCoordinator(browserDriver);
   const runtimeInputChannel = new InMemoryEphemeralRuntimeInputChannel(cli.ask);
   let authoringService: SkillAuthoringService | undefined;
-  const askTargetDecision = async ({ page, action, target }: { page: string; action: 'click' | 'fill'; target: string }): Promise<TargetReviewDecision> => {
-    const answer = (await cli.ask(`\nTARGET REVIEW — WAITING FOR YOUR DECISION\nPage state: ${page}\nProposed action: ${action}\nTarget: ${target}\nExpected impact: ${action === 'fill' ? 'The field value will change.' : 'The control may change page state.'}\nWrite authorization required: yes\nType "approve" to confirm this target, "reject" to reject it, "cancel" to stop authoring, or describe the correction in your own words: `)).trim();
+  const askTargetDecision = async (presentation: TargetReviewPresentation): Promise<TargetReviewDecision> => {
+    const answer = (await cli.ask(`\n${renderTargetReviewPresentation(presentation)}\nType "approve" to confirm this target, "reject" to reject it, "cancel" to stop authoring, or describe the correction in your own words: `)).trim();
     const normalized = answer.toLowerCase();
     if (normalized === 'approve' || normalized === 'reject' || normalized === 'cancel') return normalized;
     return answer ? { kind: 'correction', text: answer } : 'reject';

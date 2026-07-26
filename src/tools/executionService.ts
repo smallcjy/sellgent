@@ -9,6 +9,7 @@ import { assessBlocking } from '../browser/blockingStateDetector.js';
 import { locateElement } from '../skill/locator.js';
 import { BrowserControlCoordinator } from '../browser/browserControlCoordinator.js';
 import { TargetReviewCoordinator, type TargetReviewGrant } from '../authoring/targetReviewCoordinator.js';
+import { buildTargetReviewPresentation, type TargetReviewAction, type TargetReviewPresentation } from '../authoring/targetReviewPresentation.js';
 import type { BrowserDriver } from '../platform/browserDriver.js';
 import { OperationLog, type ActionSource, type OperationLogEntry } from '../logging/operationLog.js';
 import type { Tool, ToolDeps, ToolRegistry } from './registry.js';
@@ -56,7 +57,7 @@ export interface ToolExecutionServiceDeps {
     coordinator: BrowserControlCoordinator;
     registerRun?: (sessionId: string, runId: string) => void;
     targetReview?: TargetReviewCoordinator;
-    askTargetDecision?: (input: { page: string; action: 'click' | 'fill'; target: string }) => Promise<import('../authoring/targetReviewCoordinator.js').TargetReviewDecision>;
+    askTargetDecision?: (presentation: TargetReviewPresentation) => Promise<import('../authoring/targetReviewCoordinator.js').TargetReviewDecision>;
     /** Compatibility adapter for existing non-authoring consumers. */
     askTargetApproval?: (input: { page: string; action: 'click' | 'fill'; target: string }) => Promise<boolean>;
     onTargetCorrection?: (request: ToolExecutionRequest, correction: string) => Promise<void>;
@@ -229,21 +230,30 @@ export class ToolExecutionService {
     const coordinator = this.deps.browser.targetReview;
     const decide = this.deps.browser.askTargetDecision
       ?? (this.deps.browser.askTargetApproval
-        ? async (input: { page: string; action: 'click' | 'fill'; target: string }) => (await this.deps.browser!.askTargetApproval!(input)) ? 'approve' as const : 'reject' as const
+        ? async (presentation: TargetReviewPresentation) => (await this.deps.browser!.askTargetApproval!({
+          page: presentation.pageState,
+          action: presentation.proposedAction === 'Fill a field' ? 'fill' : 'click',
+          target: presentation.target,
+        })) ? 'approve' as const : 'reject' as const
         : undefined);
     const permit = this.deps.toolDeps.browserPermit;
     if (!coordinator || !decide || !permit) return { result: this.result('blocked', 'browser_target_review_unavailable') };
     try {
       const page = await this.deps.browser.session.observe(permit, request.signal);
-      const action = tool.name === 'fill_field' ? 'fill' : 'click';
+      const action: TargetReviewAction = tool.name === 'fill_field' ? 'fill' : 'click';
       const location = await locateElement({ action, description: args.element_description, pageHints: { url_pattern: '*' }, snapshot: { origin: page.origin ?? page.url, refs: { ...page.refs } } });
       if (location.status !== 'found') return { result: this.result('blocked', 'browser_target_unavailable') };
       const target = page.targets?.[location.element.ref];
       if (!target) return { result: this.result('blocked', 'browser_target_identity_unavailable') };
+      const presentation = buildTargetReviewPresentation({
+        pageUrl: page.url,
+        action,
+        target: location.element.name ?? location.element.description,
+      });
       const outcome = await coordinator.review({
         actionId: request.actionId, sessionId: this.deps.browser.session.getSessionId(), browserGeneration: this.deps.browser.session.getGeneration(), target,
         context: { sessionName: this.deps.browser.session.getSessionName(), signal: request.signal },
-        decide: () => decide({ page: page.url, action, target: location.element.name ?? location.element.description }),
+        decide: () => decide(presentation),
       });
       if (outcome.status === 'corrected') {
         await this.deps.browser.onTargetCorrection?.(request, outcome.correction);

@@ -170,6 +170,27 @@ test('browser write preview uses observed page and located target with redacted 
   await rm(setup.dir, { recursive: true, force: true });
 });
 
+test('browser write review passes a complete safe presentation without sensitive URL or fill data', async () => {
+  let presentation: import('../authoring/targetReviewPresentation.js').TargetReviewPresentation | undefined;
+  const driver = new BrowserFake(browserPage({ url: 'https://user:password@shop.example.test/orders/123?email=secret@example.test#token=sentinel' }), browserPage(), browserPage(), browserPage());
+  const setup = await browserService(fillFieldTool, driver);
+  (setup.service as unknown as { deps: { browser: { askTargetDecision: (input: import('../authoring/targetReviewPresentation.js').TargetReviewPresentation) => Promise<import('../authoring/targetReviewCoordinator.js').TargetReviewDecision> } } }).deps.browser.askTargetDecision = async (input) => {
+    presentation = input;
+    return 'approve';
+  };
+  const result = await setup.service.execute(request({ toolName: 'fill_field', rawArguments: { element_description: 'email input', value: 'secret@example.test' } }));
+  assert.equal(result.status, 'executed');
+  assert.ok(presentation);
+  assert.equal(presentation.pageState, 'https://shop.example.test');
+  assert.equal(presentation.proposedAction, 'Fill a field');
+  assert.match(presentation.why, /highlighted target/);
+  assert.equal(presentation.target, 'Email address');
+  assert.equal(presentation.expectedImpact, 'The field value will change.');
+  assert.match(presentation.writeAuthorizationWarning, /separate from write authorization/);
+  const rendered = JSON.stringify(presentation);
+  for (const secret of ['user', 'password', 'orders', '123', 'secret@example.test', 'sentinel']) assert.doesNotMatch(rendered, new RegExp(secret));
+  await rm(setup.dir, { recursive: true, force: true });
+});
 test('browser write denial uses observed preview and does not execute the action', async () => {
   let prompt = '';
   const driver = new BrowserFake(browserPage(), browserPage());
