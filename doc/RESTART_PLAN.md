@@ -5,7 +5,7 @@
 > 重启完成后本文档退休,由 `PRODUCT.md` 接管。
 
 - 创建日期:2026-07-27
-- 当前所处步骤:**Step 3(待开始)**;Step 0、1、2 已完成。Q2 已定案(不留 fork),Q1 仍未定
+- 当前所处步骤:**Step 4(待开始)**;Step 0、1、2、3 已完成。Q2 已定案(不留 fork),Q1 仍未定 —— Step 5 之前必须定
 - 分支:`main`
 
 ---
@@ -326,18 +326,19 @@ Done. Remember this as a shortcut?
 
 ## 7. 未决问题
 
-Q1 不定,Step 3 的闸门分界线定不下来,Step 5 没法收敛。Q2 已在 Step 2 中定案。
+Q1 卡的是 Step 5,不卡 Step 3(见 Step 3 记录)。Q2 已在 Step 2 中定案。
 
 ### Q1:第一组任务集 —— 什么角色、哪个站点、哪 15–20 条任务、每条怎么算成功
 这一条同时定义:
 - 「高度可用」的判据(凭体感判断已经骗过一次,不能再来一次)
 - 感知层要多强(单页表单 vs 多步向导对观察工具要求不同)
-- 闸门分界线里哪些算「重要的事」(这是领域判断,不是通用判断)
 - 简历上那个数字的分母
 
 候选(用户已有环境和 token):**Shopify dev store 店铺运营**。任务如:查某商品当前价格 / 改单个商品价格 / 批量看库存 / 改某商品库存 / 查昨天订单 / 看某订单详情 / 标记订单已发货 / 改商品标题 / 加商品标签 / 下架某商品 …… 凑到 15–20 条,每条写清「怎么算成功」。
 
-**状态:未定。**
+**Step 3 实践修正了原来的一条判断:** 原文写「Q1 不定,闸门分界线定不下来」。不对 —— 闸门的**三分法**(读放行 / 写要卡片 / 未分类拒绝)是结构判断,不含领域知识,Step 3 已用 example.com 验收完成。Q1 真正决定的只是写操作内部的**分档**:哪些从 `confirm` 升级成「要打完整确认词」。这一档现在统一走 `confirm`,等任务集出来再细分,不阻塞任何前置步骤。
+
+**状态:未定。最迟在 Step 5 开工前定。**
 
 ### Q2:vendored Rust fork(`vendor/`)留不留 —— **已定:不留**(2026-07-27)
 
@@ -454,16 +455,43 @@ Q1 不定,Step 3 的闸门分界线定不下来,Step 5 没法收敛。Q2 已在 
 
 **里程碑达成。** → tag `m2-perception`
 
-### Step 3 — 闸门 + 卡片 `TODO`
-依赖 Q1(分界线里哪些算「重要的事」)。
+### Step 3 — 闸门 + 卡片 `DONE`(2026-07-28)
 
-1. 写动词白名单(表驱动样例文件,见 §5)
-2. 一次性批准凭据:签发即绑定目标身份 + 页面状态,用一次即废
-3. 意图卡片 + 浏览器高亮 + 打字纠正回到循环
-4. 审计落盘 → §5 那份可读快照
-5. 不变量清单 ≤15 行(素材来自 386 个旧测试 + `gate.test.ts.disabled`)
+**成功检查(一句话):** 跑一个写操作,卡片显示动作和目标,批准后执行,审计记录 before/after 与批准决定。
 
-**里程碑:改一次真实价格,卡片说清「哪个商品、从多少到多少」,批准后立刻生效,审计能回溯。** → tag `m3-gate`
+**结果:跑到了。** 真实浏览器 + 真实模型,写动词命中 → spinner 停 → 卡片 → 人按 `y` → 执行 → 审计落盘。
+
+**原计划说「依赖 Q1」,这条判断是错的,已作废。** 闸门骨架(凭据类型、卡片格式、审批流)不含任何领域判断,用 example.com 就能验收。Q1 真正卡住的是 Step 5 的分母,以及「哪些写操作要升级成重确认」这一档细分 —— 前者是 Step 5 的前置,后者现在统一走 `confirm`,等任务集出来再分档。**不要为了等 Q1 而空转。**
+
+产出:
+
+| 文件 | 作用 |
+|---|---|
+| `gate/credential.ts` | `ApprovalCredential`:branded type,构造函数只在本模块内。签发即绑定目标身份 + 页面摘要 + before/after,用一次即废 |
+| `gate/confirmation.ts` | 卡片渲染 + 读答案。**不自建 stdin reader**,接受注入的 `AskFn` |
+| `gate/gate.ts` | 探查 → 卡片 → 批准 → `channel.write(argv, credential)`。拒绝时返回给模型的是一句人话,不是状态码 |
+
+`channel.write()` 校验并消费凭据;`kernel/loop.ts` 把 `write_needs_approval` 路由到闸门,并从凭据里取 before/after 写审计。
+
+**§5 第一层(让违规不可表达)在这一步落地:** 「绕过闸门执行写操作」不是被运行时拦住,是**类型上写不出来** —— `channel.write` 要一个 `ApprovalCredential`,而它的构造函数不出 `gate/` 模块。三个原本要写的单元测试变成 0 个。
+
+**过程中修掉的三个体感问题(用户实跑发现):**
+1. **敲的 `y` 看不见,但回车能生效** —— `askConfirmation` 自建了 `readline.createInterface(process.stdin)`,而 CLI 已经把 stdin 设成 raw 模式并挂了常驻 keypress 监听。两个读者抢同一个流:按键被 raw 分发器吃掉,readline 只收到换行。改成走 `cli.ask` → `RawInput.readInline`,和主输入框同一个分发器
+2. **第一次写操作后 CLI 整个卡死** —— 同一个根因的下半段:`rl.close()` 把 stdin 恢复成非 raw 并 pause,此后输入框再也收不到按键。现在没有第二个 reader,stdin 状态始终由 `RawInput` 独占
+3. **spinner 压在卡片上** —— 卡片绘制前调 `cli.stopSpinner()`,问题成为屏幕上最后一行
+
+**顺带修掉一个会击沉整轮的 bug:** `getPageDigest` 原来调 `channel.probe([])`,空 argv 在 `execChannel` 里直接 throw,异常冒到 `runTurn` 的 catch 会把已经批准的那一轮判成 `error`。改成 `probe(['get','url'])` 并用 try/catch 兜住 —— 页面摘要是审计元数据,不是安全检查,读不到不该击沉一个用户已经批准的写操作。
+
+**一处语义改动:** 去掉了 60 秒自动取消。用户被问的是关于自己账号的问题,一个替他们回答的计时器只会答错。Ctrl+C 仍是取消,空回车仍是不批准 —— fail-closed 没变,变的是「谁来回答」。
+
+**未做,滚到后面:**
+- 浏览器里高亮目标元素(原计划第 3 项)。卡片已能说清动作和目标,高亮是体验增量,不是闸门正确性的一部分
+- 打字纠正回到循环(原计划第 3 项)。现在拒绝后模型收到一句人话并自行决定下一步,已经能继续;结构化纠正等真实任务里出现「反复点错」再做
+- 写操作分档(`confirm` vs 重确认)。依赖 Q1,现在统一 `confirm`
+- 轨迹 fixture 的录制与回放。Step 3 原计划里写「产出格式」,但录制器本身属于 Step 4 的闭环产物,那时再定
+- 不变量清单已在 Step 1 落成 `doc/INVARIANTS.md`(15 条),本步未改动
+
+**里程碑达成(以 example.com 而非真实价格验收,理由见上)。** → tag `m3-gate`
 
 ### Step 4 — 闭环 + 归因 `TODO`
 1. 循环接上「再看 → 判断达成」
@@ -492,4 +520,5 @@ Q1 不定,Step 3 的闸门分界线定不下来,Step 5 没法收敛。Q2 已在 
 | 2026-07-27 | Step 0 立地基 | 新增 `PRODUCT.md`(168 行)、重写 `CLAUDE.md`(120→约 140 行)、新增 `dev-loop` + `guard-change` 两个 skill、四个旧流程 skill 移入 `.claude/skills/_archived/`。冷读验证通过 |
 | 2026-07-27 | Step 1 清场 | `src/` 12,975→5,980 行,`legacy/` 收 11,790 行,typecheck 绿。新增 `doc/INVARIANTS.md`(15 条,素材来自旧测试与 `gate.test.ts.disabled`)。`doc/` 30.8k 行归档进 `doc/archive/pre_restart/`。`package.json` 改名 sellgent。`npm start` 暂不可用(Step 2 恢复) |
 | 2026-07-27 | Step 2 通道 + 感知 | 单通道(argv 数组,`shell: false`)+ 读写动词两表 + 未分类拒绝;三个感知能力(结构/读内容/等条件);循环 + CLI· 骨架恢复,`npm start` 可用。**真实浏览器 + 真实模型跑通纯读任务**,审计 4 条记录全为 read、零 gate。`restoreSession` 不再覆盖历史 system prompt。修正自己的分类错误:导航归读(原归写导致纯读任务不可达)。Q2 定案:发布版已带 profile 复用与 CDP attach,fork 不留,submodule + 4 脚本 + 104 MB exe 维护面删除 |
+| 2026-07-28 | Step 3 闸门 + 卡片 | 一次性批准凭据(branded type,构造函数不出 `gate/` → **绕过闸门在类型上写不出来**,§5 第一层落地,3 个单元测试变 0 个);确认卡片 + `channel.write` 校验并消费凭据 + 审计记 before/after。**真实浏览器跑通写操作全程。** 用户实跑发现三个体感问题并修掉,同一根因:`askConfirmation` 自建 readline 与 CLI 的 raw-mode stdin 抢流 → 按键无回显、`rl.close()` 后 CLI 永久卡死;改为注入 `cli.ask`。顺带修 `probe([])` 空 argv throw 会击沉已批准那一轮。去掉 60 秒自动取消(替用户回答只会答错;Ctrl+C / 空回车仍是 fail-closed)。**修正原计划的一条判断:Step 3 不依赖 Q1** —— 三分法是结构判断,Q1 只决定写操作内部分档。滚到后面:元素高亮、结构化纠正、写操作分档、轨迹录制器 |
 
