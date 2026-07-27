@@ -1,7 +1,7 @@
-import type { Channel, ChannelOutcome, WriteAudit } from '../channel/channel.js';
+import type { Channel, ChannelOutcome } from '../channel/channel.js';
 import type { RiskLevel, Decision } from '../logging/operationLog.js';
-import { createCredential, type ApprovalCredential } from './credential.js';
-import { askConfirmation, type WriteIntent } from './confirmation.js';
+import { createCredential } from './credential.js';
+import { askConfirmation, type WriteIntent, type AskFn } from './confirmation.js';
 
 /**
  * The gate: intercepts write operations, shows confirmation cards, issues
@@ -10,8 +10,27 @@ import { askConfirmation, type WriteIntent } from './confirmation.js';
  * "Bypass the gate" cannot be expressed: channel.write() requires a credential,
  * and only the gate can create one.
  */
+export interface GateDeps {
+  channel: Channel;
+  /** Reads the user's answer. Owned by the CLI — see AskFn. */
+  ask: AskFn;
+  /**
+   * Called before the card is drawn, so the surface can clear transient output
+   * (the progress spinner) that would otherwise sit on top of the question.
+   */
+  onBeforeAsk?: () => void;
+}
+
 export class Gate {
-  constructor(private readonly channel: Channel) {}
+  private readonly channel: Channel;
+  private readonly ask: AskFn;
+  private readonly onBeforeAsk: () => void;
+
+  constructor(deps: GateDeps) {
+    this.channel = deps.channel;
+    this.ask = deps.ask;
+    this.onBeforeAsk = deps.onBeforeAsk ?? (() => {});
+  }
 
   /**
    * Request a write operation. Shows confirmation card to the user.
@@ -48,14 +67,19 @@ export class Gate {
       after: probeResult.after,
     };
 
-    // Show confirmation card and wait for user response
-    const decision = await askConfirmation(intent);
+    // Stop the spinner before the card, so the question is the last thing on
+    // screen rather than sitting under a "Working" line that never resolves.
+    this.onBeforeAsk();
+
+    const decision = await askConfirmation(intent, this.ask);
 
     if (decision !== 'approved') {
-      const reason = decision === 'timed_out' ? 'timed out' : 'rejected by user';
       return {
         kind: 'refused',
-        message: `Write ${reason}. The page was not changed.`,
+        reason: 'not_approved',
+        message:
+          'The user did not approve this change, so the page was not touched. ' +
+          'Ask them what to do instead, or propose a different action.',
       };
     }
 
@@ -84,8 +108,6 @@ export class Gate {
     | { ok: true; targetLabel?: string; before: unknown; after?: unknown }
     | { ok: false; reason: string }
   > {
-    const verb = command[0];
-
     // For now, treat all writes uniformly: we don't probe for specific values.
     // The confirmation card will show the verb and args, which is enough for
     // the user to decide.
@@ -104,8 +126,6 @@ export class Gate {
    * Best-effort target description from the command arguments.
    */
   private describeTarget(command: readonly string[]): string | undefined {
-    const verb = command[0];
-
     // agent-browser commands typically follow patterns like:
     //   fill <selector> <value>
     //   click <selector>
@@ -145,21 +165,16 @@ export class Gate {
    * For now, use the page URL as the digest. Future: snapshot hash.
    */
   private async getPageDigest(signal?: AbortSignal): Promise<string> {
-    // probe() with no arguments returns page metadata
-    const outcome = await this.channel.probe([], signal);
-    if (outcome.kind === 'refused') {
+    try {
+      const outcome = await this.channel.probe(['get', 'url'], signal);
+      if (outcome.kind === 'refused') return '(unknown)';
+      const url = outcome.result.stdout.trim();
+      return url || '(unknown)';
+    } catch {
+      // The digest is audit metadata, not a safety check. Failing to read it
+      // must not sink a write the user already approved.
       return '(unknown)';
     }
-
-    // Best effort: extract URL from output
-    const lines = outcome.result.stdout.split('\n');
-    for (const line of lines) {
-      if (line.includes('URL:') || line.includes('url:')) {
-        return line.trim();
-      }
-    }
-
-    return '(page digest unavailable)';
   }
 
   /**
@@ -191,7 +206,7 @@ export class Gate {
    * For now, all writes require user confirmation ('confirm').
    * Future: auto_approve for low-risk reads, double_confirm for destructive.
    */
-  classifyDecision(command: readonly string[]): Decision {
+  classifyDecision(_command: readonly string[]): Decision {
     return 'confirm';
   }
 }

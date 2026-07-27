@@ -79,6 +79,17 @@ export class Cli {
     return res.kind === 'line' ? res.value : '';
   };
 
+  /**
+   * Clear transient output before something else takes the screen.
+   *
+   * The gate calls this before drawing a confirmation card: the spinner writes
+   * over the same line the question is asked on, so a running "Working" line
+   * would sit on top of a prompt that is waiting for an answer.
+   */
+  stopSpinner = (): void => {
+    this.spinner.stop();
+  };
+
   async start(kernel: Kernel, session: Session): Promise<void> {
     await this.loadPersistedHistory();
     console.log(this.banner());

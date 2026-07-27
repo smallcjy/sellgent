@@ -58,7 +58,14 @@ async function main(): Promise<void> {
     ...(config.browser?.headed ? { headed: true } : {}),
   });
 
-  const gate = new Gate(channel);
+  // The gate asks through the CLI's own input reader. It must not open its own
+  // reader on stdin — the CLI holds stdin in raw mode, and a second reader
+  // swallows the keystrokes and leaves the terminal unusable afterwards.
+  const gate = new Gate({
+    channel,
+    ask: cli.ask,
+    onBeforeAsk: cli.stopSpinner,
+  });
 
   const sessionStore = new JsonlSessionStore(config.session.sessionFile);
   const kernel = new Kernel({

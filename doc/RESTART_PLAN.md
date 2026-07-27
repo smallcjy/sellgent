@@ -491,5 +491,5 @@ Q1 不定,Step 3 的闸门分界线定不下来,Step 5 没法收敛。Q2 已在 
 | 2026-07-27 | 讨论 + 本文档 | 理念 / 形态 / 架构 / 流程 / 测试 / 内核取舍 六项已定;Q1、Q2 未定 |
 | 2026-07-27 | Step 0 立地基 | 新增 `PRODUCT.md`(168 行)、重写 `CLAUDE.md`(120→约 140 行)、新增 `dev-loop` + `guard-change` 两个 skill、四个旧流程 skill 移入 `.claude/skills/_archived/`。冷读验证通过 |
 | 2026-07-27 | Step 1 清场 | `src/` 12,975→5,980 行,`legacy/` 收 11,790 行,typecheck 绿。新增 `doc/INVARIANTS.md`(15 条,素材来自旧测试与 `gate.test.ts.disabled`)。`doc/` 30.8k 行归档进 `doc/archive/pre_restart/`。`package.json` 改名 sellgent。`npm start` 暂不可用(Step 2 恢复) |
-| 2026-07-27 | Step 2 通道 + 感知 | 单通道(argv 数组,`shell: false`)+ 读写动词两表 + 未分类拒绝;三个感知能力(结构/读内容/等条件);循环 + CLI 骨架恢复,`npm start` 可用。**真实浏览器 + 真实模型跑通纯读任务**,审计 4 条记录全为 read、零 gate。`restoreSession` 不再覆盖历史 system prompt。修正自己的分类错误:导航归读(原归写导致纯读任务不可达)。Q2 定案:发布版已带 profile 复用与 CDP attach,fork 不留,submodule + 4 脚本 + 104 MB exe 维护面删除 |
+| 2026-07-27 | Step 2 通道 + 感知 | 单通道(argv 数组,`shell: false`)+ 读写动词两表 + 未分类拒绝;三个感知能力(结构/读内容/等条件);循环 + CLI· 骨架恢复,`npm start` 可用。**真实浏览器 + 真实模型跑通纯读任务**,审计 4 条记录全为 read、零 gate。`restoreSession` 不再覆盖历史 system prompt。修正自己的分类错误:导航归读(原归写导致纯读任务不可达)。Q2 定案:发布版已带 profile 复用与 CDP attach,fork 不留,submodule + 4 脚本 + 104 MB exe 维护面删除 |
 

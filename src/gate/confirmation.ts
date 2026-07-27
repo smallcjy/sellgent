@@ -1,5 +1,3 @@
-import * as readline from 'node:readline';
-
 /**
  * What the gate knows about the pending write before asking the user.
  */
@@ -16,54 +14,37 @@ export interface WriteIntent {
   after?: unknown;
 }
 
-export type ConfirmationResult = 'approved' | 'rejected' | 'timed_out';
-
-const APPROVAL_TIMEOUT_MS = 60_000;
+export type ConfirmationResult = 'approved' | 'rejected';
 
 /**
- * Print a confirmation card to stdout and wait for the user's response.
+ * Reads one inline answer from the user.
  *
- * Returns 'approved' / 'rejected' / 'timed_out'. Never throws.
+ * Injected by the runtime rather than built here. The CLI already owns stdin in
+ * raw mode; a second reader on the same stream is what made typed characters
+ * vanish and left the terminal unusable after the first write. There is one
+ * reader, and it belongs to the CLI.
+ *
+ * An empty string means "no answer" — Ctrl+C, EOF, or a bare Enter. All three
+ * are not-approval.
  */
-export async function askConfirmation(intent: WriteIntent): Promise<ConfirmationResult> {
-  const card = renderCard(intent);
-  process.stdout.write('\n' + card + '\n');
+export type AskFn = (prompt: string) => Promise<string>;
 
-  return new Promise((resolve) => {
-    const rl = readline.createInterface({
-      input: process.stdin,
-      output: process.stdout,
-      terminal: false,
-    });
-
-    let answered = false;
-
-    const timer = setTimeout(() => {
-      if (answered) return;
-      answered = true;
-      rl.close();
-      process.stdout.write('\n⏱  No response — action cancelled.\n');
-      resolve('timed_out');
-    }, APPROVAL_TIMEOUT_MS);
-
-    rl.question('  Approve? [y/N] ', (answer) => {
-      if (answered) return;
-      answered = true;
-      clearTimeout(timer);
-      rl.close();
-      const yes = answer.trim().toLowerCase() === 'y';
-      process.stdout.write(yes ? '  ✓ Approved.\n' : '  ✗ Rejected.\n');
-      resolve(yes ? 'approved' : 'rejected');
-    });
-
-    // Handle stdin close (e.g. piped input ends)
-    rl.on('close', () => {
-      if (answered) return;
-      answered = true;
-      clearTimeout(timer);
-      resolve('rejected');
-    });
-  });
+/**
+ * Show the confirmation card and wait for the user's answer.
+ *
+ * Fail-closed: anything other than an explicit "y" is a rejection. There is no
+ * timeout — the user is being asked a question about their own account, and a
+ * clock that answers on their behalf would answer wrong. Ctrl+C cancels.
+ */
+export async function askConfirmation(
+  intent: WriteIntent,
+  ask: AskFn,
+): Promise<ConfirmationResult> {
+  process.stdout.write('\n' + renderCard(intent) + '\n');
+  const answer = await ask('  Approve? [y/N] ');
+  const approved = answer.trim().toLowerCase() === 'y';
+  process.stdout.write(approved ? '  Approved.\n' : '  Not approved.\n');
+  return approved ? 'approved' : 'rejected';
 }
 
 /**
