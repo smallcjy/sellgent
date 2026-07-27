@@ -1,5 +1,11 @@
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, realpath, writeFile } from 'node:fs/promises';
+import { rm } from 'node:fs/promises';
+import { z } from 'zod';
+import { OperationLog } from '../logging/operationLog.js';
+import { ToolExecutionService, type ToolExecutionRequest } from '../tools/executionService.js';
+import { ToolRegistry, type Tool, type ToolDeps } from '../tools/registry.js';
+import { makeLenientPolicy } from '../agent/policy.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -68,6 +74,55 @@ test('fallback needs explicit choice for empty inventory and is blocked after go
   assert.deepEqual(runtime.chooseExecutionMode('fallback', true), { kind: 'blocked', reasonCode: 'governed_state_retained' });
 });
 
+test('production runtime factory is injected, fail-closed, shares task lineage, and never replays unknown writes', async () => {
+  const ws = await scope('task-1');
+  await writeFile(join(ws.sources, 'facts.txt'), 'facts-v1');
+  const log = new OperationLog(join(ws.root, 'operations.jsonl'));
+  const runtime = new TaskGovernanceRuntime({ newTaskId: () => 'task-1', log });
+  runtime.openWorkspace(ws.scope);
+  await runtime.refreshWorkspace();
+  const decision = runtime.recordValueDecisions([{ semanticInputId: 'value', expectedRevision: 0, decision: 'supply', value: 'approved' }], { kind: 'current_user', actorId: 'user-1' })[0];
+  assert.equal(decision.ok, true);
+  const decisionRecord = decision.ok ? decision.record : undefined;
+  let handlerCalls = 0;
+  const tool: Tool<Record<string, never>> = { name: 'write', description: 'Write', kind: 'write', baseRisk: 'medium', jsonSchema: {}, argsSchema: z.object({}), loadSubject: async () => ({ kind: 'browser', page: { origin: 'https://example.test', path: '/' }, element: { description: 'Target' } }), handler: async () => { handlerCalls++; throw new (await import('../platform/writeOutcome.js')).UnknownWriteError('outcome unknown'); } };
+  const registry = new ToolRegistry(); registry.register(tool);
+  const governance = runtime.createExecutionRuntime(true);
+  const service = new ToolExecutionService({ registry, toolDeps: { product: { get: async () => null }, order: {} } as unknown as ToolDeps, policy: makeLenientPolicy(), thresholds: { priceDropHighPct: .5, priceDropGatePct: .7, stockChangeHighPct: .5 }, ask: async () => 'yes', log, control: { authorize: () => ({ ok: true }) }, governance });
+  const base: ToolExecutionRequest = { actionId: 'action-1', runId: 'run-1', source: { kind: 'conversation', goalDigest: 'goal' }, rawInstructionDigest: 'instruction', toolCallId: 'call-1', toolName: 'write', rawArguments: {} };
+  const missing = await service.execute(base);
+  assert.equal(missing.status, 'unresolved'); assert.equal(handlerCalls, 0);
+  const governedAction = { semanticAction: 'update', semanticTarget: 'Target', valueBindings: [{ semanticInputId: 'value', valueDecisionId: decisionRecord!.artifactId, valueDecisionRevision: decisionRecord!.revision }], expectedEffect: { kind: 'object_status_equals' as const, objectIdentity: 'target', status: 'approved' }, verification: { kind: 'object_status_equals' as const } };
+  const first = await service.execute({ ...base, governedAction });
+  assert.equal(first.status, 'unknown'); assert.equal(handlerCalls, 1);
+  const records = await log.load();
+  const intent = records.find(record => record.recordType === 'action_intent');
+  assert.equal(intent?.recordType === 'action_intent' && intent.taskId, runtime.taskId);
+  assert.deepEqual(intent?.recordType === 'action_intent' && intent.lineage.valueDecisionRefs, [{ artifactId: decisionRecord!.artifactId, revision: decisionRecord!.revision }]);
+  assert.deepEqual(records.filter(record => record.recordType !== undefined && ['action_intent', 'action_attempt', 'verification_evidence', 'governed_terminal'].includes(record.recordType)).map(record => record.recordType), ['action_intent', 'action_attempt', 'verification_evidence', 'governed_terminal']);
+  assert.equal(handlerCalls, 1, 'unknown outcome must not replay inside the service');
+  await rm(ws.root, { recursive: true, force: true });
+});
+
+test('source change propagates stale before binding and causes zero writes', async () => {
+  const ws = await scope('task-1');
+  const sourcePath = join(ws.sources, 'facts.txt');
+  await writeFile(sourcePath, 'facts-v1');
+  const log = new OperationLog(join(ws.root, 'operations.jsonl'));
+  const runtime = new TaskGovernanceRuntime({ newTaskId: () => 'task-1', log });
+  runtime.openWorkspace(ws.scope); await runtime.refreshWorkspace();
+  const governed = runtime.createExecutionRuntime(true);
+  await governed.refresh({ actionId: 'seed', runId: 'seed', source: { kind: 'conversation', goalDigest: 'g' }, rawInstructionDigest: 'i', toolCallId: 'c', toolName: 'write', rawArguments: {} });
+  await governed.propagateStale({ actionId: 'seed', runId: 'seed', source: { kind: 'conversation', goalDigest: 'g' }, rawInstructionDigest: 'i', toolCallId: 'c', toolName: 'write', rawArguments: {} });
+  const sourceRef = runtime.currentSourceArtifactRefs()[0];
+  const decision = runtime.recordValueDecisions([{ semanticInputId: 'value', expectedRevision: 0, decision: 'supply', value: 'approved', dependencies: [sourceRef] }], { kind: 'current_user', actorId: 'user-1' })[0];
+  assert.equal(decision.ok, true);
+  await writeFile(sourcePath, 'facts-v2');
+  const refreshed = await governed.refresh({ actionId: 'a', runId: 'r', source: { kind: 'conversation', goalDigest: 'g' }, rawInstructionDigest: 'i', toolCallId: 'c', toolName: 'write', rawArguments: {} }); assert.equal(refreshed.ok, true);
+  await governed.propagateStale({ actionId: 'a', runId: 'r', source: { kind: 'conversation', goalDigest: 'g' }, rawInstructionDigest: 'i', toolCallId: 'c', toolName: 'write', rawArguments: {} });
+  assert.equal(runtime.graph.current('value', 'value_decision'), undefined);
+  await rm(ws.root, { recursive: true, force: true });
+});
 test('workspace disabled and unselected retain the v0.8 path without artifacts', () => {
   const runtime = new TaskGovernanceRuntime({ newTaskId: () => 'task-1' });
   assert.deepEqual(runtime.chooseExecutionMode(undefined, false), { kind: 'v0_8', reasonCode: 'workspace_disabled' });

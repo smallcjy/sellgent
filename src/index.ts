@@ -200,6 +200,7 @@ async function main(): Promise<void> {
       executionService,
       authoringService,
       browserSession,
+      browserDriver,
       runtimeInputChannel,
       workspaceEnabled: config.workspace.enabled,
     },

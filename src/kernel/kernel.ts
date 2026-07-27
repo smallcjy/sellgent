@@ -54,6 +54,8 @@ export interface KernelDeps {
   authoringService?: SkillAuthoringService;
   /** Optional browser task owned by this process. */
   browserSession?: BrowserSessionManager;
+  /** Managed browser driver used by production governed verification. */
+  browserDriver?: import('../platform/browserDriver.js').BrowserDriver;
   /** Process-local channel whose sensitive values are disposed on task close. */
   runtimeInputChannel?: EphemeralRuntimeInputChannel;
   /** Workspace is opt-in; disabled mode keeps the v0.8 conversational path. */
@@ -190,6 +192,9 @@ export function createKernel(
   // 未注入 trace 时用 no-op 实现，保证 Agent / RollbackService 拿到的 trace 恒非空
   const trace = deps.trace ?? new NoopTraceSink();
 
+  const taskRuntime = new TaskGovernanceRuntime({ runtimeInputChannel: deps.runtimeInputChannel, log: deps.log, browserSession: deps.browserSession, browserDriver: deps.browserDriver });
+  if (deps.executionService) deps.executionService.attachGovernance(taskRuntime.createExecutionRuntime(deps.workspaceEnabled ?? false));
+
   const agent = new Agent({
     llm: deps.llm,
     registry: deps.registry,
@@ -230,7 +235,7 @@ export function createKernel(
     deps.sessionStore,
     deps.browserSession,
     deps.authoringService,
-    new TaskGovernanceRuntime({ runtimeInputChannel: deps.runtimeInputChannel }),
+    taskRuntime,
     deps.workspaceEnabled ?? false,
   );
 }

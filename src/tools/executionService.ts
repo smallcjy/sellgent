@@ -13,9 +13,9 @@ import { buildTargetReviewPresentation, type TargetReviewAction, type TargetRevi
 import type { AuthoringOutcome } from '../authoring/skillAuthoringService.js';
 import type { BrowserDriver } from '../platform/browserDriver.js';
 import { randomUUID } from 'node:crypto';
-import { GovernedOperationLedger, OperationLog, type ActionSource, type OperationLogEntry } from '../logging/operationLog.js';
-import type { BoundGovernedAction } from '../governance/actionBinder.js';
-import type { ActionAttempt, GovernedTerminalOutcome, VerificationEvidence } from '../governance/lineage.js';
+import { GovernedOperationLedger, OperationLog, type ActionSource, type OperationLogEntry, type ActionIntentAppendResult, type GovernedCloseResult } from '../logging/operationLog.js';
+import type { BoundGovernedAction, GovernedSemanticActionInput } from '../governance/actionBinder.js';
+import type { ActionAttempt, ActionIntent, GovernedTerminalOutcome, StagedLineageCommit, VerificationEvidence } from '../governance/lineage.js';
 import type { Tool, ToolDeps, ToolRegistry } from './registry.js';
 
 export interface ToolExecutionRequest {
@@ -26,6 +26,7 @@ export interface ToolExecutionRequest {
   toolCallId: string;
   toolName: string;
   rawArguments: string | unknown;
+  governedAction?: GovernedSemanticActionInput;
   browserPermit?: BrowserCommandPermit;
   approvedBrowserTarget?: { action: 'click' | 'fill'; fingerprint: string };
   targetReviewGrant?: TargetReviewGrant;
@@ -50,8 +51,10 @@ export interface ToolExecutionControl {
   ): Promise<ToolExecutionResult | { ok: true }> | ToolExecutionResult | { ok: true };
 }
 
-/** Optional CP7 control plane. Omission preserves v0.8 execution behavior. */
+/** Production governance control plane. Active workspaces fail closed when semantic context is absent. */
 export interface GovernedExecutionRuntime {
+  mode?(): 'legacy' | 'governed' | 'blocked';
+  readonly requiresSemanticContext?: boolean;
   refresh(request: ToolExecutionRequest): Promise<{ ok: true } | { ok: false; result: ToolExecutionResult }>;
   propagateStale(request: ToolExecutionRequest): Promise<void>;
   bind(request: ToolExecutionRequest, tool: Tool<any>, args: unknown): Promise<BoundGovernedAction>;
@@ -60,6 +63,10 @@ export interface GovernedExecutionRuntime {
   revalidate(binding: BoundGovernedAction, request: ToolExecutionRequest): Promise<BoundGovernedAction>;
   verify(input: { request: ToolExecutionRequest; tool: Tool<any>; binding: BoundGovernedAction; attempt: ActionAttempt }): Promise<{ evidence: VerificationEvidence; outcome: GovernedTerminalOutcome }>;
   lineage(binding: BoundGovernedAction, targetReviewId: string, gateDecisionId: string, writeAuthorizationId: string): import('../governance/lineage.js').GovernanceLineageRefs;
+  appendActionIntent?(input: import('../logging/operationLog.js').AppendActionIntentInput): Promise<ActionIntentAppendResult>;
+  stageComplete?(intent: ActionIntent, attempt: ActionAttempt, evidence: VerificationEvidence, outcome: GovernedTerminalOutcome): StagedLineageCommit;
+  appendStaged?(staged: StagedLineageCommit): Promise<GovernedCloseResult>;
+  invalidateControl?(): void;
 }
 
 export interface ToolExecutionServiceDeps {
@@ -87,7 +94,16 @@ export interface ToolExecutionServiceDeps {
 }
 
 export class ToolExecutionService {
-  constructor(private readonly deps: ToolExecutionServiceDeps) {}
+  private governance?: GovernedExecutionRuntime;
+
+  constructor(private readonly deps: ToolExecutionServiceDeps) {
+    this.governance = deps.governance;
+  }
+
+  attachGovernance(runtime: GovernedExecutionRuntime): void {
+    if (this.governance && this.governance !== runtime) throw new Error('Governed execution runtime is already attached.');
+    this.governance = runtime;
+  }
 
   async execute(request: ToolExecutionRequest): Promise<ToolExecutionResult>;
   async execute(requests: ToolExecutionRequest[]): Promise<ToolExecutionResult[]>;
@@ -104,8 +120,14 @@ export class ToolExecutionService {
     const prepared = this.prepare(request);
     if ('result' in prepared) return this.terminal(request, prepared.result);
 
-    if (prepared.tool.kind !== 'read' && this.deps.governance) {
-      return this.executeGovernedWrite(request, prepared.tool, prepared.args, this.deps.governance);
+    const governance = this.deps.governance ?? this.governance;
+    if (prepared.tool.kind !== 'read' && governance) {
+      const mode = governance.mode?.() ?? 'governed';
+      if (mode === 'blocked') return this.terminal(request, { status: 'recovery_required', reason: 'control_state_invalid', detail: 'Governed execution control is invalid.', content: 'Governed execution control is invalid. Start a new action cycle.' });
+      if (mode === 'governed') {
+        if (governance.requiresSemanticContext && !request.governedAction) return this.terminal(request, { status: 'unresolved', reason: 'governed_action_context_required', semanticInputIds: [], content: 'A governed semantic action is required for writes in the active Workspace.' });
+        return this.executeGovernedWrite(request, prepared.tool, prepared.args, governance);
+      }
     }
 
     const browserPrepared = await this.prepareBrowser(request, prepared.tool);
@@ -150,6 +172,7 @@ export class ToolExecutionService {
   }
 
   private async executeGovernedWrite(request: ToolExecutionRequest, tool: Tool<any>, args: any, governance: GovernedExecutionRuntime): Promise<ToolExecutionResult> {
+    const ledger: GovernedLedgerRuntime = hasGovernedLedger(governance) ? governance : new GovernedOperationLedger(this.deps.log);
     const refreshed = await governance.refresh(request);
     if (!refreshed.ok) return refreshed.result;
     try { await governance.propagateStale(request); }
@@ -185,7 +208,6 @@ export class ToolExecutionService {
       try { binding = await governance.revalidate(binding, request); }
       catch (error) { return this.governedPreIntentFailure(error); }
 
-      const ledger = new GovernedOperationLedger(this.deps.log);
       const targetReviewId = request.targetReviewGrant?.targetReviewId ?? `target:none:${request.actionId}`;
       const gateDecisionId = `gate:${request.actionId}:${gate.effectiveRisk}:${gate.decision}`;
       const writeAuthorizationId = `authorization:${request.actionId}:${decision}`;
@@ -208,10 +230,17 @@ export class ToolExecutionService {
         attempt = { recordType: 'action_attempt', attemptId: randomUUID(), intentId: intentResult.intent.intentId, actionId: request.actionId, taskId: binding.context.taskId,
           transportStatus: error instanceof UnknownWriteError ? 'unknown' : 'known_failed', mayHaveChangedExternalState: error instanceof UnknownWriteError, reasonCode: error instanceof Error ? error.message : 'handler_failed' };
       }
-      const verified = attempt.transportStatus === 'issued'
-        ? await governance.verify({ request, tool, binding, attempt })
-        : governedTransportResult(attempt);
+      let verified: { evidence: VerificationEvidence; outcome: GovernedTerminalOutcome };
+      if (attempt.transportStatus === 'issued') {
+        try { verified = await governance.verify({ request, tool, binding, attempt }); }
+        catch { verified = indeterminateVerification(attempt, 'verification_unavailable'); }
+      } else verified = governedTransportResult(attempt);
+      if (verified.outcome.status === 'recovery_required') {
+        governance.invalidateControl?.();
+        return governedResult(verified.outcome);
+      }
       const close = await ledger.appendStaged(ledger.stageComplete(intentResult.intent, attempt, verified.evidence, verified.outcome));
+      if (!close.ok && close.outcome.status === 'recovery_required') governance.invalidateControl?.();
       // Handler completion is only an attempt fact; the derived browser completion below
       // is emitted only after the governed verifier returned externally satisfied evidence.
       return withBrowserOutcome(governedResult(close.outcome), tool);
@@ -482,6 +511,24 @@ export class ToolExecutionService {
     });
     return result;
   }
+}
+
+interface GovernedLedgerRuntime {
+  appendActionIntent(input: import('../logging/operationLog.js').AppendActionIntentInput): Promise<ActionIntentAppendResult>;
+  stageComplete(intent: ActionIntent, attempt: ActionAttempt, evidence: VerificationEvidence, outcome: GovernedTerminalOutcome): StagedLineageCommit;
+  appendStaged(staged: StagedLineageCommit): Promise<GovernedCloseResult>;
+}
+
+function hasGovernedLedger(runtime: GovernedExecutionRuntime): runtime is GovernedExecutionRuntime & GovernedLedgerRuntime {
+  return typeof runtime.appendActionIntent === 'function' && typeof runtime.stageComplete === 'function' && typeof runtime.appendStaged === 'function';
+}
+
+function indeterminateVerification(attempt: ActionAttempt, reasonCode: string): { evidence: VerificationEvidence; outcome: GovernedTerminalOutcome } {
+  const evidence: VerificationEvidence = {
+    recordType: 'verification_evidence', evidenceId: randomUUID(), intentId: attempt.intentId, attemptId: attempt.attemptId,
+    actionId: attempt.actionId, taskId: attempt.taskId, verdict: 'indeterminate', reasonCode,
+  };
+  return { evidence, outcome: { status: 'unknown', actionId: attempt.actionId, reasonCode } };
 }
 
 function governedTransportResult(attempt: ActionAttempt): { evidence: VerificationEvidence; outcome: GovernedTerminalOutcome } {
