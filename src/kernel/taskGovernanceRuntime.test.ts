@@ -12,8 +12,16 @@ import { test } from 'node:test';
 import { InMemoryEphemeralRuntimeInputChannel } from '../authoring/ephemeralRuntimeInputChannel.js';
 import { TaskGovernanceRuntime } from './taskGovernanceRuntime.js';
 import type { WorkspaceScope } from '../workspace/types.js';
+import { MemoryTraceSink } from '../trace/sinks.js';
+import type { BrowserDriver, PageObservation } from '../platform/browserDriver.js';
+import { BrowserSessionManager } from '../browser/browserSessionManager.js';
+import { BrowserControlCoordinator } from '../browser/browserControlCoordinator.js';
+import { TargetReviewCoordinator } from '../authoring/targetReviewCoordinator.js';
+import { EventEmitter } from 'node:events';
+import type { ChildProcess } from 'node:child_process';
+import type { OwnedChrome } from '../browser/chromeLauncher.js';
 
-async function scope(taskId: string) {
+async function scope(taskId: string, withRuleMaterial = true) {
   const root = await mkdtemp(join(tmpdir(), 'sellgent-task-runtime-'));
   const sources = join(root, 'facts');
   const rules = join(root, 'rules');
@@ -21,6 +29,7 @@ async function scope(taskId: string) {
   const output = join(root, 'output');
   const control = join(root, 'control');
   await Promise.all([sources, rules, proposals, output, control].map(path => mkdir(path)));
+  if (withRuleMaterial) await writeFile(join(rules, 'default-rules.txt'), 'default explicitly mapped rule material');
   const canonicalRoot = await realpath(root);
   const canonicalSources = await realpath(sources);
   const canonicalRules = await realpath(rules);
@@ -65,31 +74,34 @@ test('late refresh cannot publish after task cancellation', async () => {
 
 test('fallback needs explicit choice for empty inventory and is blocked after governed planning', async () => {
   const runtime = new TaskGovernanceRuntime({ newTaskId: () => 'task-1' });
-  const ws = await scope('task-1');
+  const ws = await scope('task-1', false);
   runtime.openWorkspace(ws.scope);
   await runtime.refreshWorkspace();
-  assert.deepEqual(runtime.chooseExecutionMode(undefined, true), { kind: 'blocked', reasonCode: 'fallback_choice_required' });
-  assert.deepEqual(runtime.chooseExecutionMode('fallback', true), { kind: 'v0_8_visible_fallback', reasonCode: 'explicit_empty_or_failed_inventory', legacyArtifacts: [] });
+  assert.deepEqual(runtime.chooseExecutionMode(undefined, true), { kind: 'blocked', reasonCode: 'control_state_invalid' });
+  await Promise.all([writeFile(join(ws.root, 'rules', 'rules.txt'), 'rules'), writeFile(join(ws.sources, 'facts.txt'), 'facts')]);
+  await runtime.refreshWorkspace();
   await runtime.buildOrRefreshInputPlan([{
     semanticInputId: 'target', semanticName: 'Target', purpose: 'Select target',
     resolutionType: 'missing', sourceRefs: [], dependencyRefs: [], responsibleActor: 'current_user',
     status: 'unresolved', revision: 0, sensitivity: 'ordinary', anomalies: ['missing'],
   }]);
-  assert.deepEqual(runtime.chooseExecutionMode('fallback', true), { kind: 'blocked', reasonCode: 'governed_state_retained' });
+  assert.deepEqual(runtime.chooseExecutionMode('fallback', true), { kind: 'blocked', reasonCode: 'control_state_invalid' });
 });
 
 test('runtime mode honors permitted fallback and close never restores blocked legacy', async () => {
-  const empty = await scope('task-empty');
+  const empty = await scope('task-empty', false);
   const emptyRuntime = new TaskGovernanceRuntime({ newTaskId: () => 'task-empty', log: new OperationLog(join(empty.root, 'ops.jsonl')) });
   emptyRuntime.openWorkspace(empty.scope); await emptyRuntime.refreshWorkspace(); emptyRuntime.chooseFallback();
   const permitted = emptyRuntime.createExecutionRuntime(true);
-  assert.equal(permitted.mode?.(), 'legacy');
+  assert.equal(permitted.mode?.(), 'blocked');
   emptyRuntime.close();
-  assert.equal(permitted.mode?.(), 'legacy');
+  assert.equal(permitted.mode?.(), 'blocked');
 
   const ws = await scope('task-retained');
   const retained = new TaskGovernanceRuntime({ newTaskId: () => 'task-retained', log: new OperationLog(join(ws.root, 'ops.jsonl')) });
   retained.openWorkspace(ws.scope); await retained.refreshWorkspace();
+  await writeFile(join(ws.sources, 'facts.txt'), 'facts');
+  await retained.refreshWorkspace();
   await retained.buildOrRefreshInputPlan([{ semanticInputId: 'target', semanticName: 'Target', purpose: 'Target', resolutionType: 'missing', sourceRefs: [], dependencyRefs: [], responsibleActor: 'current_user', status: 'unresolved', revision: 0, sensitivity: 'ordinary', anomalies: ['missing'] }]);
   const blocked = retained.createExecutionRuntime(true);
   assert.equal(blocked.mode?.(), 'blocked');
@@ -189,6 +201,50 @@ test('production runtime factory is injected, fail-closed, shares task lineage, 
   assert.deepEqual(intent?.recordType === 'action_intent' && intent.lineage.valueDecisionRefs, [{ artifactId: decisionRecord!.artifactId, revision: decisionRecord!.revision }]);
   assert.deepEqual(records.filter(record => record.recordType !== undefined && ['action_intent', 'action_attempt', 'verification_evidence', 'governed_terminal'].includes(record.recordType)).map(record => record.recordType), ['action_intent', 'action_attempt', 'verification_evidence', 'governed_terminal']);
   assert.equal(handlerCalls, 1, 'unknown outcome must not replay inside the service');
+  await rm(ws.root, { recursive: true, force: true });
+});
+
+test('sensitive governed execution injects the transient probe exactly once without emitting it', async () => {
+  const ws = await scope('task-sensitive');
+  await writeFile(join(ws.sources, 'facts.txt'), 'facts');
+  const probe = 'SENSITIVE-EXECUTION-PROBE-2d8c';
+  const channel = new InMemoryEphemeralRuntimeInputChannel(async () => probe);
+  const log = new OperationLog(join(ws.root, 'control', 'sensitive-operations.jsonl'));
+  let generatorRequests = 0;
+  const runtime = new TaskGovernanceRuntime({
+    newTaskId: () => 'task-sensitive', log, runtimeInputChannel: channel,
+    inputPlanGenerator: { async generate(context) { generatorRequests++; assert.doesNotMatch(JSON.stringify(context), new RegExp(probe)); return []; } },
+  });
+  runtime.openWorkspace(ws.scope); await runtime.refreshWorkspace(); await runtime.buildOrRefreshInputPlan();
+  const ref = await channel.request({ name: 'sensitive_value', purpose: 'one-time governed probe', sensitivity: 'personal_or_business' });
+  const decision = runtime.recordValueDecisions([{ semanticInputId: 'sensitive_value', expectedRevision: 0, decision: 'supply', sensitivity: 'secret', transientValueRef: ref.opaqueId }], { kind: 'current_user', actorId: 'user' })[0];
+  assert.equal(decision.ok, true);
+  const pages: PageObservation[] = [];
+  let filledValue: string | undefined;
+  const page = (): PageObservation => ({ complete: true, url: 'https://shop.example.test/form', refs: { email: { role: 'textbox', name: 'Email address', value: filledValue } }, targets: { email: { observationId: 'observation-1', documentGeneration: 'document-1', nodeIdentity: 'email', targetToken: 'target-email', semanticFingerprint: 'email', pageDigest: 'page' } } });
+  class ProbeDriver implements BrowserDriver {
+    fills: string[] = [];
+    async connect(): Promise<void> {} async getConnectedEndpoint() { return { port: 45678, browserPath: '/devtools/browser/owned' }; }
+    async observe() { const observed = page(); pages.push(observed); return observed; }
+    async highlightTarget() { return { handle: 'highlight' }; } async clearHighlight() { return 'cleared' as const; }
+    async open() { return { status: 'executed' as const }; } async click() { return { status: 'executed' as const }; }
+    async fill(_ref: string, value: string) { this.fills.push(value); return { status: 'executed' as const }; } async disconnect(): Promise<void> {}
+  }
+  const driver = new ProbeDriver(); const process = new EventEmitter() as ChildProcess;
+  Object.assign(process, { pid: 42, exitCode: null, killed: false });
+  const owned: OwnedChrome = { instanceId: 'owned', process, pid: 42, profileDir: 'profile', endpoint: { port: 45678, browserPath: '/devtools/browser/owned' } };
+  const session = new BrowserSessionManager({ driver, dependencies: { launcher: async () => owned, cleanup: async () => {}, randomId: () => 'session-sensitive' } });
+  (runtime as unknown as { deps: { browserSession: BrowserSessionManager; browserDriver: BrowserDriver } }).deps.browserSession = session;
+  (runtime as unknown as { deps: { browserSession: BrowserSessionManager; browserDriver: BrowserDriver } }).deps.browserDriver = driver;
+  const trace = new MemoryTraceSink(); const registry = new ToolRegistry(); let handlerCalls = 0;
+  const tool: Tool<{ element_description: string; value?: string }> = { name: 'fill_field', description: 'Fill', kind: 'page_write', baseRisk: 'high', jsonSchema: {}, argsSchema: z.object({ element_description: z.string(), value: z.string().optional() }), handler: async (args, deps) => { handlerCalls++; await deps.browser!.fill('email', args.value!, deps.browserContext!); return { success: true }; } };
+  registry.register(tool);
+  const service = new ToolExecutionService({ registry, toolDeps: { product: { get: async () => null }, order: {} } as unknown as ToolDeps, policy: makeLenientPolicy(), thresholds: { priceDropHighPct: .5, priceDropGatePct: .7, stockChangeHighPct: .5 }, ask: async () => 'yes', log, control: { authorize: () => ({ ok: true }) }, governance: runtime.createExecutionRuntime(true), trace, browser: { session, driver, coordinator: new BrowserControlCoordinator(session, { decisionSource: { waitForDecision: async () => 'resume' } }), targetReview: new TargetReviewCoordinator(driver), askTargetApproval: async () => true } });
+  const record = decision.ok ? decision.record : undefined;
+  const result = await service.execute({ actionId: 'sensitive-action', runId: 'run', source: { kind: 'conversation', goalDigest: 'goal' }, rawInstructionDigest: 'safe instruction', toolCallId: 'call', toolName: 'fill_field', rawArguments: { element_description: 'email input' }, governedAction: { semanticAction: 'fill', semanticTarget: 'email input', valueBindings: [{ semanticInputId: 'sensitive_value', valueDecisionId: record!.artifactId, valueDecisionRevision: record!.revision }], expectedEffect: { kind: 'field_value_equals', semanticTarget: 'email input', expectedValueRef: { semanticInputId: 'sensitive_value', valueDecisionId: record!.artifactId, valueDecisionRevision: record!.revision } }, verification: { kind: 'field_value_equals' } } });
+  assert.equal(result.status, 'unknown', JSON.stringify(result));
+  const sinks = [JSON.stringify(await log.load()), JSON.stringify(trace.events), JSON.stringify(runtime.currentInputPlan), JSON.stringify(pages.map(snapshot => ({ url: snapshot.url, refs: snapshot.refs })))];
+  for (const sink of sinks) assert.doesNotMatch(sink, new RegExp(probe));
   await rm(ws.root, { recursive: true, force: true });
 });
 

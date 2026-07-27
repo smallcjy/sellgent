@@ -83,11 +83,11 @@ export async function refreshInventory(scope: WorkspaceScope, previous?: Invento
     }));
     const paths = (await Promise.all(roots.map(root => filesBelow(scope, root)))).flat();
     const sources = await Promise.all(paths.map(path => snapshot(scope, path)));
+    const missingRole = [...roles].find(role => !sources.some(source => source.materialRole === role));
+    if (missingRole) return { status: 'unreadable', reasonCode: `material_region_unreadable:${missingRole}` };
     const ordered = sources.sort((left, right) => left.canonicalPath.localeCompare(right.canonicalPath));
     const generation = nextGeneration(previous);
-    return ordered.length === 0
-      ? { status: 'valid_empty', generation, sources: [] }
-      : { status: 'ready', generation, sources: ordered };
+    return { status: 'ready', generation, sources: ordered };
   } catch (error) {
     return failureFor(error);
   }

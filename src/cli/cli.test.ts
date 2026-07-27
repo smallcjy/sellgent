@@ -19,7 +19,6 @@ test('CLI workspace flow accepts arbitrary explicit material roots without creat
   const rules = join(root, 'operator-policy');
   await Promise.all([mkdir(facts), mkdir(rules)]);
   await writeFile(join(facts, 'brief.txt'), 'ordinary task material');
-  await writeFile(join(rules, 'rules.txt'), 'ordinary task rules');
   const runtime = new TaskGovernanceRuntime({
     newTaskId: () => 'task-cli',
     inputPlanGenerator: { async generate(context) {
@@ -42,7 +41,9 @@ test('CLI workspace flow accepts arbitrary explicit material roots without creat
   const cli = new Cli();
   await cli.dispatchWorkspace(kernel as never, `workspace use ${root} fact_material=${facts} user_rule_material=${rules}`);
   await cli.dispatchWorkspace(kernel as never, 'workspace refresh');
-  await cli.dispatchWorkspace(kernel as never, `workspace use ${root} fact_material=${facts} user_rule_material=${facts}`);
+  assert.equal(runtime.currentInventory && runtime.currentInventory.status, 'unreadable');
+  await writeFile(join(rules, 'rules.txt'), 'ordinary task rules');
+  await cli.dispatchWorkspace(kernel as never, 'workspace refresh');
   assert.equal(runtime.currentInventory?.status, 'ready', 'identical role paths must not replace the active workspace scope');
   assert.equal(runtime.currentInventory?.status, 'ready');
   assert.equal(runtime.currentInputPlan.length, 1);

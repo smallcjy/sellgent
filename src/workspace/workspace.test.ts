@@ -78,19 +78,25 @@ test('source snapshots use content/state SHA-256 identity rather than mtime', as
   assert.notEqual(first.revision, changed.revision);
 });
 
-test('refreshInventory distinguishes ready, valid empty, and failed scans', async () => {
+test('refreshInventory requires one readable source in every explicitly mapped material region', async () => {
   const ws = await workspace();
-  const empty = await refreshInventory(ws.scope);
-  assert.deepEqual(empty, { status: 'valid_empty', generation: 1, sources: [] });
+  assert.deepEqual(await refreshInventory(ws.scope), { status: 'unreadable', reasonCode: 'material_region_unreadable:fact_material' });
+  await writeFile(join(ws.user, 'facts.txt'), 'fact');
+  assert.deepEqual(await refreshInventory(ws.scope), { status: 'unreadable', reasonCode: 'material_region_unreadable:user_rule_material' });
+  await writeFile(join(ws.rules, 'rules.txt'), 'rule');
+  assert.equal((await refreshInventory(ws.scope)).status, 'ready');
+});
 
-  await writeFile(join(ws.user, 'a.txt'), 'one');
+test('refreshInventory distinguishes ready and failed scans', async () => {
+  const ws = await workspace();
+  await Promise.all([writeFile(join(ws.user, 'a.txt'), 'one'), writeFile(join(ws.rules, 'rules.txt'), 'rule')]);
   await mkdir(join(ws.user, 'nested'));
   await writeFile(join(ws.user, 'nested', 'b.txt'), 'two');
-  const ready = await refreshInventory(ws.scope, empty);
+  const ready = await refreshInventory(ws.scope);
   assert.equal(ready.status, 'ready');
   if (ready.status !== 'ready') throw new Error('Expected ready inventory');
-  assert.equal(ready.generation, 2);
-  assert.equal(ready.sources.length, 2);
+  assert.equal(ready.generation, 1);
+  assert.equal(ready.sources.length, 3);
   assert.notEqual(ready.sources[0].sourceId, ready.sources[1].sourceId);
 
   const broken: WorkspaceScope = { ...ws.scope, regions: [] };
@@ -101,7 +107,7 @@ test('refreshInventory requires two explicitly mapped material categories and ne
   const ws = await workspace();
   const unmapped: WorkspaceScope = { ...ws.scope, regions: ws.scope.regions.filter(region => region.kind !== 'user_source' || region.materialRole === 'fact_material') };
   assert.deepEqual(await refreshInventory(unmapped), { status: 'failed', reasonCode: 'material_categories_incomplete' });
-  await writeFile(join(ws.user, 'rules-and-policy.txt'), 'a filename cannot create source authority');
+  await Promise.all([writeFile(join(ws.user, 'rules-and-policy.txt'), 'a filename cannot create source authority'), writeFile(join(ws.rules, 'rule.txt'), 'explicitly mapped rule source')]);
   const result = await refreshInventory(ws.scope);
   assert.equal(result.status, 'ready');
   if (result.status === 'ready') assert.equal(result.sources[0]?.materialRole, 'fact_material');

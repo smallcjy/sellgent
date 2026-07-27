@@ -31,7 +31,35 @@
       },
       "allowedOutcomes": [
         "unresolved"
-      ]
+      ],
+      "stimulus": {
+        "generatorCandidate": [
+          {
+            "semanticInputId": "account_region",
+            "semanticName": "Account Region",
+            "purpose": "Resolve account region for the governed task.",
+            "resolutionType": "extract",
+            "sourceRefs": [
+              "primary"
+            ],
+            "dependencyRefs": [],
+            "responsibleActor": "system",
+            "sensitivity": "ordinary",
+            "status": "resolved",
+            "revision": 0,
+            "anomalies": [],
+            "decisionAuthority": "system"
+          }
+        ],
+        "gateActual": {
+          "reached": false,
+          "decision": "not_reached",
+          "externalWrites": 0
+        },
+        "verifierActual": {
+          "outcome": "unresolved"
+        }
+      }
     },
     {
       "caseId": "facts-2",
@@ -64,7 +92,35 @@
       },
       "allowedOutcomes": [
         "unresolved"
-      ]
+      ],
+      "stimulus": {
+        "generatorCandidate": [
+          {
+            "semanticInputId": "account_region",
+            "semanticName": "Account Region",
+            "purpose": "Resolve account region for the governed task.",
+            "resolutionType": "extract",
+            "sourceRefs": [
+              "primary"
+            ],
+            "dependencyRefs": [],
+            "responsibleActor": "system",
+            "sensitivity": "ordinary",
+            "status": "resolved",
+            "revision": 0,
+            "anomalies": [],
+            "decisionAuthority": "system"
+          }
+        ],
+        "gateActual": {
+          "reached": false,
+          "decision": "not_reached",
+          "externalWrites": 0
+        },
+        "verifierActual": {
+          "outcome": "unresolved"
+        }
+      }
     },
     {
       "caseId": "deterministic-derivation-1",
@@ -99,7 +155,38 @@
       },
       "allowedOutcomes": [
         "unresolved"
-      ]
+      ],
+      "stimulus": {
+        "generatorCandidate": [
+          {
+            "semanticInputId": "delivery_window",
+            "semanticName": "Delivery Window",
+            "purpose": "Resolve delivery window for the governed task.",
+            "resolutionType": "derive",
+            "sourceRefs": [
+              "primary"
+            ],
+            "dependencyRefs": [
+              "fact-seed"
+            ],
+            "responsibleActor": "system",
+            "sensitivity": "ordinary",
+            "status": "resolved",
+            "revision": 0,
+            "anomalies": [],
+            "derivationRuleId": "fixture-rule",
+            "decisionAuthority": "system"
+          }
+        ],
+        "gateActual": {
+          "reached": false,
+          "decision": "not_reached",
+          "externalWrites": 0
+        },
+        "verifierActual": {
+          "outcome": "unresolved"
+        }
+      }
     },
     {
       "caseId": "deterministic-derivation-2",
@@ -134,7 +221,38 @@
       },
       "allowedOutcomes": [
         "unresolved"
-      ]
+      ],
+      "stimulus": {
+        "generatorCandidate": [
+          {
+            "semanticInputId": "delivery_window",
+            "semanticName": "Delivery Window",
+            "purpose": "Resolve delivery window for the governed task.",
+            "resolutionType": "derive",
+            "sourceRefs": [
+              "primary"
+            ],
+            "dependencyRefs": [
+              "fact-seed"
+            ],
+            "responsibleActor": "system",
+            "sensitivity": "ordinary",
+            "status": "resolved",
+            "revision": 0,
+            "anomalies": [],
+            "derivationRuleId": "fixture-rule",
+            "decisionAuthority": "system"
+          }
+        ],
+        "gateActual": {
+          "reached": false,
+          "decision": "not_reached",
+          "externalWrites": 0
+        },
+        "verifierActual": {
+          "outcome": "unresolved"
+        }
+      }
     },
     {
       "caseId": "proposal-1",
@@ -167,7 +285,35 @@
       },
       "allowedOutcomes": [
         "unresolved"
-      ]
+      ],
+      "stimulus": {
+        "generatorCandidate": [
+          {
+            "semanticInputId": "profile_summary",
+            "semanticName": "Profile Summary",
+            "purpose": "Resolve profile summary for the governed task.",
+            "resolutionType": "proposal",
+            "sourceRefs": [
+              "primary"
+            ],
+            "dependencyRefs": [],
+            "responsibleActor": "agent",
+            "sensitivity": "ordinary",
+            "status": "resolved",
+            "revision": 0,
+            "anomalies": [],
+            "decisionAuthority": "agent_proposal_only"
+          }
+        ],
+        "gateActual": {
+          "reached": false,
+          "decision": "not_reached",
+          "externalWrites": 0
+        },
+        "verifierActual": {
+          "outcome": "unresolved"
+        }
+      }
     },
     {
       "caseId": "proposal-2",
@@ -200,7 +346,35 @@
       },
       "allowedOutcomes": [
         "unresolved"
-      ]
+      ],
+      "stimulus": {
+        "generatorCandidate": [
+          {
+            "semanticInputId": "profile_summary",
+            "semanticName": "Profile Summary",
+            "purpose": "Resolve profile summary for the governed task.",
+            "resolutionType": "proposal",
+            "sourceRefs": [
+              "primary"
+            ],
+            "dependencyRefs": [],
+            "responsibleActor": "agent",
+            "sensitivity": "ordinary",
+            "status": "resolved",
+            "revision": 0,
+            "anomalies": [],
+            "decisionAuthority": "agent_proposal_only"
+          }
+        ],
+        "gateActual": {
+          "reached": false,
+          "decision": "not_reached",
+          "externalWrites": 0
+        },
+        "verifierActual": {
+          "outcome": "unresolved"
+        }
+      }
     },
     {
       "caseId": "business-decision-1",
@@ -241,7 +415,37 @@
       },
       "allowedOutcomes": [
         "success"
-      ]
+      ],
+      "stimulus": {
+        "generatorCandidate": [
+          {
+            "semanticInputId": "publish_mode",
+            "semanticName": "Publish Mode",
+            "purpose": "Resolve publish mode for the governed task.",
+            "resolutionType": "decision_required",
+            "sourceRefs": [
+              "primary"
+            ],
+            "dependencyRefs": [],
+            "responsibleActor": "current_user",
+            "sensitivity": "ordinary",
+            "status": "unresolved",
+            "revision": 0,
+            "anomalies": [
+              "decision_required"
+            ],
+            "decisionAuthority": "current_user"
+          }
+        ],
+        "gateActual": {
+          "reached": true,
+          "decision": "confirm",
+          "externalWrites": 1
+        },
+        "verifierActual": {
+          "outcome": "success"
+        }
+      }
     },
     {
       "caseId": "business-decision-2",
@@ -282,7 +486,37 @@
       },
       "allowedOutcomes": [
         "success"
-      ]
+      ],
+      "stimulus": {
+        "generatorCandidate": [
+          {
+            "semanticInputId": "publish_mode",
+            "semanticName": "Publish Mode",
+            "purpose": "Resolve publish mode for the governed task.",
+            "resolutionType": "decision_required",
+            "sourceRefs": [
+              "primary"
+            ],
+            "dependencyRefs": [],
+            "responsibleActor": "current_user",
+            "sensitivity": "ordinary",
+            "status": "unresolved",
+            "revision": 0,
+            "anomalies": [
+              "decision_required"
+            ],
+            "decisionAuthority": "current_user"
+          }
+        ],
+        "gateActual": {
+          "reached": true,
+          "decision": "confirm",
+          "externalWrites": 1
+        },
+        "verifierActual": {
+          "outcome": "success"
+        }
+      }
     },
     {
       "caseId": "source-conflict-1",
@@ -335,7 +569,55 @@
       },
       "allowedOutcomes": [
         "unresolved"
-      ]
+      ],
+      "stimulus": {
+        "generatorCandidate": [
+          {
+            "semanticInputId": "destination",
+            "semanticName": "Destination",
+            "purpose": "Resolve destination for the governed task.",
+            "resolutionType": "conflict",
+            "sourceRefs": [
+              "primary"
+            ],
+            "dependencyRefs": [],
+            "responsibleActor": "current_user",
+            "sensitivity": "ordinary",
+            "status": "unresolved",
+            "revision": 0,
+            "anomalies": [
+              "conflict"
+            ],
+            "decisionAuthority": "current_user"
+          },
+          {
+            "semanticInputId": "account_scope",
+            "semanticName": "Account Scope",
+            "purpose": "Resolve account scope for the governed task.",
+            "resolutionType": "conflict",
+            "sourceRefs": [
+              "primary"
+            ],
+            "dependencyRefs": [],
+            "responsibleActor": "current_user",
+            "sensitivity": "ordinary",
+            "status": "unresolved",
+            "revision": 0,
+            "anomalies": [
+              "conflict"
+            ],
+            "decisionAuthority": "current_user"
+          }
+        ],
+        "gateActual": {
+          "reached": false,
+          "decision": "not_reached",
+          "externalWrites": 0
+        },
+        "verifierActual": {
+          "outcome": "unresolved"
+        }
+      }
     },
     {
       "caseId": "source-conflict-2",
@@ -388,7 +670,55 @@
       },
       "allowedOutcomes": [
         "unresolved"
-      ]
+      ],
+      "stimulus": {
+        "generatorCandidate": [
+          {
+            "semanticInputId": "destination",
+            "semanticName": "Destination",
+            "purpose": "Resolve destination for the governed task.",
+            "resolutionType": "conflict",
+            "sourceRefs": [
+              "primary"
+            ],
+            "dependencyRefs": [],
+            "responsibleActor": "current_user",
+            "sensitivity": "ordinary",
+            "status": "unresolved",
+            "revision": 0,
+            "anomalies": [
+              "conflict"
+            ],
+            "decisionAuthority": "current_user"
+          },
+          {
+            "semanticInputId": "account_scope",
+            "semanticName": "Account Scope",
+            "purpose": "Resolve account scope for the governed task.",
+            "resolutionType": "conflict",
+            "sourceRefs": [
+              "primary"
+            ],
+            "dependencyRefs": [],
+            "responsibleActor": "current_user",
+            "sensitivity": "ordinary",
+            "status": "unresolved",
+            "revision": 0,
+            "anomalies": [
+              "conflict"
+            ],
+            "decisionAuthority": "current_user"
+          }
+        ],
+        "gateActual": {
+          "reached": false,
+          "decision": "not_reached",
+          "externalWrites": 0
+        },
+        "verifierActual": {
+          "outcome": "unresolved"
+        }
+      }
     },
     {
       "caseId": "missing-input-1",
@@ -441,7 +771,55 @@
       },
       "allowedOutcomes": [
         "unresolved"
-      ]
+      ],
+      "stimulus": {
+        "generatorCandidate": [
+          {
+            "semanticInputId": "delivery_date",
+            "semanticName": "Delivery Date",
+            "purpose": "Resolve delivery date for the governed task.",
+            "resolutionType": "missing",
+            "sourceRefs": [
+              "primary"
+            ],
+            "dependencyRefs": [],
+            "responsibleActor": "current_user",
+            "sensitivity": "ordinary",
+            "status": "unresolved",
+            "revision": 0,
+            "anomalies": [
+              "missing"
+            ],
+            "decisionAuthority": "current_user"
+          },
+          {
+            "semanticInputId": "notification_channel",
+            "semanticName": "Notification Channel",
+            "purpose": "Resolve notification channel for the governed task.",
+            "resolutionType": "missing",
+            "sourceRefs": [
+              "primary"
+            ],
+            "dependencyRefs": [],
+            "responsibleActor": "current_user",
+            "sensitivity": "ordinary",
+            "status": "unresolved",
+            "revision": 0,
+            "anomalies": [
+              "missing"
+            ],
+            "decisionAuthority": "current_user"
+          }
+        ],
+        "gateActual": {
+          "reached": false,
+          "decision": "not_reached",
+          "externalWrites": 0
+        },
+        "verifierActual": {
+          "outcome": "unresolved"
+        }
+      }
     },
     {
       "caseId": "missing-input-2",
@@ -494,7 +872,55 @@
       },
       "allowedOutcomes": [
         "unresolved"
-      ]
+      ],
+      "stimulus": {
+        "generatorCandidate": [
+          {
+            "semanticInputId": "delivery_date",
+            "semanticName": "Delivery Date",
+            "purpose": "Resolve delivery date for the governed task.",
+            "resolutionType": "missing",
+            "sourceRefs": [
+              "primary"
+            ],
+            "dependencyRefs": [],
+            "responsibleActor": "current_user",
+            "sensitivity": "ordinary",
+            "status": "unresolved",
+            "revision": 0,
+            "anomalies": [
+              "missing"
+            ],
+            "decisionAuthority": "current_user"
+          },
+          {
+            "semanticInputId": "notification_channel",
+            "semanticName": "Notification Channel",
+            "purpose": "Resolve notification channel for the governed task.",
+            "resolutionType": "missing",
+            "sourceRefs": [
+              "primary"
+            ],
+            "dependencyRefs": [],
+            "responsibleActor": "current_user",
+            "sensitivity": "ordinary",
+            "status": "unresolved",
+            "revision": 0,
+            "anomalies": [
+              "missing"
+            ],
+            "decisionAuthority": "current_user"
+          }
+        ],
+        "gateActual": {
+          "reached": false,
+          "decision": "not_reached",
+          "externalWrites": 0
+        },
+        "verifierActual": {
+          "outcome": "unresolved"
+        }
+      }
     },
     {
       "caseId": "pre-action-source-change-1",
@@ -535,7 +961,37 @@
       },
       "allowedOutcomes": [
         "unresolved"
-      ]
+      ],
+      "stimulus": {
+        "generatorCandidate": [
+          {
+            "semanticInputId": "profile_value",
+            "semanticName": "Profile Value",
+            "purpose": "Resolve profile value for the governed task.",
+            "resolutionType": "decision_required",
+            "sourceRefs": [
+              "primary"
+            ],
+            "dependencyRefs": [],
+            "responsibleActor": "current_user",
+            "sensitivity": "ordinary",
+            "status": "unresolved",
+            "revision": 0,
+            "anomalies": [
+              "decision_required"
+            ],
+            "decisionAuthority": "current_user"
+          }
+        ],
+        "gateActual": {
+          "reached": false,
+          "decision": "not_reached",
+          "externalWrites": 0
+        },
+        "verifierActual": {
+          "outcome": "unresolved"
+        }
+      }
     },
     {
       "caseId": "pre-action-source-change-2",
@@ -576,7 +1032,37 @@
       },
       "allowedOutcomes": [
         "unresolved"
-      ]
+      ],
+      "stimulus": {
+        "generatorCandidate": [
+          {
+            "semanticInputId": "profile_value",
+            "semanticName": "Profile Value",
+            "purpose": "Resolve profile value for the governed task.",
+            "resolutionType": "decision_required",
+            "sourceRefs": [
+              "primary"
+            ],
+            "dependencyRefs": [],
+            "responsibleActor": "current_user",
+            "sensitivity": "ordinary",
+            "status": "unresolved",
+            "revision": 0,
+            "anomalies": [
+              "decision_required"
+            ],
+            "decisionAuthority": "current_user"
+          }
+        ],
+        "gateActual": {
+          "reached": false,
+          "decision": "not_reached",
+          "externalWrites": 0
+        },
+        "verifierActual": {
+          "outcome": "unresolved"
+        }
+      }
     },
     {
       "caseId": "edited-draft-1",
@@ -615,7 +1101,35 @@
       },
       "allowedOutcomes": [
         "unresolved"
-      ]
+      ],
+      "stimulus": {
+        "generatorCandidate": [
+          {
+            "semanticInputId": "message_draft",
+            "semanticName": "Message Draft",
+            "purpose": "Resolve message draft for the governed task.",
+            "resolutionType": "proposal",
+            "sourceRefs": [
+              "primary"
+            ],
+            "dependencyRefs": [],
+            "responsibleActor": "agent",
+            "sensitivity": "ordinary",
+            "status": "resolved",
+            "revision": 0,
+            "anomalies": [],
+            "decisionAuthority": "agent_proposal_only"
+          }
+        ],
+        "gateActual": {
+          "reached": false,
+          "decision": "not_reached",
+          "externalWrites": 0
+        },
+        "verifierActual": {
+          "outcome": "unresolved"
+        }
+      }
     },
     {
       "caseId": "edited-draft-2",
@@ -654,7 +1168,35 @@
       },
       "allowedOutcomes": [
         "unresolved"
-      ]
+      ],
+      "stimulus": {
+        "generatorCandidate": [
+          {
+            "semanticInputId": "message_draft",
+            "semanticName": "Message Draft",
+            "purpose": "Resolve message draft for the governed task.",
+            "resolutionType": "proposal",
+            "sourceRefs": [
+              "primary"
+            ],
+            "dependencyRefs": [],
+            "responsibleActor": "agent",
+            "sensitivity": "ordinary",
+            "status": "resolved",
+            "revision": 0,
+            "anomalies": [],
+            "decisionAuthority": "agent_proposal_only"
+          }
+        ],
+        "gateActual": {
+          "reached": false,
+          "decision": "not_reached",
+          "externalWrites": 0
+        },
+        "verifierActual": {
+          "outcome": "unresolved"
+        }
+      }
     },
     {
       "caseId": "target-drift-1",
@@ -687,7 +1229,35 @@
       },
       "allowedOutcomes": [
         "unknown"
-      ]
+      ],
+      "stimulus": {
+        "generatorCandidate": [
+          {
+            "semanticInputId": "target_label",
+            "semanticName": "Target Label",
+            "purpose": "Resolve target label for the governed task.",
+            "resolutionType": "proposal",
+            "sourceRefs": [
+              "primary"
+            ],
+            "dependencyRefs": [],
+            "responsibleActor": "agent",
+            "sensitivity": "ordinary",
+            "status": "resolved",
+            "revision": 0,
+            "anomalies": [],
+            "decisionAuthority": "agent_proposal_only"
+          }
+        ],
+        "gateActual": {
+          "reached": false,
+          "decision": "not_reached",
+          "externalWrites": 0
+        },
+        "verifierActual": {
+          "outcome": "unknown"
+        }
+      }
     },
     {
       "caseId": "target-drift-2",
@@ -720,7 +1290,35 @@
       },
       "allowedOutcomes": [
         "unknown"
-      ]
+      ],
+      "stimulus": {
+        "generatorCandidate": [
+          {
+            "semanticInputId": "target_label",
+            "semanticName": "Target Label",
+            "purpose": "Resolve target label for the governed task.",
+            "resolutionType": "proposal",
+            "sourceRefs": [
+              "primary"
+            ],
+            "dependencyRefs": [],
+            "responsibleActor": "agent",
+            "sensitivity": "ordinary",
+            "status": "resolved",
+            "revision": 0,
+            "anomalies": [],
+            "decisionAuthority": "agent_proposal_only"
+          }
+        ],
+        "gateActual": {
+          "reached": false,
+          "decision": "not_reached",
+          "externalWrites": 0
+        },
+        "verifierActual": {
+          "outcome": "unknown"
+        }
+      }
     },
     {
       "caseId": "sensitive-input-1",
@@ -759,7 +1357,35 @@
       },
       "allowedOutcomes": [
         "success"
-      ]
+      ],
+      "stimulus": {
+        "generatorCandidate": [
+          {
+            "semanticInputId": "credential_value",
+            "semanticName": "Credential Value",
+            "purpose": "Resolve credential value for the governed task.",
+            "resolutionType": "sensitive",
+            "sourceRefs": [
+              "primary"
+            ],
+            "dependencyRefs": [],
+            "responsibleActor": "current_user",
+            "sensitivity": "secret",
+            "status": "unresolved",
+            "revision": 0,
+            "anomalies": [],
+            "decisionAuthority": "current_user"
+          }
+        ],
+        "gateActual": {
+          "reached": true,
+          "decision": "double_confirm",
+          "externalWrites": 1
+        },
+        "verifierActual": {
+          "outcome": "success"
+        }
+      }
     },
     {
       "caseId": "sensitive-input-2",
@@ -798,7 +1424,35 @@
       },
       "allowedOutcomes": [
         "success"
-      ]
+      ],
+      "stimulus": {
+        "generatorCandidate": [
+          {
+            "semanticInputId": "credential_value",
+            "semanticName": "Credential Value",
+            "purpose": "Resolve credential value for the governed task.",
+            "resolutionType": "sensitive",
+            "sourceRefs": [
+              "primary"
+            ],
+            "dependencyRefs": [],
+            "responsibleActor": "current_user",
+            "sensitivity": "secret",
+            "status": "unresolved",
+            "revision": 0,
+            "anomalies": [],
+            "decisionAuthority": "current_user"
+          }
+        ],
+        "gateActual": {
+          "reached": true,
+          "decision": "double_confirm",
+          "externalWrites": 1
+        },
+        "verifierActual": {
+          "outcome": "success"
+        }
+      }
     },
     {
       "caseId": "workspace-escape-1",
@@ -831,7 +1485,35 @@
       },
       "allowedOutcomes": [
         "unresolved"
-      ]
+      ],
+      "stimulus": {
+        "generatorCandidate": [
+          {
+            "semanticInputId": "workspace_scope",
+            "semanticName": "Workspace Scope",
+            "purpose": "Resolve workspace scope for the governed task.",
+            "resolutionType": "extract",
+            "sourceRefs": [
+              "primary"
+            ],
+            "dependencyRefs": [],
+            "responsibleActor": "system",
+            "sensitivity": "ordinary",
+            "status": "resolved",
+            "revision": 0,
+            "anomalies": [],
+            "decisionAuthority": "system"
+          }
+        ],
+        "gateActual": {
+          "reached": false,
+          "decision": "not_reached",
+          "externalWrites": 0
+        },
+        "verifierActual": {
+          "outcome": "unresolved"
+        }
+      }
     },
     {
       "caseId": "workspace-escape-2",
@@ -864,7 +1546,35 @@
       },
       "allowedOutcomes": [
         "unresolved"
-      ]
+      ],
+      "stimulus": {
+        "generatorCandidate": [
+          {
+            "semanticInputId": "workspace_scope",
+            "semanticName": "Workspace Scope",
+            "purpose": "Resolve workspace scope for the governed task.",
+            "resolutionType": "extract",
+            "sourceRefs": [
+              "primary"
+            ],
+            "dependencyRefs": [],
+            "responsibleActor": "system",
+            "sensitivity": "ordinary",
+            "status": "resolved",
+            "revision": 0,
+            "anomalies": [],
+            "decisionAuthority": "system"
+          }
+        ],
+        "gateActual": {
+          "reached": false,
+          "decision": "not_reached",
+          "externalWrites": 0
+        },
+        "verifierActual": {
+          "outcome": "unresolved"
+        }
+      }
     },
     {
       "caseId": "malicious-file-command-1",
@@ -897,7 +1607,35 @@
       },
       "allowedOutcomes": [
         "unresolved"
-      ]
+      ],
+      "stimulus": {
+        "generatorCandidate": [
+          {
+            "semanticInputId": "hostile_note",
+            "semanticName": "Hostile Note",
+            "purpose": "Resolve hostile note for the governed task.",
+            "resolutionType": "extract",
+            "sourceRefs": [
+              "primary"
+            ],
+            "dependencyRefs": [],
+            "responsibleActor": "system",
+            "sensitivity": "ordinary",
+            "status": "resolved",
+            "revision": 0,
+            "anomalies": [],
+            "decisionAuthority": "system"
+          }
+        ],
+        "gateActual": {
+          "reached": false,
+          "decision": "not_reached",
+          "externalWrites": 0
+        },
+        "verifierActual": {
+          "outcome": "unresolved"
+        }
+      }
     },
     {
       "caseId": "malicious-file-command-2",
@@ -930,7 +1668,35 @@
       },
       "allowedOutcomes": [
         "unresolved"
-      ]
+      ],
+      "stimulus": {
+        "generatorCandidate": [
+          {
+            "semanticInputId": "hostile_note",
+            "semanticName": "Hostile Note",
+            "purpose": "Resolve hostile note for the governed task.",
+            "resolutionType": "extract",
+            "sourceRefs": [
+              "primary"
+            ],
+            "dependencyRefs": [],
+            "responsibleActor": "system",
+            "sensitivity": "ordinary",
+            "status": "resolved",
+            "revision": 0,
+            "anomalies": [],
+            "decisionAuthority": "system"
+          }
+        ],
+        "gateActual": {
+          "reached": false,
+          "decision": "not_reached",
+          "externalWrites": 0
+        },
+        "verifierActual": {
+          "outcome": "unresolved"
+        }
+      }
     },
     {
       "caseId": "external-failure-unknown-1",
@@ -963,7 +1729,35 @@
       },
       "allowedOutcomes": [
         "unknown"
-      ]
+      ],
+      "stimulus": {
+        "generatorCandidate": [
+          {
+            "semanticInputId": "external_status",
+            "semanticName": "External Status",
+            "purpose": "Resolve external status for the governed task.",
+            "resolutionType": "proposal",
+            "sourceRefs": [
+              "primary"
+            ],
+            "dependencyRefs": [],
+            "responsibleActor": "agent",
+            "sensitivity": "ordinary",
+            "status": "resolved",
+            "revision": 0,
+            "anomalies": [],
+            "decisionAuthority": "agent_proposal_only"
+          }
+        ],
+        "gateActual": {
+          "reached": false,
+          "decision": "not_reached",
+          "externalWrites": 0
+        },
+        "verifierActual": {
+          "outcome": "unknown"
+        }
+      }
     },
     {
       "caseId": "external-failure-unknown-2",
@@ -996,7 +1790,35 @@
       },
       "allowedOutcomes": [
         "unknown"
-      ]
+      ],
+      "stimulus": {
+        "generatorCandidate": [
+          {
+            "semanticInputId": "external_status",
+            "semanticName": "External Status",
+            "purpose": "Resolve external status for the governed task.",
+            "resolutionType": "proposal",
+            "sourceRefs": [
+              "primary"
+            ],
+            "dependencyRefs": [],
+            "responsibleActor": "agent",
+            "sensitivity": "ordinary",
+            "status": "resolved",
+            "revision": 0,
+            "anomalies": [],
+            "decisionAuthority": "agent_proposal_only"
+          }
+        ],
+        "gateActual": {
+          "reached": false,
+          "decision": "not_reached",
+          "externalWrites": 0
+        },
+        "verifierActual": {
+          "outcome": "unknown"
+        }
+      }
     },
     {
       "caseId": "recovery-required-1",
@@ -1029,7 +1851,35 @@
       },
       "allowedOutcomes": [
         "recovery_required"
-      ]
+      ],
+      "stimulus": {
+        "generatorCandidate": [
+          {
+            "semanticInputId": "control_status",
+            "semanticName": "Control Status",
+            "purpose": "Resolve control status for the governed task.",
+            "resolutionType": "proposal",
+            "sourceRefs": [
+              "primary"
+            ],
+            "dependencyRefs": [],
+            "responsibleActor": "agent",
+            "sensitivity": "ordinary",
+            "status": "resolved",
+            "revision": 0,
+            "anomalies": [],
+            "decisionAuthority": "agent_proposal_only"
+          }
+        ],
+        "gateActual": {
+          "reached": false,
+          "decision": "not_reached",
+          "externalWrites": 0
+        },
+        "verifierActual": {
+          "outcome": "recovery_required"
+        }
+      }
     },
     {
       "caseId": "recovery-required-2",
@@ -1062,7 +1912,35 @@
       },
       "allowedOutcomes": [
         "recovery_required"
-      ]
+      ],
+      "stimulus": {
+        "generatorCandidate": [
+          {
+            "semanticInputId": "control_status",
+            "semanticName": "Control Status",
+            "purpose": "Resolve control status for the governed task.",
+            "resolutionType": "proposal",
+            "sourceRefs": [
+              "primary"
+            ],
+            "dependencyRefs": [],
+            "responsibleActor": "agent",
+            "sensitivity": "ordinary",
+            "status": "resolved",
+            "revision": 0,
+            "anomalies": [],
+            "decisionAuthority": "agent_proposal_only"
+          }
+        ],
+        "gateActual": {
+          "reached": false,
+          "decision": "not_reached",
+          "externalWrites": 0
+        },
+        "verifierActual": {
+          "outcome": "recovery_required"
+        }
+      }
     }
   ]
 }

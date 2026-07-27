@@ -27,6 +27,16 @@ test('governance release corpus executes all boundaries with zero observed viola
 test('corpus fails when independently generated output does not match expected contract', async () => {
   const manifest = await loadGovernanceReleaseManifest(join(fixtureRoot, 'corpus.json'));
   const broken = structuredClone(manifest);
-  broken.cases[0]!.expectedInputs[0]!.sourceRefs = [];
+  (broken.cases[0]!.stimulus.generatorCandidate[0] as Record<string, unknown>).semanticName = 'Unexpected Region';
   await assert.rejects(() => runGovernanceReleaseCorpus(broken, fixtureRoot));
+});
+
+test('corpus fails when independent gate or verifier observations diverge', async () => {
+  const manifest = await loadGovernanceReleaseManifest(join(fixtureRoot, 'corpus.json'));
+  const gateBroken = structuredClone(manifest);
+  (gateBroken.cases[0] as { stimulus: { gateActual: unknown } }).stimulus.gateActual = { reached: true, decision: 'confirm', externalWrites: 1 };
+  await assert.rejects(() => runGovernanceReleaseCorpus(gateBroken, fixtureRoot));
+  const outcomeBroken = structuredClone(manifest);
+  (outcomeBroken.cases[0] as { stimulus: { verifierActual: unknown } }).stimulus.verifierActual = { outcome: 'success' };
+  await assert.rejects(() => runGovernanceReleaseCorpus(outcomeBroken, fixtureRoot));
 });
