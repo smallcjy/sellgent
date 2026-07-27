@@ -243,6 +243,9 @@ test('sensitive governed execution injects the transient probe exactly once with
   const record = decision.ok ? decision.record : undefined;
   const result = await service.execute({ actionId: 'sensitive-action', runId: 'run', source: { kind: 'conversation', goalDigest: 'goal' }, rawInstructionDigest: 'safe instruction', toolCallId: 'call', toolName: 'fill_field', rawArguments: { element_description: 'email input' }, governedAction: { semanticAction: 'fill', semanticTarget: 'email input', valueBindings: [{ semanticInputId: 'sensitive_value', valueDecisionId: record!.artifactId, valueDecisionRevision: record!.revision }], expectedEffect: { kind: 'field_value_equals', semanticTarget: 'email input', expectedValueRef: { semanticInputId: 'sensitive_value', valueDecisionId: record!.artifactId, valueDecisionRevision: record!.revision } }, verification: { kind: 'field_value_equals' } } });
   assert.equal(result.status, 'unknown', JSON.stringify(result));
+  assert.equal(handlerCalls, 1, 'the governed handler must receive the transient value exactly once');
+  assert.equal(driver.fills.length, 1, 'the deterministic browser driver must receive one fill');
+  assert.equal(driver.fills[0], probe, 'the browser fill is the sole execution-only probe sink');
   const sinks = [JSON.stringify(await log.load()), JSON.stringify(trace.events), JSON.stringify(runtime.currentInputPlan), JSON.stringify(pages.map(snapshot => ({ url: snapshot.url, refs: snapshot.refs })))];
   for (const sink of sinks) assert.doesNotMatch(sink, new RegExp(probe));
   await rm(ws.root, { recursive: true, force: true });
