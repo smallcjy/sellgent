@@ -10,6 +10,7 @@ import { loadConfig, contextBudget } from './config/config.js';
 import { OpenAiClient } from './llm/client.js';
 import { resolveBrowserBinary } from './channel/binary.js';
 import { Channel } from './channel/channel.js';
+import { Gate } from './gate/gate.js';
 import { Perception } from './perception/perception.js';
 import { Kernel } from './kernel/loop.js';
 import { systemPrompt } from './kernel/prompt.js';
@@ -57,10 +58,13 @@ async function main(): Promise<void> {
     ...(config.browser?.headed ? { headed: true } : {}),
   });
 
+  const gate = new Gate(channel);
+
   const sessionStore = new JsonlSessionStore(config.session.sessionFile);
   const kernel = new Kernel({
     llm,
     channel,
+    gate,
     perception: new Perception(channel),
     sessionStore,
     log: new OperationLog(config.logFile),

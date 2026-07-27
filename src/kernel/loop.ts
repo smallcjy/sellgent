@@ -5,6 +5,7 @@ import type { SessionStore } from '../session/sessionStore.js';
 import type { Channel } from '../channel/channel.js';
 import type { Perception } from '../perception/perception.js';
 import type { OperationLog } from '../logging/operationLog.js';
+import type { Gate } from '../gate/gate.js';
 import { isAbortError } from '../agent/interrupt.js';
 import { BROWSER_TOOL_NAME, FINISH_TOOL_NAME, TOOLS } from './tools.js';
 
@@ -42,6 +43,7 @@ export interface KernelUI {
 export interface KernelDeps {
   llm: LlmClient;
   channel: Channel;
+  gate: Gate;
   perception: Perception;
   sessionStore: SessionStore;
   log: OperationLog;
@@ -109,7 +111,15 @@ export class Kernel {
           }
 
           this.deps.ui.onProgress(parsed.purpose, parsed.command);
-          const outcome = await this.deps.channel.read(parsed.command, signal);
+
+          // Route through channel.read first. Reads and meta-commands resolve
+          // there. Writes come back as 'write_needs_approval' and are handed
+          // to the gate, which shows a confirmation card before executing.
+          let outcome = await this.deps.channel.read(parsed.command, signal);
+          if (outcome.kind === 'refused' && outcome.reason === 'write_needs_approval') {
+            outcome = await this.deps.gate.requestWrite(parsed.command, signal);
+          }
+
           await this.record(parsed, outcome, instruction);
 
           // Both branches go back as text the model reads. A refusal explains
@@ -141,9 +151,8 @@ export class Kernel {
    * indistinguishable from an empty file. Recording reads is what makes the
    * audit trail a snapshot that can be diffed.
    *
-   * `before` / `after` stay empty for reads: nothing changed, and inventing a
-   * value here would make a read look like a write in the trail. Step 3 fills
-   * them for gated writes.
+   * `before` / `after` are filled from the approval credential when a write was
+   * gated. Reads leave them as null.
    *
    * Logging never breaks a turn. A failed append is reported to the user and
    * the turn continues — losing the trail is bad, losing the task is worse.
@@ -154,20 +163,26 @@ export class Kernel {
     instruction: string,
   ): Promise<void> {
     try {
+      const isWrite = outcome.kind === 'ran' && outcome.verbClass === 'write';
+      const audit = outcome.kind === 'ran' ? outcome.audit : undefined;
+
       await this.deps.log.append({
         recordType: 'write_operation',
         timestamp: new Date().toISOString(),
         rawInstruction: instruction,
         toolCall: { name: BROWSER_TOOL_NAME, args: parsed.command },
-        before: null,
-        after: null,
+        before: audit?.before ?? null,
+        after: audit?.after ?? null,
         // A refused command never reached the browser, so it is not a failure
         // of the task — it is the channel declining. 'cancelled' says that
         // without claiming anything was attempted.
         status: outcome.kind === 'refused' ? 'cancelled' : 'executed',
         ...(outcome.kind === 'refused'
           ? { error: outcome.message }
-          : { risk: 'low' as const, decision: 'auto_approve' as const }),
+          : {
+              risk: isWrite ? this.deps.gate.classifyRisk(parsed.command) : ('low' as const),
+              decision: isWrite ? this.deps.gate.classifyDecision(parsed.command) : ('auto_approve' as const),
+            }),
       });
     } catch {
       this.deps.ui.onNotice('This step could not be written to the audit log.');
