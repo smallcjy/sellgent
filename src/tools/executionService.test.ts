@@ -130,6 +130,23 @@ test('governed runtime orders every control before one handler and durable termi
   await rm(dir, { recursive: true, force: true });
 });
 
+test('recovery after an issued handler durably closes attempt evidence and terminal', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'execution-governed-recovery-'));
+  const registry = new ToolRegistry(); registry.register(writeTool(async () => ({ success: true })));
+  const log = new OperationLog(join(dir, 'operations.jsonl'));
+  const binding = { context: { taskId: 'task-1' }, bindingDigest: 'binding', dispose: () => {}, withHandlerValues: async (f: any) => f(new Map()) } as unknown as BoundGovernedAction;
+  const runtime: GovernedExecutionRuntime = {
+    refresh: async () => ({ ok: true }), propagateStale: async () => {}, bind: async () => binding, handlerArgs: () => ({}), revalidate: async () => binding,
+    lineage: () => ({ taskId: 'task-1', semanticInputIds: ['value'], sourceRevisionIds: ['source@1'], artifactRefs: [{ artifactId: 'source', revision: 1 }], valueDecisionRefs: [{ artifactId: 'decision', revision: 1 }], sourceRefreshId: 'refresh', targetReviewId: 'review', gateDecisionId: 'gate', writeAuthorizationId: 'authorization' }),
+    verify: async ({ attempt }) => ({ evidence: { recordType: 'verification_evidence', evidenceId: 'evidence', intentId: attempt.intentId, attemptId: attempt.attemptId, actionId: attempt.actionId, taskId: attempt.taskId, verdict: 'transport_unknown', reasonCode: 'human_intervention' }, outcome: { status: 'recovery_required', actionId: attempt.actionId, evidenceId: 'evidence', reasonCode: 'human_intervention', detail: 'Fresh recovery cycle required.' } }),
+  };
+  const execution = new ToolExecutionService({ registry, toolDeps: { product: { get: async () => null }, order: {} } as unknown as ToolDeps, policy: makeLenientPolicy(), thresholds, ask: async () => 'yes', log, control: { authorize: () => ({ ok: true }) }, governance: runtime });
+  const result = await execution.execute(request());
+  assert.equal(result.status, 'recovery_required');
+  assert.deepEqual((await log.load()).map(record => record.recordType), ['action_intent', 'action_attempt', 'verification_evidence', 'governed_terminal']);
+  await rm(dir, { recursive: true, force: true });
+});
+
 test('governed handler success remains a failure when external evidence is not satisfied', async () => {
   let handlerCalls = 0;
   const tool = writeTool(async () => { handlerCalls++; return { success: true }; });
@@ -149,6 +166,23 @@ test('governed handler success remains a failure when external evidence is not s
   assert.equal(result.status === 'failed' && result.reason, 'external_state_not_achieved');
   assert.deepEqual((await log.load()).map(entry => entry.recordType), ['action_intent', 'action_attempt', 'verification_evidence', 'governed_terminal']);
   await rm(dir, { recursive: true, force: true });
+});
+
+test('governed action cannot authorize a different selected tool or target', async () => {
+  let handlerCalls = 0;
+  const setup = await service(writeTool(async () => { handlerCalls++; return {}; }), { authorize: () => ({ ok: true }) });
+  const runtime = {
+    refresh: async () => ({ ok: true as const }), propagateStale: async () => {}, bind: async () => { throw new Error('must not bind mismatched action'); },
+  } as unknown as GovernedExecutionRuntime;
+  (setup.service as unknown as { deps: { governance?: GovernedExecutionRuntime } }).deps.governance = runtime;
+  const result = await setup.service.execute(request({ governedAction: {
+    semanticAction: 'fill', semanticTarget: 'different target', valueBindings: [],
+    expectedEffect: { kind: 'object_status_equals', objectIdentity: 'different', status: 'done' }, verification: { kind: 'object_status_equals' },
+  } }));
+  assert.equal(result.status, 'unresolved');
+  assert.equal(handlerCalls, 0);
+  assert.equal((await setup.log.load()).length, 0);
+  await rm(setup.dir, { recursive: true, force: true });
 });
 
 test('governed pre-intent failures cause zero writes and never legacy executed', async () => {

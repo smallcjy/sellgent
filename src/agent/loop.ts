@@ -31,6 +31,7 @@ import { randomUUID } from 'node:crypto';
 import type { BrowserSessionState } from '../browser/sessionTypes.js';
 import { SensitiveInputGuard } from '../authoring/sensitiveInputGuard.js';
 import type { SkillAuthoringService } from '../authoring/skillAuthoringService.js';
+import type { GovernedSemanticActionInput } from '../governance/actionBinder.js';
 
 /** UI 回调：让关键步骤对用户可见。CLI 注入真实输出，测试注入收集器。 */
 export interface AgentUI {
@@ -84,6 +85,9 @@ export interface AgentDeps {
   authoringService?: SkillAuthoringService;
   /** Shared entrance guard: rejected input never reaches history, LLM, or trace. */
   sensitiveInputGuard?: SensitiveInputGuard;
+  /** Kernel-owned semantic context builder for model tool calls in an active Workspace. */
+  governedActionForToolCall?: (toolName: string, rawArguments: string) => GovernedSemanticActionInput | undefined;
+  workspaceActive?: () => boolean;
 }
 
 const SYSTEM_PROMPT = `You are an e-commerce operations assistant that helps the user query and modify the price and stock of a single product.
@@ -281,6 +285,7 @@ export class Agent {
       if (tool) browserTaskObserved ||= isBrowserLifecycleTool(tool.name);
       if (tool) this.trace.emit({ type: 'tool_dispatch', toolName: tool.name, kind: tool.kind });
       this.deps.ui.onToolCall(call.name, redactCliToolArguments(call.name, call.rawArguments));
+      const governedAction = this.deps.governedActionForToolCall?.(call.name, call.rawArguments);
       return {
         actionId: randomUUID(),
         runId,
@@ -289,6 +294,7 @@ export class Agent {
         toolCallId: call.id,
         toolName: call.name,
         rawArguments: call.rawArguments,
+        ...(governedAction ? { governedAction } : {}),
         signal,
       };
     });

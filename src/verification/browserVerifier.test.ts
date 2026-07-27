@@ -7,7 +7,7 @@ import type { ActionAttempt, EphemeralVerificationComparator, ExpectedEffect, Fr
 const target = { observationId: 'obs-1', documentGeneration: 'doc-1', nodeIdentity: 'node-1', targetToken: 'target-1', semanticFingerprint: 'textbox:price', pageDigest: 'page-1' };
 const expectation: ExpectedEffect = { kind: 'field_value_equals', semanticTarget: 'price', expectedValueRef: { semanticInputId: 'price', valueDecisionId: 'decision-1', valueDecisionRevision: 1 } };
 function attempt(overrides: Partial<ActionAttempt> = {}): ActionAttempt { return { attemptId: 'attempt-1', actionId: 'action-1', taskId: 'task-1', sequence: 10, attemptedAt: '2026-07-27T10:00:00.000Z', targetIdentity: target, browserSessionId: 'session-1', browserGeneration: 2, transportStatus: 'issued', mayHaveChangedExternalState: true, ...overrides }; }
-function observation(overrides: Partial<FreshBrowserObservation> = {}): FreshBrowserObservation { return { sequence: 11, observedAt: '2026-07-27T10:00:01.000Z', browserSessionId: 'session-1', browserGeneration: 2, observationId: 'obs-2', ...overrides }; }
+function observation(overrides: Partial<FreshBrowserObservation> = {}): FreshBrowserObservation { return { sequence: 11, observedAt: '2026-07-27T10:00:01.000Z', browserSessionId: 'session-1', browserGeneration: 2, observationId: 'obs-2', actualUrl: 'https://shop.example.test/products', ...overrides }; }
 function subject(options: { observed?: FreshBrowserObservation; relocated?: typeof target; compare?: EphemeralVerificationComparator['compare']; registry?: boolean; throwObserve?: boolean; throwRelocate?: boolean } = {}) {
   const registry = new ExpectedEffectVerifierRegistry(); if (options.registry !== false) registry.register({ kind: 'field_value_equals' });
   const verifier = new BrowserVerifier({ registry, nextEvidenceId: () => 'evidence-1', observer: {
@@ -44,6 +44,14 @@ test('bare click and all observation ambiguity map to unknown', async () => {
   ];
   const inputs = [undefined, expectation, expectation, expectation, expectation, expectation, expectation, expectation];
   for (let i = 0; i < cases.length; i++) { const result = await cases[i].verifier.verify(attempt(), inputs[i], cases[i].comparator); assert.equal(result.outcome.status, 'unknown'); assert.equal(result.evidence.verdict === 'indeterminate' || result.evidence.verdict === 'transport_unknown', true); }
+});
+
+test('unsupported effects and observation IDs cannot synthesize satisfaction', async () => {
+  const unsupported: ExpectedEffect = { kind: 'object_status_equals', objectIdentity: 'order-1', status: 'paid' };
+  const registry = new ExpectedEffectVerifierRegistry(); registry.register({ kind: 'object_status_equals' });
+  const verifier = new BrowserVerifier({ registry, nextEvidenceId: () => 'evidence-1', observer: { observeFresh: async () => observation(), relocate: async () => target } });
+  const result = await verifier.verify(attempt(), unsupported, { compare: (_effect, _target, observed) => ({ verdict: observed.objectStatuses?.['order-1'] === 'paid' ? 'satisfied' : 'indeterminate', reasonCode: 'object_status_unobservable' }) });
+  assert.equal(result.outcome.status, 'unknown');
 });
 
 test('human intervention and invalid control state require distinct recovery', async () => {

@@ -67,6 +67,10 @@ export interface FreshBrowserObservation {
   readonly browserSessionId: string;
   readonly browserGeneration: number;
   readonly observationId: string;
+  readonly actualUrl: string;
+  readonly targetValues?: Readonly<Record<string, string>>;
+  readonly elementStates?: Readonly<Record<string, string>>;
+  readonly objectStatuses?: Readonly<Record<string, string>>;
   readonly controlState?: 'valid' | 'human_intervention' | 'invalid';
 }
 

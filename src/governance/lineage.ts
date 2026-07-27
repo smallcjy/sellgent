@@ -7,7 +7,7 @@ export type GovernedTerminalOutcome =
   | { readonly status: 'success'; readonly actionId: string; readonly evidenceId: string }
   | { readonly status: 'failure'; readonly actionId: string; readonly reasonCode: string; readonly evidenceId: string }
   | { readonly status: 'unknown'; readonly actionId: string; readonly reasonCode: string }
-  | { readonly status: 'recovery_required'; readonly reasonCode: 'control_state_invalid'; readonly detail: string };
+  | { readonly status: 'recovery_required'; readonly actionId: string; readonly evidenceId: string; readonly reasonCode: 'human_intervention' | 'control_state_invalid'; readonly detail: string };
 
 export interface GovernanceLineageRefs {
   readonly taskId: string;
@@ -173,12 +173,11 @@ export class GovernanceLineage {
   }
 
   private assertEvidence(attempt: ActionAttempt, evidence: VerificationEvidence, outcome: GovernedTerminalOutcome): void {
-    if (outcome.status === 'recovery_required') throw new GovernanceLineageError('invalid_outcome', 'Recovery outcomes cannot close an attempted lineage');
     if (outcome.actionId !== attempt.actionId || ('evidenceId' in outcome && outcome.evidenceId !== evidence.evidenceId)) {
       throw new GovernanceLineageError('evidence_mismatch', 'Terminal outcome must reference the staged action and evidence');
     }
-    const expected: Record<'success' | 'failure' | 'unknown', readonly VerificationVerdict[]> = {
-      success: ['satisfied'], failure: ['not_satisfied', 'known_failed'], unknown: ['indeterminate', 'transport_unknown'],
+    const expected: Record<'success' | 'failure' | 'unknown' | 'recovery_required', readonly VerificationVerdict[]> = {
+      success: ['satisfied'], failure: ['not_satisfied', 'known_failed'], unknown: ['indeterminate', 'transport_unknown'], recovery_required: ['transport_unknown'],
     };
     if (!expected[outcome.status].includes(evidence.verdict)) throw new GovernanceLineageError('evidence_mismatch', 'Evidence verdict cannot support terminal outcome');
     if (attempt.transportStatus === 'known_failed' && evidence.verdict !== 'known_failed') throw new GovernanceLineageError('evidence_mismatch', 'Known failed transport requires known-failed evidence');
@@ -189,7 +188,7 @@ export class GovernanceLineage {
 export function classifyTerminalAppendFailure(attempt: Pick<ActionAttempt, 'mayHaveChangedExternalState'>): GovernedTerminalOutcome {
   return attempt.mayHaveChangedExternalState
     ? { status: 'unknown', actionId: '', reasonCode: 'audit_terminal_append_failed' }
-    : { status: 'recovery_required', reasonCode: 'control_state_invalid', detail: 'audit_terminal_append_failed' };
+    : { status: 'recovery_required', actionId: '', evidenceId: '', reasonCode: 'control_state_invalid', detail: 'audit_terminal_append_failed' };
 }
 
 function digestLineage(intent: ActionIntent, attempt: ActionAttempt, evidence: VerificationEvidence, outcome: GovernedTerminalOutcome): string {

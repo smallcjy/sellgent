@@ -179,7 +179,10 @@ export class ToolExecutionService {
     catch (error) { return this.governedPreIntentFailure(error); }
 
     let binding: BoundGovernedAction;
-    try { binding = await governance.bind(request, tool, args); }
+    try {
+      validateGovernedToolBinding(request, tool, args);
+      binding = await governance.bind(request, tool, args);
+    }
     catch (error) { return this.governedPreIntentFailure(error); }
 
     try {
@@ -220,9 +223,14 @@ export class ToolExecutionService {
       let attempt: ActionAttempt;
       let handlerValue: unknown;
       try {
-        handlerValue = await binding.withHandlerValues(async values => tool.handler(await governance.handlerArgs(binding, tool, args, values) as any, {
-          ...this.deps.toolDeps, execution: { runId: request.runId, actionId: request.actionId, signal: request.signal, ...(request.targetReviewGrant ? { targetReviewGrant: request.targetReviewGrant } : {}) },
-        }));
+        handlerValue = await binding.withHandlerValues(async values => {
+          const injected = await governance.handlerArgs(binding, tool, args, values);
+          const reparsed = tool.argsSchema.safeParse(injected);
+          if (!reparsed.success) throw new Error('governed_handler_arguments_invalid');
+          return tool.handler(reparsed.data as any, {
+            ...this.deps.toolDeps, execution: { runId: request.runId, actionId: request.actionId, signal: request.signal, ...(request.targetReviewGrant ? { targetReviewGrant: request.targetReviewGrant } : {}) },
+          });
+        });
         const handlerResult = classifyHandlerResult(handlerValue);
         attempt = { recordType: 'action_attempt', attemptId: randomUUID(), intentId: intentResult.intent.intentId, actionId: request.actionId, taskId: binding.context.taskId,
           transportStatus: handlerResult?.status === 'unknown' ? 'unknown' : handlerResult ? 'known_failed' : 'issued', mayHaveChangedExternalState: !handlerResult || handlerResult.status === 'unknown', reasonCode: handlerResult ? ('reason' in handlerResult ? handlerResult.reason : 'handler_failed') : 'issued' };
@@ -235,10 +243,7 @@ export class ToolExecutionService {
         try { verified = await governance.verify({ request, tool, binding, attempt }); }
         catch { verified = indeterminateVerification(attempt, 'verification_unavailable'); }
       } else verified = governedTransportResult(attempt);
-      if (verified.outcome.status === 'recovery_required') {
-        governance.invalidateControl?.();
-        return governedResult(verified.outcome);
-      }
+      if (verified.outcome.status === 'recovery_required') governance.invalidateControl?.();
       const close = await ledger.appendStaged(ledger.stageComplete(intentResult.intent, attempt, verified.evidence, verified.outcome));
       if (!close.ok && close.outcome.status === 'recovery_required') governance.invalidateControl?.();
       // Handler completion is only an attempt fact; the derived browser completion below
@@ -551,6 +556,25 @@ function governedResult(outcome: GovernedTerminalOutcome): ToolExecutionResult {
     case 'recovery_required': return { status: 'recovery_required', reason: outcome.reasonCode, detail: outcome.detail, content: outcome.detail, governedOutcome: outcome };
   }
 }
+
+function validateGovernedToolBinding(request: ToolExecutionRequest, tool: Tool<any>, args: unknown): void {
+  const governed = request.governedAction;
+  if (!governed) return;
+  const record = args && typeof args === 'object' ? args as Record<string, unknown> : {};
+  const expectedAction = tool.name === 'fill_field' ? 'fill'
+    : tool.name === 'click_element' ? 'click'
+      : tool.name === 'navigate_to' ? 'navigate'
+        : tool.name;
+  if (normalizeSemantic(governed.semanticAction) !== normalizeSemantic(expectedAction)) throw new Error('governed_action_tool_mismatch');
+  const knownTargetTool = tool.name === 'navigate_to' || tool.name === 'fill_field' || tool.name === 'click_element';
+  const argumentTarget = tool.name === 'navigate_to' ? record.url : record.element_description ?? record.objectIdentity ?? record.productId ?? record.orderId;
+  if (knownTargetTool && (typeof argumentTarget !== 'string' || normalizeSemantic(argumentTarget) !== normalizeSemantic(governed.semanticTarget))) throw new Error('governed_action_target_mismatch');
+  const effect = governed.expectedEffect;
+  if ('semanticTarget' in effect && normalizeSemantic(effect.semanticTarget) !== normalizeSemantic(governed.semanticTarget)) throw new Error('governed_effect_target_mismatch');
+  if (effect.kind === 'navigation_matches' && tool.name !== 'navigate_to') throw new Error('governed_effect_tool_mismatch');
+  if (effect.kind === 'field_value_equals' && tool.name !== 'fill_field') throw new Error('governed_effect_tool_mismatch');
+}
+function normalizeSemantic(value: string): string { return value.trim().toLowerCase().replace(/[\s_-]+/g, ' '); }
 
 function isBrowserTool(tool: Tool<any>): boolean {
   return tool.name === 'navigate_to' || isBrowserWriteTool(tool);

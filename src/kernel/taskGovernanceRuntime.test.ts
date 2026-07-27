@@ -74,6 +74,43 @@ test('fallback needs explicit choice for empty inventory and is blocked after go
   assert.deepEqual(runtime.chooseExecutionMode('fallback', true), { kind: 'blocked', reasonCode: 'governed_state_retained' });
 });
 
+test('runtime mode honors permitted fallback and close never restores blocked legacy', async () => {
+  const empty = await scope('task-empty');
+  const emptyRuntime = new TaskGovernanceRuntime({ newTaskId: () => 'task-empty', log: new OperationLog(join(empty.root, 'ops.jsonl')) });
+  emptyRuntime.openWorkspace(empty.scope); await emptyRuntime.refreshWorkspace(); emptyRuntime.chooseFallback();
+  const permitted = emptyRuntime.createExecutionRuntime(true);
+  assert.equal(permitted.mode?.(), 'legacy');
+  emptyRuntime.close();
+  assert.equal(permitted.mode?.(), 'legacy');
+
+  const ws = await scope('task-retained');
+  const retained = new TaskGovernanceRuntime({ newTaskId: () => 'task-retained', log: new OperationLog(join(ws.root, 'ops.jsonl')) });
+  retained.openWorkspace(ws.scope); await retained.refreshWorkspace();
+  await retained.buildOrRefreshInputPlan([{ semanticInputId: 'target', semanticName: 'Target', purpose: 'Target', resolutionType: 'missing', sourceRefs: [], dependencyRefs: [], responsibleActor: 'current_user', status: 'unresolved', revision: 0, sensitivity: 'ordinary', anomalies: ['missing'] }]);
+  const blocked = retained.createExecutionRuntime(true);
+  assert.equal(blocked.mode?.(), 'blocked');
+  retained.close();
+  assert.equal(blocked.mode?.(), 'blocked');
+  await Promise.all([rm(empty.root, { recursive: true, force: true }), rm(ws.root, { recursive: true, force: true })]);
+});
+
+test('new human recovery cycle refreshes before decisions and cannot reuse old control state', async () => {
+  const ws = await scope('task-recovery');
+  await writeFile(join(ws.sources, 'facts.txt'), 'v1');
+  const runtime = new TaskGovernanceRuntime({ newTaskId: () => 'task-recovery', log: new OperationLog(join(ws.root, 'ops.jsonl')) });
+  runtime.openWorkspace(ws.scope); await runtime.refreshWorkspace();
+  runtime.invalidateControl();
+  const governed = runtime.createExecutionRuntime(true);
+  assert.equal(governed.mode?.(), 'blocked');
+  await writeFile(join(ws.sources, 'facts.txt'), 'v2');
+  const status = await runtime.beginRecoveryCycle();
+  assert.equal('controlInvalid' in status && status.controlInvalid, false);
+  assert.equal(governed.mode?.(), 'governed');
+  const inventory = runtime.currentInventory;
+  assert.equal(inventory && 'generation' in inventory ? inventory.generation : undefined, 2);
+  await rm(ws.root, { recursive: true, force: true });
+});
+
 test('generated plans publish atomically and independent decisions enforce plan CAS', async () => {
   const ws = await scope('task-1');
   await writeFile(join(ws.sources, 'brief.txt'), 'brief');
@@ -114,7 +151,7 @@ test('production runtime factory is injected, fail-closed, shares task lineage, 
   const base: ToolExecutionRequest = { actionId: 'action-1', runId: 'run-1', source: { kind: 'conversation', goalDigest: 'goal' }, rawInstructionDigest: 'instruction', toolCallId: 'call-1', toolName: 'write', rawArguments: {} };
   const missing = await service.execute(base);
   assert.equal(missing.status, 'unresolved'); assert.equal(handlerCalls, 0);
-  const governedAction = { semanticAction: 'update', semanticTarget: 'Target', valueBindings: [{ semanticInputId: 'value', valueDecisionId: decisionRecord!.artifactId, valueDecisionRevision: decisionRecord!.revision }], expectedEffect: { kind: 'object_status_equals' as const, objectIdentity: 'target', status: 'approved' }, verification: { kind: 'object_status_equals' as const } };
+  const governedAction = { semanticAction: 'write', semanticTarget: 'Target', valueBindings: [{ semanticInputId: 'value', valueDecisionId: decisionRecord!.artifactId, valueDecisionRevision: decisionRecord!.revision }], expectedEffect: { kind: 'object_status_equals' as const, objectIdentity: 'target', status: 'approved' }, verification: { kind: 'object_status_equals' as const } };
   const first = await service.execute({ ...base, governedAction });
   assert.equal(first.status, 'unknown'); assert.equal(handlerCalls, 1);
   const records = await log.load();

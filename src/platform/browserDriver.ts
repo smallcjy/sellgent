@@ -25,6 +25,7 @@ export interface BrowserHighlightHandle {
 
 export interface PageObservation {
   complete: boolean;
+  /** Actual URL observed from the managed browser after the action. */
   url: string;
   origin?: string;
   title?: string;
@@ -32,6 +33,9 @@ export interface PageObservation {
   /** Opaque, fork-issued identity. It is never an LLM-facing selector. */
   targets?: Readonly<Record<string, BrowserTargetIdentity>>;
   text?: readonly string[];
+  /** Deterministically observed semantic states; keys are opaque target refs or domain object identities. */
+  elementStates?: Readonly<Record<string, string>>;
+  objectStatuses?: Readonly<Record<string, string>>;
 }
 
 export type BrowserActionResult = {

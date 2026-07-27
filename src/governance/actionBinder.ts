@@ -114,15 +114,14 @@ export class GovernedActionBinder {
     return Object.freeze({ context: frozenContext, input: frozenInput, decisionRefs, safeRecord, bindingDigest: digest, withHandlerValues, dispose });
   }
 
-  /** Re-reads all exact decision refs after confirmation. Any meaningful drift is stale. */
+  /** Re-reads all exact decision refs after confirmation without replacing or consuming transient values. */
   revalidateExact(binding: BoundGovernedAction, context: GovernedActionContext): BoundGovernedAction {
     if (!sameContext(binding.context, context)) throw new GovernedActionBindingError('stale', 'Governed action context changed after confirmation.');
-    const rebound = this.bindAction(binding.input, context);
-    if (rebound.bindingDigest !== binding.bindingDigest) {
-      rebound.dispose();
+    const currentRefs = binding.input.valueBindings.map(ref => toBoundRef(this.requireDecision(ref, context)));
+    if (canonicalJson(currentRefs) !== canonicalJson(binding.decisionRefs)) {
       throw new GovernedActionBindingError('stale', 'Governed action binding changed after confirmation.');
     }
-    return rebound;
+    return binding;
   }
 
   private requireDecision(binding: ValueDecisionRef, context: GovernedActionContext): ArtifactRecord {

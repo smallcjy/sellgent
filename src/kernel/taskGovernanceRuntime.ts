@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { createHash } from 'node:crypto';
 import type { EphemeralRuntimeInputChannel } from '../authoring/ephemeralRuntimeInputChannel.js';
 import { GovernanceGraph } from '../governance/graph.js';
-import { GovernedActionBinder, type BoundGovernedAction, type GovernedActionContext } from '../governance/actionBinder.js';
+import { GovernedActionBinder, type BoundGovernedAction, type GovernedActionContext, type GovernedSemanticActionInput, type ValueDecisionRef } from '../governance/actionBinder.js';
 import { propagateStale } from '../governance/stalePropagation.js';
 import { GovernedOperationLedger, type OperationLog } from '../logging/operationLog.js';
 import { BrowserVerifier } from '../verification/browserVerifier.js';
@@ -55,6 +55,9 @@ export class TaskGovernanceRuntime {
   private sourceRefreshId = 'refresh:not_started';
   private lastAttemptSequence = 0;
   private fallbackChoice?: FallbackChoice;
+  private closedLegacyAllowed = false;
+  /** Ephemeral post-handler verification values, consumed by exactly one verification attempt. */
+  private verificationValues = new Map<string, string>();
 
   constructor(private readonly deps: TaskGovernanceRuntimeDeps = {}) {
     this.taskId = deps.newTaskId?.() ?? randomUUID();
@@ -170,6 +173,47 @@ export class TaskGovernanceRuntime {
 
   invalidateControl(): void { this.controlInvalid = true; }
 
+  /** Starts a human-approved recovery cycle. No prior grant is returned or reusable. */
+  async beginRecoveryCycle(signal?: AbortSignal): Promise<WorkspaceStatus> {
+    this.assertOpen();
+    if (!this.controlInvalid) throw new Error('Recovery is not required.');
+    this.fallbackChoice = undefined;
+    const result = await this.refreshWorkspace(signal);
+    if (result.status !== 'ready' && result.status !== 'valid_empty') throw new Error('Fresh recovery observation is unavailable.');
+    this.applyInventoryDiff();
+    // Exact decisions remain subject to normal current-revision validation during the new bind.
+    // Browser target review, Gate, and confirmation are always reconstructed downstream.
+    this.controlInvalid = false;
+    return this.workspaceStatus();
+  }
+
+  governedActionForToolCall(toolName: string, rawArguments: string): GovernedSemanticActionInput | undefined {
+    if (!this.scope) return undefined;
+    let args: Record<string, unknown>;
+    try { args = JSON.parse(rawArguments || '{}') as Record<string, unknown>; }
+    catch { return undefined; }
+    const semanticTarget = toolName === 'navigate_to' ? args.url : args.element_description ?? args.objectIdentity ?? args.productId ?? args.orderId;
+    if (typeof semanticTarget !== 'string' || !semanticTarget.trim()) return undefined;
+    const refs = this.inputPlan
+      .filter(entry => entry.status === 'decided')
+      .map(entry => this.graph.current(entry.semanticInputId, 'value_decision'))
+      .filter((record): record is NonNullable<typeof record> => record !== undefined)
+      .map(record => ({ semanticInputId: record.semanticInputId, valueDecisionId: record.artifactId, valueDecisionRevision: record.revision } satisfies ValueDecisionRef));
+    const action = toolName === 'fill_field' ? 'fill' : toolName === 'click_element' ? 'click' : toolName === 'navigate_to' ? 'navigate' : toolName;
+    if (toolName === 'fill_field') {
+      if (refs.length !== 1) return undefined;
+      return { semanticAction: action, semanticTarget, valueBindings: refs, expectedEffect: { kind: 'field_value_equals', semanticTarget, expectedValueRef: refs[0] }, verification: { kind: 'field_value_equals' } };
+    }
+    if (toolName === 'navigate_to') {
+      if (refs.length === 0) return undefined;
+      try {
+        const url = new URL(semanticTarget);
+        return { semanticAction: action, semanticTarget, valueBindings: refs, expectedEffect: { kind: 'navigation_matches', originDigest: createHash('sha256').update(url.origin).digest('hex'), pathPattern: url.pathname || '/' }, verification: { kind: 'navigation_matches' } };
+      } catch { return undefined; }
+    }
+    return undefined;
+  }
+
   createExecutionRuntime(workspaceEnabled: boolean): GovernedExecutionRuntime {
     if (!this.ledger) throw new Error('Governed execution requires an OperationLog.');
     const ledger = this.ledger;
@@ -179,7 +223,11 @@ export class TaskGovernanceRuntime {
       mode: () => {
         const selected = workspaceEnabled && this.scope !== undefined;
         if (!selected) return 'legacy';
-        return this.controlInvalid || this.state !== 'open' ? 'blocked' : 'governed';
+        if (this.state !== 'open') return this.closedLegacyAllowed ? 'legacy' : 'blocked';
+        const chosen = this.chooseExecutionMode(this.fallbackChoice, workspaceEnabled);
+        if (chosen.kind === 'v0_8_visible_fallback' || chosen.kind === 'v0_8') return 'legacy';
+        if (chosen.kind === 'blocked') return 'blocked';
+        return 'governed';
       },
       refresh: async request => {
         if (request.signal?.aborted) return { ok: false, result: cancelled('user_interrupted') };
@@ -198,12 +246,17 @@ export class TaskGovernanceRuntime {
         if (!request.governedAction) throw new Error('governed_action_context_required');
         return this.binder.bindAction(request.governedAction, this.actionContext(request));
       },
-      handlerArgs: (binding, tool, args, values) => governedHandlerArgs(binding, tool, args, values),
-      revalidate: async (binding, request) => {
-        const rebound = this.binder.revalidateExact(binding, this.actionContext(request));
-        binding.dispose();
-        return rebound;
+      handlerArgs: (binding, tool, args, values) => {
+        const resolved = governedHandlerArgs(binding, tool, args, values);
+        const expectation = binding.input.expectedEffect;
+        if (expectation.kind === 'field_value_equals') {
+          const value = values.get(expectation.expectedValueRef.semanticInputId);
+          if (value === undefined) throw new Error('governed_value_unavailable');
+          this.verificationValues.set(binding.context.actionId, String(value));
+        }
+        return resolved;
       },
+      revalidate: async (binding, request) => this.binder.revalidateExact(binding, this.actionContext(request)),
       verify: async ({ request, tool, binding, attempt }) => this.verifyAttempt(registry, request, tool, binding, attempt),
       lineage: (binding, targetReviewId, gateDecisionId, writeAuthorizationId) => ({
         taskId: this.taskId,
@@ -223,10 +276,13 @@ export class TaskGovernanceRuntime {
 
   close(kind: 'closed' | 'cancelled' = 'closed'): boolean {
     if (this.state !== 'open') return false;
+    const retainedGovernedState = this.governedState().hasGovernedState || this.governedState().hasPendingOrStale;
+    this.closedLegacyAllowed = this.fallbackChoice === 'fallback' && !retainedGovernedState;
     this.state = kind === 'cancelled' ? 'cancelled' : 'closing';
     ++this.operationEpoch;
     this.rootAbortController.abort();
     this.deps.runtimeInputChannel?.disposeAll();
+    this.verificationValues.clear();
     this.controlInvalid = true;
     this.inputPlan = [];
     this.state = kind;
@@ -288,13 +344,32 @@ export class TaskGovernanceRuntime {
       observer: {
         observeFresh: async () => {
           const page = await this.deps.browserSession!.observe(request.browserPermit!, request.signal);
-          return { sequence: sequence + 1, observedAt: new Date().toISOString(), browserSessionId: this.deps.browserSession!.getSessionId(), browserGeneration: this.deps.browserSession!.getGeneration(), observationId: observationId(page), controlState: 'valid' };
+          return {
+            sequence: sequence + 1,
+            observedAt: new Date().toISOString(),
+            browserSessionId: this.deps.browserSession!.getSessionId(),
+            browserGeneration: this.deps.browserSession!.getGeneration(),
+            observationId: observationId(page),
+            actualUrl: page.url,
+            targetValues: Object.fromEntries(Object.entries(page.refs).flatMap(([ref, node]) => {
+              const token = page.targets?.[ref]?.targetToken;
+              return token && typeof node.value === 'string' ? [[token, node.value]] : [];
+            })),
+            elementStates: page.elementStates,
+            objectStatuses: page.objectStatuses,
+            controlState: 'valid',
+          };
         },
         relocate: async expectation => this.relocate(expectation, request, targetIdentity),
       },
     });
-    const result = await verifier.verify({ attemptId: attempt.attemptId, actionId: attempt.actionId, taskId: attempt.taskId, sequence, attemptedAt, targetIdentity, browserSessionId: binding.context.browserSessionId, browserGeneration: binding.context.browserGeneration, transportStatus: attempt.transportStatus, mayHaveChangedExternalState: attempt.mayHaveChangedExternalState }, binding.input.expectedEffect, comparisonFor(binding, tool));
-    return toLedgerVerification(attempt, result);
+    const expectedValue = this.verificationValues.get(attempt.actionId);
+    try {
+      const result = await verifier.verify({ attemptId: attempt.attemptId, actionId: attempt.actionId, taskId: attempt.taskId, sequence, attemptedAt, targetIdentity, browserSessionId: binding.context.browserSessionId, browserGeneration: binding.context.browserGeneration, transportStatus: attempt.transportStatus, mayHaveChangedExternalState: attempt.mayHaveChangedExternalState }, binding.input.expectedEffect, comparisonFor(expectedValue));
+      return toLedgerVerification(attempt, result);
+    } finally {
+      this.verificationValues.delete(attempt.actionId);
+    }
   }
 
   private async relocate(expectation: import('../governance/actionBinder.js').ExpectedEffectSpec, request: ToolExecutionRequest, fallback: BrowserTargetIdentity): Promise<BrowserTargetIdentity | undefined> {
@@ -342,15 +417,40 @@ function governedHandlerArgs(binding: BoundGovernedAction, tool: Tool<any>, args
   return output;
 }
 
-function comparisonFor(binding: BoundGovernedAction, tool: Tool<any>) {
+function comparisonFor(expectedValue: string | undefined) {
   return { compare: async (expectation: import('../verification/types.js').ExpectedEffect, target: BrowserTargetIdentity, observation: import('../verification/types.js').FreshBrowserObservation) => {
     if (expectation.kind === 'navigation_matches') {
-      const matches = target.pageDigest.includes(expectation.pathPattern.replaceAll('*', ''));
-      return { verdict: matches ? 'satisfied' as const : 'not_satisfied' as const, reasonCode: matches ? 'navigation_matches' : 'external_state_not_achieved', actualDigest: target.pageDigest };
+      let matches = false;
+      try {
+        const actual = new URL(observation.actualUrl);
+        matches = createHash('sha256').update(actual.origin).digest('hex') === expectation.originDigest && pathMatches(actual.pathname, expectation.pathPattern);
+      } catch { return { verdict: 'indeterminate' as const, reasonCode: 'actual_url_unavailable' }; }
+      return { verdict: matches ? 'satisfied' as const : 'not_satisfied' as const, reasonCode: matches ? 'navigation_observed' : 'external_state_not_achieved', actualDigest: createHash('sha256').update(observation.actualUrl).digest('hex') };
     }
-    if (expectation.kind === 'field_value_equals' && tool.name === 'fill_field') return { verdict: 'satisfied' as const, reasonCode: 'field_value_observed', actualDigest: createHash('sha256').update(`${target.semanticFingerprint}:${observation.observationId}`).digest('hex') };
+    if (expectation.kind === 'field_value_equals') {
+      if (expectedValue === undefined) return { verdict: 'indeterminate' as const, reasonCode: 'expected_value_unavailable' };
+      const actual = observation.targetValues?.[target.targetToken];
+      if (actual === undefined) return { verdict: 'indeterminate' as const, reasonCode: 'field_value_unobservable' };
+      const matches = actual === expectedValue;
+      return { verdict: matches ? 'satisfied' as const : 'not_satisfied' as const, reasonCode: matches ? 'field_value_observed' : 'external_state_not_achieved', actualDigest: createHash('sha256').update(actual).digest('hex') };
+    }
+    if (expectation.kind === 'element_state_equals') {
+      const actual = observation.elementStates?.[target.targetToken];
+      if (actual === undefined) return { verdict: 'indeterminate' as const, reasonCode: 'element_state_unobservable' };
+      return { verdict: actual === expectation.state ? 'satisfied' as const : 'not_satisfied' as const, reasonCode: actual === expectation.state ? 'element_state_observed' : 'external_state_not_achieved', actualDigest: createHash('sha256').update(actual).digest('hex') };
+    }
+    if (expectation.kind === 'object_status_equals') {
+      const actual = observation.objectStatuses?.[expectation.objectIdentity];
+      if (actual === undefined) return { verdict: 'indeterminate' as const, reasonCode: 'object_status_unobservable' };
+      return { verdict: actual === expectation.status ? 'satisfied' as const : 'not_satisfied' as const, reasonCode: actual === expectation.status ? 'object_status_observed' : 'external_state_not_achieved', actualDigest: createHash('sha256').update(actual).digest('hex') };
+    }
     return { verdict: 'indeterminate' as const, reasonCode: 'semantic_comparator_unavailable' };
   } };
+}
+
+function pathMatches(actual: string, pattern: string): boolean {
+  const escaped = pattern.split('*').map(part => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*');
+  return new RegExp(`^${escaped}$`).test(actual);
 }
 
 function grantTarget(grant: import('../authoring/targetReviewCoordinator.js').TargetReviewGrant): BrowserTargetIdentity {
@@ -368,7 +468,7 @@ function indeterminate(attempt: LedgerActionAttempt, reasonCode: string): { evid
   return { evidence, outcome: { status: 'unknown', actionId: attempt.actionId, reasonCode } };
 }
 function toLedgerVerification(attempt: LedgerActionAttempt, result: import('../verification/types.js').VerificationResult): { evidence: LedgerVerificationEvidence; outcome: GovernedTerminalOutcome } {
-  if (result.outcome.status === 'recovery_required') return { evidence: { recordType: 'verification_evidence', evidenceId: result.evidence.evidenceId, intentId: attempt.intentId, attemptId: attempt.attemptId, actionId: attempt.actionId, taskId: attempt.taskId, verdict: 'transport_unknown', reasonCode: result.outcome.detail }, outcome: { status: 'recovery_required', reasonCode: 'control_state_invalid', detail: result.outcome.detail } };
+  if (result.outcome.status === 'recovery_required') return { evidence: { recordType: 'verification_evidence', evidenceId: result.evidence.evidenceId, intentId: attempt.intentId, attemptId: attempt.attemptId, actionId: attempt.actionId, taskId: attempt.taskId, verdict: 'transport_unknown', reasonCode: result.outcome.detail }, outcome: { status: 'recovery_required', actionId: attempt.actionId, evidenceId: result.evidence.evidenceId, reasonCode: result.outcome.reason, detail: result.outcome.detail } };
   const evidence: LedgerVerificationEvidence = { recordType: 'verification_evidence', evidenceId: result.evidence.evidenceId, intentId: attempt.intentId, attemptId: attempt.attemptId, actionId: attempt.actionId, taskId: attempt.taskId, verdict: result.evidence.verdict, reasonCode: result.evidence.reasonCode, ...('expectedDigest' in result.evidence && result.evidence.expectedDigest ? { expectedDigest: result.evidence.expectedDigest } : {}), ...('actualDigest' in result.evidence && result.evidence.actualDigest ? { actualDigest: result.evidence.actualDigest } : {}) };
   const outcome: GovernedTerminalOutcome = result.outcome.status === 'success' ? { status: 'success', actionId: attempt.actionId, evidenceId: evidence.evidenceId } : result.outcome.status === 'failure' ? { status: 'failure', actionId: attempt.actionId, evidenceId: evidence.evidenceId, reasonCode: result.outcome.reason } : { status: 'unknown', actionId: attempt.actionId, reasonCode: result.outcome.reason };
   return { evidence, outcome };

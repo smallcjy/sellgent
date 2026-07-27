@@ -146,6 +146,9 @@ export class Kernel {
   chooseWorkspaceFallback(): ExecutionMode {
     return this.workspaceEnabled ? this.taskRuntime.chooseFallback() : this.taskRuntime.chooseExecutionMode(undefined, false);
   }
+  beginRecoveryCycle(signal?: AbortSignal): Promise<WorkspaceStatus> {
+    return this.taskRuntime.beginRecoveryCycle(signal);
+  }
   closeTask(): { readonly abandoned: boolean } {
     const abandoned = this.taskRuntime.hasUnresolvedOrPendingState;
     this.taskRuntime.close();
@@ -219,6 +222,8 @@ export function createKernel(
     trace,
     executionService: deps.executionService,
     authoringService: deps.authoringService,
+    governedActionForToolCall: (toolName, rawArguments) => taskRuntime.governedActionForToolCall(toolName, rawArguments),
+    workspaceActive: () => deps.workspaceEnabled === true && taskRuntime.workspaceScope !== undefined,
   });
 
   const rollback = new RollbackService(

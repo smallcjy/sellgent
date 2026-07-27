@@ -90,6 +90,21 @@ test('ordinary values stay handler-local and sensitive values are one-shot, safe
   await assert.rejects(() => bound.withHandlerValues(() => 'nope'), /unavailable/);
 });
 
+test('sensitive value survives exact post-confirmation revalidation once and is then consumed', async () => {
+  const channel = new InMemoryEphemeralRuntimeInputChannel(async () => 'one-shot-private');
+  const ref = await channel.request({ name: 'contact_email', purpose: 'email', sensitivity: 'personal_or_business' });
+  const graph = new GovernanceGraph();
+  const recorded = new ValueDecisionService(graph, 'task-1').recordExplicitUserDecision({ semanticInputId: 'contact_email', expectedRevision: 0, decision: 'supply', sensitivity: 'personal', transientValueRef: ref.opaqueId }, { kind: 'current_user', actorId: 'user-1' });
+  assert.equal(recorded.ok, true);
+  const actionBinder = binder(graph, channel);
+  const bound = actionBinder.bindAction(input(recorded.record), context);
+  const revalidated = actionBinder.revalidateExact(bound, context);
+  assert.equal(revalidated, bound);
+  assert.equal(await revalidated.withHandlerValues(values => values.get('contact_email')), 'one-shot-private');
+  await assert.rejects(() => revalidated.withHandlerValues(() => 'replay'), /unavailable/);
+  assert.doesNotMatch(JSON.stringify(revalidated.safeRecord), /one-shot-private/);
+});
+
 test('fails closed when sensitive transient channels are absent or already disposed', async () => {
   const graph = new GovernanceGraph();
   const sensitive = new ValueDecisionService(graph, 'task-1').recordExplicitUserDecision({ semanticInputId: 'contact_email', expectedRevision: 0, decision: 'supply', sensitivity: 'personal', transientValueRef: 'opaque-ref' }, { kind: 'current_user', actorId: 'user-1' });
