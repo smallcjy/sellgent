@@ -29,6 +29,9 @@ import { UnknownWriteError } from '../platform/writeOutcome.js';
 import { ToolExecutionService } from '../tools/executionService.js';
 import { randomUUID } from 'node:crypto';
 import type { BrowserSessionState } from '../browser/sessionTypes.js';
+import { SensitiveInputGuard } from '../authoring/sensitiveInputGuard.js';
+import type { SkillAuthoringService } from '../authoring/skillAuthoringService.js';
+import type { GovernedSemanticActionInput } from '../governance/actionBinder.js';
 
 /** UI 回调：让关键步骤对用户可见。CLI 注入真实输出，测试注入收集器。 */
 export interface AgentUI {
@@ -78,6 +81,13 @@ export interface AgentDeps {
   trace?: TraceSink;
   /** Optional prebuilt service for browser-enabled runtime composition. */
   executionService?: ToolExecutionService;
+  /** Optional session-scoped authoring lifecycle. */
+  authoringService?: SkillAuthoringService;
+  /** Shared entrance guard: rejected input never reaches history, LLM, or trace. */
+  sensitiveInputGuard?: SensitiveInputGuard;
+  /** Kernel-owned semantic context builder for model tool calls in an active Workspace. */
+  governedActionForToolCall?: (toolName: string, rawArguments: string) => GovernedSemanticActionInput | undefined;
+  workspaceActive?: () => boolean;
 }
 
 const SYSTEM_PROMPT = `You are an e-commerce operations assistant that helps the user query and modify the price and stock of a single product.
@@ -91,6 +101,7 @@ export class Agent {
   private readonly deps: AgentDeps;
   /** 只读 trace 发射器：恒非空，关闭 = NoopTraceSink。失败通知接 ui.onNotice（fail-safe）。 */
   private readonly trace: TraceEmitter;
+  private readonly sensitiveInputGuard: SensitiveInputGuard;
 
   constructor(deps: AgentDeps) {
     this.deps = deps;
@@ -98,6 +109,7 @@ export class Agent {
       deps.trace ?? new NoopTraceSink(),
       (msg) => deps.ui.onNotice(msg),
     );
+    this.sensitiveInputGuard = deps.sensitiveInputGuard ?? new SensitiveInputGuard();
   }
 
   /** 创建一段新会话（仅 system；多轮共享一个 Session 实例）。 */
@@ -126,6 +138,11 @@ export class Agent {
   ): Promise<LoopResult> {
     const { llm, registry, ui, maxRounds, budget, minKeepTurns, charsPerToken } =
       this.deps;
+    const admission = this.sensitiveInputGuard.assess(rawInstruction);
+    if (admission.kind === 'rejected') {
+      ui.onNotice(admission.message);
+      return { stopReason: 'error', message: admission.message };
+    }
     session.addUser(rawInstruction);
     const tools = registry.toOpenAITools();
     let browserTaskObserved = false;
@@ -265,9 +282,10 @@ export class Agent {
     let browserTaskObserved = false;
     const requests = toolCalls.map((call) => {
       const tool = this.deps.registry.get(call.name);
-      browserTaskObserved ||= call.name === 'navigate_to' || call.name === 'click_element' || call.name === 'fill_field' || call.name === 'execute_skill';
+      if (tool) browserTaskObserved ||= isBrowserLifecycleTool(tool.name);
       if (tool) this.trace.emit({ type: 'tool_dispatch', toolName: tool.name, kind: tool.kind });
       this.deps.ui.onToolCall(call.name, redactCliToolArguments(call.name, call.rawArguments));
+      const governedAction = this.deps.governedActionForToolCall?.(call.name, call.rawArguments);
       return {
         actionId: randomUUID(),
         runId,
@@ -276,6 +294,7 @@ export class Agent {
         toolCallId: call.id,
         toolName: call.name,
         rawArguments: call.rawArguments,
+        ...(governedAction ? { governedAction } : {}),
         signal,
       };
     });
@@ -283,6 +302,7 @@ export class Agent {
     const executed = await service.execute(requests);
     for (let index = 0; index < toolCalls.length; index++) {
       const result = executed[index];
+      browserTaskObserved ||= result.browserOutcome !== undefined;
       browserOutcome ??= result.browserOutcome;
       this.deps.ui.onToolResult(toolCalls[index].name, result.content);
       results.set(toolCalls[index].id, result.content);
@@ -293,7 +313,10 @@ export class Agent {
 
   private executionService(): ToolExecutionService {
     if (this.deps.executionService) return this.deps.executionService;
-    const toolDeps: import('../tools/registry.js').ToolDeps = { ...this.deps.stores, llm: this.deps.llm, registry: this.deps.registry };
+    const toolDeps: import('../tools/registry.js').ToolDeps = {
+      ...this.deps.stores, llm: this.deps.llm, registry: this.deps.registry,
+      authoringService: this.deps.authoringService, ask: this.deps.ask,
+    };
     const service = new ToolExecutionService({
       registry: this.deps.registry,
       toolDeps,
@@ -672,6 +695,10 @@ export class Agent {
     });
     return `Error: ${msg}`;
   }
+}
+
+export function isBrowserLifecycleTool(toolName: string): boolean {
+  return toolName === 'navigate_to' || toolName === 'click_element' || toolName === 'fill_field' || toolName === 'execute_skill';
 }
 
 export function redactCliToolArguments(toolName: string, rawArguments: string): unknown {

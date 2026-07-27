@@ -31,7 +31,7 @@ export type TraceEvent =
   | (TraceEnvelope & {
       type: 'tool_dispatch';
       toolName: string;
-      kind: 'read' | 'write';
+      kind: 'read' | 'write' | 'page_write';
     })
   | (TraceEnvelope & {
       type: 'gate_decision';
@@ -60,6 +60,16 @@ export type TraceEvent =
       status: 'executed' | 'cancelled' | 'stale' | 'replan_required' | 'failed' | 'unknown' | 'blocked';
     })
   | (TraceEnvelope & {
+      type: 'skill_authoring';
+      authoringId: string;
+      event: import('../logging/operationLog.js').SkillAuthoringEventName;
+      candidateRevision?: number;
+      validationRunId?: string;
+      actionId?: string;
+      targetReviewId?: string;
+      saveDecisionId?: string;
+    })
+  | (TraceEnvelope & {
       type: 'rollback_summary';
       rolledback: number;
       cancelled: number;
@@ -71,7 +81,7 @@ export type TraceEvent =
 export type TraceEventInput =
   | { type: 'turn_start'; instructionDigest: string }
   | { type: 'llm_call'; round: number; trimmed: boolean; retried: boolean }
-  | { type: 'tool_dispatch'; toolName: string; kind: 'read' | 'write' }
+  | { type: 'tool_dispatch'; toolName: string; kind: 'read' | 'write' | 'page_write' }
   | {
       type: 'gate_decision';
       toolName: string;
@@ -84,6 +94,7 @@ export type TraceEventInput =
   | { type: 'browser_session'; sessionId: string; state: import('../browser/sessionTypes.js').BrowserSessionState; reason?: string }
   | { type: 'human_intervention'; runId: string; event: 'waiting' | 'resume_requested' | 'resuming' | 'resumed' | 'waiting_again' | 'resume_failed' | 'cancelled'; reason?: string }
   | { type: 'browser_action_terminal'; actionId: string; status: 'executed' | 'cancelled' | 'stale' | 'replan_required' | 'failed' | 'unknown' | 'blocked' }
+  | { type: 'skill_authoring'; authoringId: string; event: import('../logging/operationLog.js').SkillAuthoringEventName; candidateRevision?: number; validationRunId?: string; actionId?: string; targetReviewId?: string; saveDecisionId?: string }
   | {
       type: 'rollback_summary';
       rolledback: number;

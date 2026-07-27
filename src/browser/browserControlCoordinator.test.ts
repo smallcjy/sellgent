@@ -38,6 +38,8 @@ class FakeDriver implements BrowserDriver {
     if (this.observeError) throw this.observeError;
     return this.observations.shift() ?? page();
   }
+  async highlightTarget() { this.calls.push('highlight'); return { handle: 'highlight-1' }; }
+  async clearHighlight() { this.calls.push('clear'); return 'cleared' as const; }
   async open(): Promise<{ status: 'executed' }> { this.calls.push('open'); return { status: 'executed' }; }
   async click(): Promise<{ status: 'executed' }> { this.calls.push('click'); return { status: 'executed' }; }
   async fill(): Promise<{ status: 'executed' }> { this.calls.push('fill'); return { status: 'executed' }; }

@@ -31,7 +31,7 @@ export interface SkillDefinition {
     key_elements?: Array<{
       /** Human-readable description (e.g., "Submit button"). */
       description: string;
-      /** Locator hint (e.g., "role=button, text contains 'Submit'"). */
+      /** Natural-language semantic hint; locator expressions are forbidden. */
       hint: string;
     }>;
   };
@@ -42,7 +42,16 @@ export interface SkillDefinition {
     require_confirmation?: string[];
     /** Operation types forbidden by policy (e.g., ["navigate_away"]). */
     forbidden_actions?: string[];
+    /** Typed semantic placeholders. Runtime values are never persisted in a Skill. */
+    runtime_inputs?: RuntimeInputSpec[];
   };
+}
+
+/** A runtime value that a Skill may request through a separate ephemeral channel. */
+export interface RuntimeInputSpec {
+  name: string;
+  purpose: string;
+  sensitivity: 'ordinary' | 'personal_or_business';
 }
 
 /**
@@ -56,7 +65,7 @@ export interface SkillResult {
   success: boolean;
 
   /** Why the execution terminated. */
-  reason: 'goal_achieved' | 'target_not_achieved' | 'failed' | 'error';
+  reason: 'goal_achieved' | 'target_not_achieved' | 'failed' | 'error' | 'unknown' | 'recovery_required';
 
   /** Number of decision-execution rounds performed. */
   rounds: number;
@@ -66,6 +75,8 @@ export interface SkillResult {
 
   /** Error message if reason === 'error'. */
   error?: string;
+  /** A target correction created a revised authoring candidate; the old action was not executed. */
+  authoring?: { status: 'candidate_ready' | 'clarifying' | 'failed'; candidateId?: string; revision?: number; preview?: string; message?: string; reason?: string };
 }
 
 /**

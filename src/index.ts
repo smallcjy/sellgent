@@ -16,6 +16,11 @@ import { fillFieldTool } from './tools/fillField.js';
 import { clickElementTool } from './tools/clickElement.js';
 import { listSkillsTool } from './tools/listSkills.js';
 import { executeSkillTool } from './tools/executeSkill.js';
+import { authorSkillTool } from './tools/authorSkill.js';
+import { SkillAuthoringService } from './authoring/skillAuthoringService.js';
+import { LlmSkillCandidateGenerator } from './authoring/candidateGenerator.js';
+import { SkillRepository } from './skill/repository.js';
+import { executeSkill } from './skill/executor.js';
 import { createKernel } from './kernel/kernel.js';
 import { Cli } from './cli/cli.js';
 import { OperationLog } from './logging/operationLog.js';
@@ -29,6 +34,9 @@ import { AgentBrowserDriver } from './platform/agentBrowserDriver.js';
 import { BrowserSessionManager } from './browser/browserSessionManager.js';
 import { BrowserControlCoordinator, type HumanControlEvent } from './browser/browserControlCoordinator.js';
 import { ToolExecutionService } from './tools/executionService.js';
+import { TargetReviewCoordinator, type TargetReviewDecision } from './authoring/targetReviewCoordinator.js';
+import { renderTargetReviewPresentation, type TargetReviewPresentation } from './authoring/targetReviewPresentation.js';
+import { InMemoryEphemeralRuntimeInputChannel } from './authoring/ephemeralRuntimeInputChannel.js';
 import type { ToolDeps } from './tools/registry.js';
 
 async function main(): Promise<void> {
@@ -70,6 +78,7 @@ async function main(): Promise<void> {
   registry.register(clickElementTool);
   registry.register(listSkillsTool);
   registry.register(executeSkillTool);
+  registry.register(authorSkillTool);
 
   // 5. Setup dependencies (minimal for web operation agent)
   const log = new OperationLog(config.logFile);
@@ -125,6 +134,15 @@ async function main(): Promise<void> {
     trace: browserTrace,
     audit: (event) => { void auditControl(event).catch(() => ui.onNotice('Browser audit could not be recorded.')); },
   });
+  const targetReview = new TargetReviewCoordinator(browserDriver, log);
+  const runtimeInputChannel = new InMemoryEphemeralRuntimeInputChannel(cli.ask);
+  let authoringService: SkillAuthoringService | undefined;
+  const askTargetDecision = async (presentation: TargetReviewPresentation): Promise<TargetReviewDecision> => {
+    const answer = (await cli.ask(`\n${renderTargetReviewPresentation(presentation)}\nType "approve" to confirm this target, "reject" to reject it, "cancel" to stop authoring, or describe the correction in your own words: `)).trim();
+    const normalized = answer.toLowerCase();
+    if (normalized === 'approve' || normalized === 'reject' || normalized === 'cancel') return normalized;
+    return answer ? { kind: 'correction', text: answer } : 'reject';
+  };
   const executionService = new ToolExecutionService({
     registry, toolDeps, policy, thresholds, ask: cli.ask, log,
     control: {
@@ -135,10 +153,31 @@ async function main(): Promise<void> {
         return { ok: true };
       },
     },
-    browser: { session: browserSession, driver: browserDriver, coordinator },
+    browser: { session: browserSession, driver: browserDriver, coordinator, targetReview, askTargetDecision,
+      onTargetCorrection: async (request, correction) => {
+        const candidate = authoringService?.store.get((request.source as any).candidateId ?? '');
+        return candidate
+          ? authoringService?.revise(candidate.candidateId, candidate.revision, correction, request.signal)
+          : undefined;
+      } },
     trace: browserTrace,
   });
   toolDeps.executionService = executionService;
+  authoringService = new SkillAuthoringService({
+    generator: new LlmSkillCandidateGenerator(llm),
+    repository: new SkillRepository(),
+    log,
+    trace: browserTrace,
+    runtimeInputChannel,
+    validateDefinition: (definition, signal, context) => executeSkill(definition, {
+      llm, registry, executionService, browserSession, runtimeInputChannel,
+      source: { kind: 'authoring_validation', candidateId: context?.candidateId, candidateRevision: context?.revision },
+      runId: `authoring-validation-${crypto.randomUUID()}`, signal,
+    }),
+  });
+  toolDeps.authoringService = authoringService!;
+  toolDeps.runtimeInputChannel = runtimeInputChannel;
+  toolDeps.ask = cli.ask;
 
   // 6. Create Kernel (note: stores will be minimal/mock for web agent)
   const kernel = createKernel(
@@ -159,7 +198,11 @@ async function main(): Promise<void> {
       rejectStreak,
       trace,
       executionService,
+      authoringService,
       browserSession,
+      browserDriver,
+      runtimeInputChannel,
+      workspaceEnabled: config.workspace.enabled,
     },
     0, // sessionStartIndex
   );

@@ -2,6 +2,7 @@
 
 **日期**：2025-07-25  
 **参与者**：用户 + Claude Opus 4.8
+**后续定档**：本记录保留当时的产品重定位与初始路线假设。2026-07-27 已重新定义 Sellgent 的产品价值，并将 v0.9.0 从“领域知识学习”重构为“Task Workspace + 输入协作闭环”；涉及当前产品价值与 v0.9.0 时，以 `product_value_and_v0.9.0_reframing_discussion_log.md` 和活动路线为准。
 
 ## 背景
 

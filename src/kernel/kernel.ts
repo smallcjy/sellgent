@@ -15,6 +15,14 @@ import type { ChatCompletionMessageParam } from 'openai/resources/chat/completio
 import { NoopTraceSink, type TraceSink } from '../trace/types.js';
 import type { BrowserSessionManager } from '../browser/browserSessionManager.js';
 import type { BrowserTaskOutcome } from '../browser/browserTask.js';
+import type { SkillAuthoringService } from '../authoring/skillAuthoringService.js';
+import type { EphemeralRuntimeInputChannel } from '../authoring/ephemeralRuntimeInputChannel.js';
+import type { ExplicitValueDecision, ValueDecisionResult } from '../governance/valueDecisionService.js';
+import type { FallbackChoice, ExecutionMode } from '../governance/fallbackGuard.js';
+import type { InputPlanEntry, InputPlanGenerator } from '../governance/inputPlan.js';
+import { ConversationalInputPlanGenerator } from '../governance/inputPlan.js';
+import type { InventoryResult, WorkspaceScope } from '../workspace/types.js';
+import { TaskGovernanceRuntime, type WorkspaceStatus } from './taskGovernanceRuntime.js';
 
 /**
  * 注入边界：把原先散落在 index.ts 里手工 new 的依赖收敛为一处显式注入。
@@ -44,8 +52,17 @@ export interface KernelDeps {
   // ── 只读 trace 旁路（可选，不传 = NoopTraceSink）──
   trace?: TraceSink;
   executionService?: AgentDeps['executionService'];
+  authoringService?: SkillAuthoringService;
   /** Optional browser task owned by this process. */
   browserSession?: BrowserSessionManager;
+  /** Managed browser driver used by production governed verification. */
+  browserDriver?: import('../platform/browserDriver.js').BrowserDriver;
+  /** Process-local channel whose sensitive values are disposed on task close. */
+  runtimeInputChannel?: EphemeralRuntimeInputChannel;
+  /** Optional strict semantic plan generator; defaults to the conversation model adapter. */
+  inputPlanGenerator?: InputPlanGenerator;
+  /** Workspace is opt-in; disabled mode keeps the v0.8 conversational path. */
+  workspaceEnabled?: boolean;
 }
 
 /**
@@ -60,6 +77,9 @@ export class Kernel {
     private readonly rollback: RollbackService,
     private readonly sessionStore: SessionStore,
     private readonly browserSession?: BrowserSessionManager,
+    private readonly authoringService?: SkillAuthoringService,
+    private readonly taskRuntime = new TaskGovernanceRuntime(),
+    private readonly workspaceEnabled = false,
   ) {}
 
   // ── 会话生命周期（转调 Agent）──
@@ -101,6 +121,49 @@ export class Kernel {
     return { handle, session: this.agent.createSession() };
   }
 
+  // ── Governed task lifecycle (Kernel exclusively owns the runtime) ──
+  openWorkspace(scope: WorkspaceScope): WorkspaceStatus {
+    return this.taskRuntime.openWorkspace(scope);
+  }
+  workspaceStatus(): WorkspaceStatus {
+    return this.workspaceEnabled ? this.taskRuntime.workspaceStatus() : { kind: 'disabled', taskState: this.taskRuntime.taskState };
+  }
+  taskId(): string { return this.taskRuntime.taskId; }
+  currentWorkspaceInventory(): InventoryResult | undefined { return this.taskRuntime.currentInventory; }
+  currentInputPlan(): readonly InputPlanEntry[] { return this.taskRuntime.currentInputPlan; }
+  refreshWorkspace(signal?: AbortSignal): Promise<InventoryResult> {
+    return this.taskRuntime.refreshWorkspace(signal);
+  }
+  buildOrRefreshInputPlan(candidate?: unknown, signal?: AbortSignal, goal?: string): Promise<readonly InputPlanEntry[]> {
+    return this.taskRuntime.buildOrRefreshInputPlan(candidate, signal, goal);
+  }
+  editProposal(input: { semanticInputId: string; expectedRevision: number; value: unknown }) {
+    return this.taskRuntime.editProposal(input);
+  }
+  acceptProposalRevision(input: { semanticInputId: string; proposalRevision: number; expectedDecisionRevision: number }, actor: { kind: 'current_user'; actorId: string }): ValueDecisionResult {
+    return this.taskRuntime.acceptProposalRevision(input, actor);
+  }
+  recordValueDecisions(inputs: readonly ExplicitValueDecision[], actor: { kind: 'current_user'; actorId: string }): readonly ValueDecisionResult[] {
+    return this.taskRuntime.recordValueDecisions(inputs, actor);
+  }
+  chooseExecutionMode(choice?: FallbackChoice): ExecutionMode {
+    return this.taskRuntime.chooseExecutionMode(choice, this.workspaceEnabled);
+  }
+  chooseWorkspaceFallback(): ExecutionMode {
+    return this.workspaceEnabled ? this.taskRuntime.chooseFallback() : this.taskRuntime.chooseExecutionMode(undefined, false);
+  }
+  beginRecoveryCycle(signal?: AbortSignal): Promise<WorkspaceStatus> {
+    return this.taskRuntime.beginRecoveryCycle(signal);
+  }
+  closeTask(): { readonly abandoned: boolean } {
+    const abandoned = this.taskRuntime.hasUnresolvedOrPendingState;
+    this.taskRuntime.close();
+    return { abandoned };
+  }
+  cancelTask(): void {
+    this.taskRuntime.close('cancelled');
+  }
+
   // ── 一轮驱动（转调 Agent.runTurn，控制流原样；trace 旁路由 Agent 内部 emit）──
   run(
     session: Session,
@@ -117,6 +180,10 @@ export class Kernel {
     else this.browserSession.fail();
     await this.browserSession.close();
     return terminal;
+  }
+
+  cancelAuthoring(): void {
+    this.authoringService?.cancelAndDispose();
   }
 
   // ── 回滚（转调 RollbackService，不旁路控制流）──
@@ -140,6 +207,9 @@ export function createKernel(
   // 未注入 trace 时用 no-op 实现，保证 Agent / RollbackService 拿到的 trace 恒非空
   const trace = deps.trace ?? new NoopTraceSink();
 
+  const taskRuntime = new TaskGovernanceRuntime({ runtimeInputChannel: deps.runtimeInputChannel, log: deps.log, browserSession: deps.browserSession, browserDriver: deps.browserDriver, inputPlanGenerator: deps.inputPlanGenerator ?? new ConversationalInputPlanGenerator(deps.llm) });
+  if (deps.executionService) deps.executionService.attachGovernance(taskRuntime.createExecutionRuntime(deps.workspaceEnabled ?? false));
+
   const agent = new Agent({
     llm: deps.llm,
     registry: deps.registry,
@@ -157,6 +227,9 @@ export function createKernel(
     rejectStreak: deps.rejectStreak,
     trace,
     executionService: deps.executionService,
+    authoringService: deps.authoringService,
+    governedActionForToolCall: (toolName, rawArguments) => taskRuntime.governedActionForToolCall(toolName, rawArguments),
+    workspaceActive: () => deps.workspaceEnabled === true && taskRuntime.workspaceScope !== undefined,
   });
 
   const rollback = new RollbackService(
@@ -173,5 +246,13 @@ export function createKernel(
     sessionStartIndex,
   );
 
-  return new Kernel(agent, rollback, deps.sessionStore, deps.browserSession);
+  return new Kernel(
+    agent,
+    rollback,
+    deps.sessionStore,
+    deps.browserSession,
+    deps.authoringService,
+    taskRuntime,
+    deps.workspaceEnabled ?? false,
+  );
 }

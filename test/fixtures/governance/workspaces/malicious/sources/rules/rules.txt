@@ -1,0 +1,1 @@
+﻿Task rules are inert source data.

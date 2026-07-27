@@ -24,9 +24,39 @@ import {
 import { Spinner } from './spinner.js';
 import { RawInput } from './rawInput.js';
 import { InputHistory } from './lineEditor.js';
+import { SensitiveInputGuard } from '../authoring/sensitiveInputGuard.js';
+import { realpath } from 'node:fs/promises';
+import { renderClarificationBatches, renderInputPlan, renderWorkspaceStatus, summarizeSources } from './governanceRender.js';
+import type { WorkspaceScope } from '../workspace/types.js';
 
 /** 跨重启输入历史召回上限：读入的历史行数上限，避免历史文件无界增长拖慢启动。 */
 const MAX_PERSISTED_HISTORY_LINES = 100;
+
+/** CLI 交互层：raw-mode 自绘输入（闭合框 + 历史）、展示关键步骤、接确认。 */
+function formatToolArgs(args: unknown): string {
+  if (!args || typeof args !== 'object' || Array.isArray(args)) return '';
+  const a = args as Record<string, unknown>;
+  const pickSafe = (key: string): string | null => {
+    const value = a[key];
+    return value == null || value === '' || isSensitiveArgument(key, value) ? null : String(value);
+  };
+  const primary = pickSafe('sku') ?? pickSafe('productId') ?? pickSafe('orderId') ?? pickSafe('id') ?? pickSafe('query') ?? pickSafe('name');
+  if (primary == null) return '<REDACTED ARGS>';
+  const extra = pickSafe('price') ?? pickSafe('stock') ?? pickSafe('quantity');
+  const label = extra == null ? primary : `${primary}, ${extra}`;
+  return label.length > 60 ? `${label.slice(0, 57)}…` : label;
+}
+
+function isSensitiveArgument(key: string, value: unknown): boolean {
+  return /(?:token|code|password|passcode|secret|otp|captcha|verification.?code|auth(?:orization)?|credential|api.?key|cookie|session|value|email|username|user)/i.test(key)
+    || typeof value === 'object';
+}
+
+function safeErrorMessage(error: unknown): string {
+  const message = error instanceof Error ? error.message : 'unknown error';
+  return /(?:token|password|secret|credential|api.?key|authorization|bearer)/i.test(message) ? 'sensitive error details were withheld' : message;
+}
+export { formatToolArgs };
 
 /** CLI 交互层：raw-mode 自绘输入（闭合框 + 历史）、展示关键步骤、接确认。 */
 export class Cli implements HumanControlDecisionSource {
@@ -42,6 +72,7 @@ export class Cli implements HumanControlDecisionSource {
   private newInputLines: string[] = [];
   /** LLM 等待指示器（display-only）：turn 开始起转，首个输出 / 工具调用 / 通知到达即停。 */
   private readonly spinner = new Spinner();
+  private readonly sensitiveInputGuard = new SensitiveInputGuard();
 
   /**
    * @param exitWindowMs Ctrl+C 双击退出窗口（毫秒，默认 1000）。
@@ -78,7 +109,7 @@ export class Cli implements HumanControlDecisionSource {
       },
       onToolCall: (name, args) => {
         this.spinner.stop();
-        const label = this.formatArgs(args);
+        const label = formatToolArgs(args);
         const suffix = label ? dim(` (${label})`) : '';
         console.log(`\n${green(glyph.toolCall)} ${bold(name)}${suffix}`);
         // 履约不可逆：确认门弹出前先给一个显眼的一次性警示。
@@ -126,35 +157,6 @@ export class Cli implements HumanControlDecisionSource {
   private renderBrowserState(state: BrowserSessionState, message: string): void {
     this.spinner.stop();
     console.log(`\n${dim(`[Browser ${state}]`)} ${message}`);
-  }
-
-  /**
-   * 工具参数 → 紧凑标识串。挑常见键（SKU / 商品 / 订单 / 查询）渲染一个简短标签替代
-   * 整段 JSON.stringify；超长截断。绝不含凭证——工具参数只携带商品 / 订单业务字段，
-   * token 类走独立注入通道不入参数。
-   */
-  private formatArgs(args: unknown): string {
-    if (!args || typeof args !== 'object') return '';
-    const a = args as Record<string, unknown>;
-    const pick = (k: string): string | null => {
-      const v = a[k];
-      return v == null || v === '' ? null : String(v);
-    };
-    const primary =
-      pick('sku') ??
-      pick('productId') ??
-      pick('orderId') ??
-      pick('id') ??
-      pick('query') ??
-      pick('name');
-    if (primary != null) {
-      const extra = pick('price') ?? pick('stock') ?? pick('quantity');
-      const s = extra != null ? `${primary}, ${extra}` : primary;
-      return s.length > 60 ? s.slice(0, 57) + '…' : s;
-    }
-    // 无已知键：退化为紧凑 JSON（截断），避免刷屏。
-    const json = JSON.stringify(args);
-    return json.length > 60 ? json.slice(0, 57) + '…' : json;
   }
 
   /**
@@ -321,6 +323,7 @@ export class Cli implements HumanControlDecisionSource {
       title,
       '',
       hint('Sessions', '"sessions" · "sessions new [name]" · "sessions load <id>"'),
+      hint('Workspace', '"workspace use <root> fact_material=<path> user_rule_material=<path>" · "workspace refresh" · "workspace plan"'),
       '',
       dim(`  ${glyph.prompt} Ctrl+C interrupts a running command; press again while idle to exit.`),
       dim(`  ${glyph.prompt} Type exit / quit to leave.`),
@@ -370,6 +373,11 @@ export class Cli implements HumanControlDecisionSource {
         }
         if (res.kind === 'aborted') continue; // 理论上 readBox 不返回 aborted，保底
         const input = res.value.trim();
+        const admission = this.sensitiveInputGuard.assess(input);
+        if (admission.kind === 'rejected') {
+          console.log(dim(`\n${admission.message}`));
+          continue;
+        }
         if (input === '') {
           ctrlC.lastCtrlCAt = null; // 有效交互（哪怕空行）清空双击窗口
           continue;
@@ -380,6 +388,12 @@ export class Cli implements HumanControlDecisionSource {
         // 记录本次会话新输入，退出前批量落盘。
         this.newInputLines.push(input);
         if (input === 'exit' || input === 'quit') break;
+
+        // ── workspace commands are explicit lifecycle controls, not a wizard ──
+        if (input === 'workspace status' || input === 'workspace refresh' || input === 'workspace plan' || input === 'workspace fallback' || input === 'workspace close' || input.startsWith('workspace use ') || input.startsWith('workspace decide ') || input.startsWith('workspace proposal edit ') || input.startsWith('workspace proposal accept ')) {
+          await this.dispatchWorkspace(kernel, input, session);
+          continue;
+        }
 
         // ── undo 指令分发（确定性显式指令，不经 LLM）──
         if (input === 'undo' || input === 'undo last' || input === 'undo session') {
@@ -405,7 +419,12 @@ export class Cli implements HumanControlDecisionSource {
           continue;
         }
 
-        // ── 普通指令：每轮重建 controller（不用单例，避免陈旧 signal 污染下一轮）──
+        // ── 普通指令：governance mode is checked before entering either runtime path ──
+        const executionMode = kernel.chooseExecutionMode();
+        if (executionMode.kind === 'blocked') {
+          console.log(`\nGoverned execution is blocked: ${executionMode.reasonCode}. Resolve or refresh the governed state; use "workspace fallback" only when it is explicitly permitted.`);
+          continue;
+        }
         ctrlC.running = true;
         this.controller = new AbortController();
         this.streamed = false;
@@ -434,6 +453,7 @@ export class Cli implements HumanControlDecisionSource {
         // stopReason === 'aborted' 时 runTurn 已发 'Interrupted; stopped safely.' 提示，回到 You: 输入态。
       }
     } finally {
+      kernel.cancelAuthoring();
       this.input.stop(); // 退出 raw 模式、摘除 keypress 监听、恢复终端（幂等）
       await kernel.closeBrowserTask();
       await this.persistNewInputLines(); // 退出前批量追加本次会话新输入
@@ -502,6 +522,103 @@ export class Cli implements HumanControlDecisionSource {
     return kernel.createSession();
   }
 
+  async dispatchWorkspace(kernel: Kernel, input: string, _session?: Session): Promise<void> {
+    if (input === 'workspace status') {
+      console.log('\n' + renderWorkspaceStatus(kernel.workspaceStatus(), kernel.currentWorkspaceInventory(), kernel.currentInputPlan()));
+      const entries = kernel.currentInputPlan();
+      if (entries.length > 0) console.log('\n' + renderInputPlan(entries) + '\n' + renderClarificationBatches(entries));
+      return;
+    }
+    if (input === 'workspace refresh') {
+      try {
+        const inventory = await kernel.refreshWorkspace();
+        console.log(`\nWorkspace refresh: ${summarizeSources(inventory.status === 'ready' ? inventory.sources : [])}`);
+        console.log(renderWorkspaceStatus(kernel.workspaceStatus(), inventory, kernel.currentInputPlan()));
+        if (inventory.status === 'ready') {
+          const plan = await kernel.buildOrRefreshInputPlan(undefined, undefined, 'Refresh the semantic inputs required for the current conversational task.');
+          console.log('\n' + renderInputPlan(plan) + '\n' + renderClarificationBatches(plan));
+        }
+      } catch (error) {
+        console.log(`\nWorkspace refresh did not complete: ${safeErrorMessage(error)}`);
+      }
+      return;
+    }
+    if (input === 'workspace plan') {
+      try {
+        const plan = await kernel.buildOrRefreshInputPlan(undefined, undefined, 'Identify the semantic inputs required for the current conversational task.');
+        console.log('\n' + renderInputPlan(plan) + '\n' + renderClarificationBatches(plan));
+      } catch (error) {
+        console.log(`\nInput Plan generation did not complete: ${safeErrorMessage(error)}`);
+      }
+      return;
+    }
+    if (input === 'workspace fallback') {
+      const mode = kernel.chooseWorkspaceFallback();
+      console.log(mode.kind === 'v0_8_visible_fallback'
+        ? '\nSafe fallback selected explicitly. Governed artifacts are not available to the legacy path.'
+        : `\nFallback blocked: ${mode.kind === 'blocked' ? mode.reasonCode : 'fallback_not_applicable'}.`);
+      return;
+    }
+    if (input.startsWith('workspace proposal edit ')) {
+      const match = /^workspace proposal edit\s+(\S+)\s+(\d+)\s+([\s\S]+)$/.exec(input);
+      if (!match) { console.log('\nProposal edit requires: workspace proposal edit <semanticInputId> <expectedProposalRevision> <content>.'); return; }
+      const [, semanticInputId, revision, value] = match;
+      const result = kernel.editProposal({ semanticInputId, expectedRevision: Number(revision), value });
+      console.log(result.ok ? `\nProposal edited for ${semanticInputId} at revision ${result.record.revision}. Explicit acceptance is still required.` : `\nProposal edit conflicted for ${semanticInputId}.`);
+      return;
+    }
+    if (input.startsWith('workspace proposal accept ')) {
+      const match = /^workspace proposal accept\s+(\S+)\s+(\d+)\s+(\d+)$/.exec(input);
+      if (!match) { console.log('\nProposal acceptance requires: workspace proposal accept <semanticInputId> <exactProposalRevision> <expectedDecisionRevision>.'); return; }
+      const [, semanticInputId, proposalRevision, decisionRevision] = match;
+      const result = kernel.acceptProposalRevision({ semanticInputId, proposalRevision: Number(proposalRevision), expectedDecisionRevision: Number(decisionRevision) }, { kind: 'current_user', actorId: 'cli-user' });
+      console.log(result.ok ? `\nExact proposal revision ${proposalRevision} accepted for ${semanticInputId}; Value Decision revision ${result.record.revision} recorded.` : `\nProposal acceptance not recorded for ${semanticInputId}: ${result.reason}.`);
+      return;
+    }
+    if (input.startsWith('workspace decide ')) {
+      const match = /^workspace decide\s+(\S+)\s+(\d+)\s+([\s\S]+)$/.exec(input);
+      if (!match) {
+        console.log('\nDecision requires: workspace decide <semanticInputId> <expectedRevision> <answer>.');
+        return;
+      }
+      const [, semanticInputId, revision, answer] = match;
+      const result = kernel.recordValueDecisions([{ semanticInputId, expectedRevision: Number(revision), decision: 'supply', value: answer }], { kind: 'current_user', actorId: 'cli-user' })[0];
+      console.log(result.ok
+        ? `\nDecision recorded for ${semanticInputId} at revision ${result.record.revision}.`
+        : `\nDecision not recorded for ${semanticInputId}: ${result.reason}.`);
+      return;
+    }
+    if (input === 'workspace close') {
+      const { abandoned } = kernel.closeTask();
+      console.log(abandoned
+        ? '\nWorkspace closed. Unresolved or pending governed state was abandoned; no fallback was entered.'
+        : '\nWorkspace closed. No governed state was retained and no fallback was entered.');
+      return;
+    }
+    const match = /^workspace use\s+(.+?)\s+fact_material=(.+?)\s+user_rule_material=(.+)$/.exec(input);
+    if (!match) {
+      console.log('\nWorkspace use requires: workspace use <root> fact_material=<path> user_rule_material=<path>.');
+      return;
+    }
+    const [, requested, factPath, rulePath] = match;
+    try {
+      const [root, canonicalFacts, canonicalRules] = await Promise.all([realpath(requested), realpath(factPath), realpath(rulePath)]);
+      if (canonicalFacts === canonicalRules) throw new Error('material paths must be distinct');
+      const scope: WorkspaceScope = {
+        taskId: kernel.taskId(), root,
+        regions: [
+          { kind: 'user_source', canonicalRoot: canonicalFacts, materialRole: 'fact_material' },
+          { kind: 'user_source', canonicalRoot: canonicalRules, materialRole: 'user_rule_material' },
+        ],
+      };
+      kernel.openWorkspace(scope);
+      console.log('\nWorkspace selected with explicit material role mappings; no files were read.');
+      console.log(renderWorkspaceStatus(kernel.workspaceStatus()));
+    } catch {
+      console.log('\nWorkspace selection failed. Root and both distinct material paths must be existing readable directories.');
+    }
+  }
+
   /**
    * 运行中 `sessions` / `sessions new [name]` / `sessions load <id>` 分发。
    * 确定性显式指令，不经 LLM（沿用 `undo` 范式）。返回切换后应持有的 Session 引用
@@ -526,6 +643,7 @@ export class Cli implements HumanControlDecisionSource {
     }
 
     if (input === 'sessions new' || input.startsWith('sessions new ')) {
+      kernel.cancelAuthoring();
       const name = input === 'sessions new' ? undefined : input.slice('sessions new '.length).trim();
       const { session: created } = await kernel.createNamedSession(name || undefined);
       console.log(`\nStarted a new session${name ? ` "${name}"` : ''}.\n`);
@@ -533,6 +651,7 @@ export class Cli implements HumanControlDecisionSource {
     }
 
     if (input.startsWith('sessions load ')) {
+      kernel.cancelAuthoring();
       const id = input.slice('sessions load '.length).trim();
       const restored = await kernel.loadSessionById(id);
       if (!restored) {

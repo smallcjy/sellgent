@@ -15,13 +15,13 @@ import { ZodError } from 'zod';
 
 test('should load valid skill definition', async () => {
   const validYaml = `
-name: test_form
+name: test-form
 goal: Submit the product form with provided data
 page_hints:
   url_pattern: https://example.com/products/*
   key_elements:
     - description: Submit button
-      hint: role=button, text contains 'Submit'
+      hint: the button labeled Submit
 constraints:
   require_confirmation:
     - click_submit
@@ -31,14 +31,14 @@ constraints:
 
   // Stub fs.readFile to return valid YAML
   const mockReadFile = async (path: string, _encoding: BufferEncoding) => {
-    assert.equal(path, 'skills/test_form.yaml');
+    assert.equal(path, 'skills/test-form.yaml');
     return validYaml;
   };
 
-  const result = await loadSkillImpl('test_form', 'skills/', mockReadFile);
+  const result = await loadSkillImpl('test-form', 'skills/', mockReadFile);
 
   // Assert: correct parsing of all fields
-  assert.equal(result.name, 'test_form');
+  assert.equal(result.name, 'test-form');
   assert.equal(result.goal, 'Submit the product form with provided data');
   assert.equal(result.page_hints.url_pattern, 'https://example.com/products/*');
   assert.equal(result.page_hints.key_elements?.length, 1);
@@ -49,7 +49,7 @@ constraints:
 
 test('should throw ZodError when required field is missing', async () => {
   const invalidYaml = `
-name: test_form
+name: test-form
 page_hints:
   url_pattern: https://example.com/products/*
 constraints:
@@ -61,7 +61,7 @@ constraints:
   };
 
   await assert.rejects(
-    async () => loadSkillImpl('test_form', 'skills/', mockReadFile),
+    async () => loadSkillImpl('test-form', 'skills/', mockReadFile),
     (error: Error) => {
       assert.ok(error instanceof ZodError, 'Expected ZodError');
       const errorMessage = error.message.toLowerCase();
@@ -76,7 +76,7 @@ constraints:
 
 test('should throw error when goal contains step sequence', async () => {
   const stepSequenceYaml = `
-name: test_form
+name: test-form
 goal: "Step 1: Open the page, Step 2: Fill the form"
 page_hints:
   url_pattern: https://example.com/products/*
@@ -89,7 +89,7 @@ constraints:
   };
 
   await assert.rejects(
-    async () => loadSkillImpl('test_form', 'skills/', mockReadFile),
+    async () => loadSkillImpl('test-form', 'skills/', mockReadFile),
     (error: Error) => {
       assert.ok(error instanceof ZodError, 'Expected ZodError');
       const errorMessage = error.message.toLowerCase();
@@ -125,7 +125,7 @@ test('should throw ENOENT when file does not exist', async () => {
 
 test('should throw error when filename does not match name field', async () => {
   const mismatchYaml = `
-name: other_skill
+name: other-skill
 goal: Do something else
 page_hints:
   url_pattern: https://example.com/*
@@ -138,7 +138,7 @@ constraints:
   };
 
   await assert.rejects(
-    async () => loadSkillImpl('test_form', 'skills/', mockReadFile),
+    async () => loadSkillImpl('test-form', 'skills/', mockReadFile),
     (error: Error) => {
       const errorMessage = error.message.toLowerCase();
       assert.ok(
@@ -146,7 +146,7 @@ constraints:
         `Expected error to mention 'mismatch', got: ${error.message}`
       );
       assert.ok(
-        error.message.includes('test_form') && error.message.includes('other_skill'),
+        error.message.includes('test-form') && error.message.includes('other-skill'),
         `Expected error to show both filenames, got: ${error.message}`
       );
       return true;

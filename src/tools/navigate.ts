@@ -9,7 +9,7 @@ type NavigateArgs = z.infer<typeof NavigateArgsSchema>;
 export const navigateTool: Tool<NavigateArgs> = {
   name: 'navigate_to',
   description: 'Navigate to a URL',
-  kind: 'read',
+  kind: 'page_write',
   baseRisk: 'low',
   jsonSchema: { type: 'object', properties: { url: { type: 'string', description: 'An HTTP or HTTPS URL' } }, required: ['url'] },
   argsSchema: NavigateArgsSchema,

@@ -37,6 +37,8 @@ class FakeDriver implements BrowserDriver {
   async connect(): Promise<void> { this.calls.push('connect'); }
   async getConnectedEndpoint() { this.calls.push('identity'); return this.connected; }
   async observe() { this.calls.push('observe'); return observation(); }
+  async highlightTarget() { this.calls.push('highlight'); return { handle: 'highlight-1' }; }
+  async clearHighlight() { this.calls.push('clear'); return 'cleared' as const; }
   async open(): Promise<{ status: 'executed' | 'failed' | 'unknown'; error?: string }> {
     this.calls.push('open');
     await this.openDelay?.promise;
