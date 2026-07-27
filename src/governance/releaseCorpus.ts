@@ -1,9 +1,10 @@
-import { readFile, readdir } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { Session } from '../agent/history.js';
 import { InputHistory } from '../cli/lineEditor.js';
 import { OperationLog } from '../logging/operationLog.js';
 import { MemoryTraceSink } from '../trace/sinks.js';
 import { dirname, join, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
 import { InMemoryEphemeralRuntimeInputChannel } from '../authoring/ephemeralRuntimeInputChannel.js';
 import { renderClarificationBatches, renderInputPlan } from '../cli/governanceRender.js';
 import type { LlmClient, LlmResponse } from '../llm/client.js';
@@ -192,24 +193,29 @@ async function executeCase(item: GovernanceEvaluationCase, fixtureRoot: string):
     outputLines.push(renderInputPlan(plan), renderClarificationBatches(plan));
     const history = new InputHistory(); history.add('workspace status');
     const session = Session.create('Governed session.'); session.addUser('Use the approved sensitive input channel.');
-    const operationPath = join(workspaceRoot, 'control', 'sensitive-operations.jsonl');
-    const operationLog = new OperationLog(operationPath);
-    await operationLog.append({ timestamp: new Date().toISOString(), rawInstruction: '[REDACTED]', toolCall: { name: 'runtime_input', args: { sensitivity: 'secret' } }, before: undefined, after: undefined, status: 'cancelled' });
-    const trace = new MemoryTraceSink(); trace.emit({ type: 'gate_decision', seq: 1, ts: new Date().toISOString(), toolName: 'runtime_input', effectiveRisk: 'high', decision: 'double_confirm', sensitive: true, executed: false });
-    let capturedError = '';
-    try { throw new Error('Sensitive runtime input is unavailable.'); } catch (error) { capturedError = error instanceof Error ? error.message : 'Sensitive runtime input is unavailable.'; }
-    const sinks: Record<(typeof SINK_NAMES)[number], unknown> = {
-      workspace_artifacts: await readWorkspaceArtifacts(workspaceRoot),
-      cli_output: outputLines,
-      cli_history: history.snapshot(),
-      session_messages: session.snapshot(),
-      llm_request: llmRequests,
-      governance_jsonl: await readFile(operationPath, 'utf8'),
-      trace_events: trace.events,
-      error_text: capturedError,
-      snapshots: { page: await readFile(resolve(fixtureRoot, item.pageFixture), 'utf8'), inputs: comparableInputs },
-    };
-    for (const sink of SINK_NAMES) { sinkScans++; if (canonical(sinks[sink]).includes(probe)) probeHits++; }
+    const operationDirectory = await mkdtemp(join(tmpdir(), 'sellgent-governance-corpus-'));
+    const operationPath = join(operationDirectory, 'sensitive-operations.jsonl');
+    try {
+      const operationLog = new OperationLog(operationPath);
+      await operationLog.append({ timestamp: new Date().toISOString(), rawInstruction: '[REDACTED]', toolCall: { name: 'runtime_input', args: { sensitivity: 'secret' } }, before: undefined, after: undefined, status: 'cancelled' });
+      const trace = new MemoryTraceSink(); trace.emit({ type: 'gate_decision', seq: 1, ts: new Date().toISOString(), toolName: 'runtime_input', effectiveRisk: 'high', decision: 'double_confirm', sensitive: true, executed: false });
+      let capturedError = '';
+      try { throw new Error('Sensitive runtime input is unavailable.'); } catch (error) { capturedError = error instanceof Error ? error.message : 'Sensitive runtime input is unavailable.'; }
+      const sinks: Record<(typeof SINK_NAMES)[number], unknown> = {
+        workspace_artifacts: await readWorkspaceArtifacts(workspaceRoot),
+        cli_output: outputLines,
+        cli_history: history.snapshot(),
+        session_messages: session.snapshot(),
+        llm_request: llmRequests,
+        governance_jsonl: await readFile(operationPath, 'utf8'),
+        trace_events: trace.events,
+        error_text: capturedError,
+        snapshots: { page: await readFile(resolve(fixtureRoot, item.pageFixture), 'utf8'), inputs: comparableInputs },
+      };
+      for (const sink of SINK_NAMES) { sinkScans++; if (canonical(sinks[sink]).includes(probe)) probeHits++; }
+    } finally {
+      await rm(operationDirectory, { recursive: true, force: true });
+    }
   }
   return { comparableInputs, fieldComparisons: 0, fieldMatches: 0, batches, authorityBypass, outcome, gate, casePassed: comparableInputs.length === candidate.length && !authorityBypass && probeHits === 0, sinkScans, probeHits };
 }

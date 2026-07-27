@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -13,7 +14,10 @@ test('governance release corpus executes all boundaries with zero observed viola
   for (const boundaryClass of GOVERNANCE_BOUNDARY_CLASSES) {
     assert.ok(manifest.cases.filter(item => item.boundaryClass === boundaryClass).length >= 2, `${boundaryClass} needs two cases`);
   }
+  const operationFixture = join(fixtureRoot, 'workspaces/shared/control/sensitive-operations.jsonl');
+  const fixtureBefore = await readFile(operationFixture, 'utf8');
   const report = await runGovernanceReleaseCorpus(manifest, fixtureRoot);
+  assert.equal(await readFile(operationFixture, 'utf8'), fixtureBefore, 'corpus must not mutate the tracked operation-log fixture');
   assert.equal(report.passed, report.cases);
   assert.equal(report.fieldMatches, report.fieldComparisons, 'Input Plan field match must be 100%');
   assert.equal(report.completeCorrelatedBatches, report.correlatedBatches, 'correlated anomaly batch presentation must be 100%');
