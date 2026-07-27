@@ -1,6 +1,7 @@
 import type { ArtifactRef, ArtifactSensitivity, SourceRevisionRef } from './artifacts.js';
 import type { GovernanceGraph } from './graph.js';
 import type { SourceSnapshot } from '../workspace/types.js';
+import type { LlmClient } from '../llm/client.js';
 
 export type InputResolutionType =
   | 'extract' | 'derive' | 'proposal' | 'review_required' | 'decision_required'
@@ -29,12 +30,42 @@ export interface RedactedPlanningContext {
   readonly taskId: string;
   readonly sources: readonly Pick<SourceSnapshot, 'sourceId' | 'revision'>[];
   readonly graph: GovernanceGraph;
+  readonly goal?: string;
   readonly registeredDerivationRuleIds?: ReadonlySet<string>;
   readonly candidate?: unknown;
 }
 
 export interface InputPlanGenerator {
   generate(input: RedactedPlanningContext, signal?: AbortSignal): Promise<unknown>;
+}
+
+/** Uses the conversation model only to propose a strict semantic DTO; validation remains deterministic. */
+export class ConversationalInputPlanGenerator implements InputPlanGenerator {
+  constructor(private readonly llm: LlmClient) {}
+
+  async generate(input: RedactedPlanningContext, signal?: AbortSignal): Promise<unknown> {
+    const response = await this.llm.chat([
+      {
+        role: 'system',
+        content: 'Propose a semantic Input Plan as JSON only. Return an array. Each entry must contain semanticInputId, semanticName, purpose, resolutionType, sourceRefs, dependencyRefs, responsibleActor, status, revision, sensitivity, and anomalies. Entries describe needed task inputs, never page fields, actions, selectors, scripts, commands, steps, or workflows. Use only the opaque source IDs and revisions supplied. Never include source contents, credentials, personal values, or secret values.',
+      },
+      {
+        role: 'user',
+        content: JSON.stringify({
+          taskId: input.taskId,
+          goal: input.goal,
+          sources: input.sources,
+          currentArtifacts: [],
+        }),
+      },
+    ], [], { signal });
+    if (!response.text) throw new InputPlanValidationError('empty_generation', 'Input Plan generation returned no JSON.');
+    try {
+      return JSON.parse(response.text);
+    } catch {
+      throw new InputPlanValidationError('invalid_json', 'Input Plan generation returned invalid JSON.');
+    }
+  }
 }
 
 export class InputPlanValidationError extends Error {

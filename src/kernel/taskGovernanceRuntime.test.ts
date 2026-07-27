@@ -66,11 +66,33 @@ test('fallback needs explicit choice for empty inventory and is blocked after go
   await runtime.refreshWorkspace();
   assert.deepEqual(runtime.chooseExecutionMode(undefined, true), { kind: 'blocked', reasonCode: 'fallback_choice_required' });
   assert.deepEqual(runtime.chooseExecutionMode('fallback', true), { kind: 'v0_8_visible_fallback', reasonCode: 'explicit_empty_or_failed_inventory', legacyArtifacts: [] });
-  runtime.buildOrRefreshInputPlan([{
+  await runtime.buildOrRefreshInputPlan([{
     semanticInputId: 'target', semanticName: 'Target', purpose: 'Select target',
     resolutionType: 'missing', sourceRefs: [], dependencyRefs: [], responsibleActor: 'current_user',
     status: 'unresolved', revision: 0, sensitivity: 'ordinary', anomalies: ['missing'],
   }]);
+  assert.deepEqual(runtime.chooseExecutionMode('fallback', true), { kind: 'blocked', reasonCode: 'governed_state_retained' });
+});
+
+test('generated plans publish atomically and independent decisions enforce plan CAS', async () => {
+  const ws = await scope('task-1');
+  await writeFile(join(ws.sources, 'brief.txt'), 'brief');
+  const runtime = new TaskGovernanceRuntime({
+    newTaskId: () => 'task-1',
+    inputPlanGenerator: { async generate() {
+      return [
+        { semanticInputId: 'one', semanticName: 'One', purpose: 'First choice', resolutionType: 'decision_required', sourceRefs: [], dependencyRefs: [], responsibleActor: 'current_user', status: 'unresolved', revision: 0, sensitivity: 'ordinary', anomalies: ['decision_required'] },
+        { semanticInputId: 'two', semanticName: 'Two', purpose: 'Second choice', resolutionType: 'missing', sourceRefs: [], dependencyRefs: [], responsibleActor: 'current_user', status: 'unresolved', revision: 0, sensitivity: 'ordinary', anomalies: ['missing'] },
+      ];
+    } },
+  });
+  runtime.openWorkspace(ws.scope); await runtime.refreshWorkspace();
+  await runtime.buildOrRefreshInputPlan();
+  const first = runtime.recordValueDecisions([{ semanticInputId: 'one', expectedRevision: 0, decision: 'supply', value: 'approved-one' }], { kind: 'current_user', actorId: 'user' })[0];
+  assert.equal(first.ok, true);
+  assert.deepEqual(runtime.currentInputPlan.map(entry => [entry.semanticInputId, entry.status]), [['one', 'decided'], ['two', 'unresolved']]);
+  const stale = runtime.recordValueDecisions([{ semanticInputId: 'one', expectedRevision: 0, decision: 'replace', value: 'must-not-win' }], { kind: 'current_user', actorId: 'user' })[0];
+  assert.deepEqual(stale, { ok: false, reason: 'revision_conflict' });
   assert.deepEqual(runtime.chooseExecutionMode('fallback', true), { kind: 'blocked', reasonCode: 'governed_state_retained' });
 });
 

@@ -26,7 +26,6 @@ import { RawInput } from './rawInput.js';
 import { InputHistory } from './lineEditor.js';
 import { SensitiveInputGuard } from '../authoring/sensitiveInputGuard.js';
 import { realpath } from 'node:fs/promises';
-import { join } from 'node:path';
 import { renderClarificationBatches, renderInputPlan, renderWorkspaceStatus, summarizeSources } from './governanceRender.js';
 import type { WorkspaceScope } from '../workspace/types.js';
 
@@ -324,7 +323,7 @@ export class Cli implements HumanControlDecisionSource {
       title,
       '',
       hint('Sessions', '"sessions" · "sessions new [name]" · "sessions load <id>"'),
-      hint('Workspace', '"workspace use <path>" · "workspace status" · "workspace refresh" · "workspace close"'),
+      hint('Workspace', '"workspace use <path>" · "workspace refresh" · "workspace plan" · "workspace decide <id> <revision> <answer>"'),
       '',
       dim(`  ${glyph.prompt} Ctrl+C interrupts a running command; press again while idle to exit.`),
       dim(`  ${glyph.prompt} Type exit / quit to leave.`),
@@ -391,8 +390,8 @@ export class Cli implements HumanControlDecisionSource {
         if (input === 'exit' || input === 'quit') break;
 
         // ── workspace commands are explicit lifecycle controls, not a wizard ──
-        if (input === 'workspace status' || input === 'workspace refresh' || input === 'workspace close' || input.startsWith('workspace use ')) {
-          await this.dispatchWorkspace(kernel, input);
+        if (input === 'workspace status' || input === 'workspace refresh' || input === 'workspace plan' || input === 'workspace fallback' || input === 'workspace close' || input.startsWith('workspace use ') || input.startsWith('workspace decide ')) {
+          await this.dispatchWorkspace(kernel, input, session);
           continue;
         }
 
@@ -420,7 +419,12 @@ export class Cli implements HumanControlDecisionSource {
           continue;
         }
 
-        // ── 普通指令：每轮重建 controller（不用单例，避免陈旧 signal 污染下一轮）──
+        // ── 普通指令：governance mode is checked before entering either runtime path ──
+        const executionMode = kernel.chooseExecutionMode();
+        if (executionMode.kind === 'blocked') {
+          console.log(`\nGoverned execution is blocked: ${executionMode.reasonCode}. Resolve or refresh the governed state; use "workspace fallback" only when it is explicitly permitted.`);
+          continue;
+        }
         ctrlC.running = true;
         this.controller = new AbortController();
         this.streamed = false;
@@ -518,7 +522,7 @@ export class Cli implements HumanControlDecisionSource {
     return kernel.createSession();
   }
 
-  private async dispatchWorkspace(kernel: Kernel, input: string): Promise<void> {
+  async dispatchWorkspace(kernel: Kernel, input: string, _session?: Session): Promise<void> {
     if (input === 'workspace status') {
       console.log('\n' + renderWorkspaceStatus(kernel.workspaceStatus(), kernel.currentWorkspaceInventory(), kernel.currentInputPlan()));
       const entries = kernel.currentInputPlan();
@@ -530,9 +534,42 @@ export class Cli implements HumanControlDecisionSource {
         const inventory = await kernel.refreshWorkspace();
         console.log(`\nWorkspace refresh: ${summarizeSources(inventory.status === 'ready' ? inventory.sources : [])}`);
         console.log(renderWorkspaceStatus(kernel.workspaceStatus(), inventory, kernel.currentInputPlan()));
+        if (inventory.status === 'ready') {
+          const plan = await kernel.buildOrRefreshInputPlan(undefined, undefined, 'Refresh the semantic inputs required for the current conversational task.');
+          console.log('\n' + renderInputPlan(plan) + '\n' + renderClarificationBatches(plan));
+        }
       } catch (error) {
         console.log(`\nWorkspace refresh did not complete: ${safeErrorMessage(error)}`);
       }
+      return;
+    }
+    if (input === 'workspace plan') {
+      try {
+        const plan = await kernel.buildOrRefreshInputPlan(undefined, undefined, 'Identify the semantic inputs required for the current conversational task.');
+        console.log('\n' + renderInputPlan(plan) + '\n' + renderClarificationBatches(plan));
+      } catch (error) {
+        console.log(`\nInput Plan generation did not complete: ${safeErrorMessage(error)}`);
+      }
+      return;
+    }
+    if (input === 'workspace fallback') {
+      const mode = kernel.chooseWorkspaceFallback();
+      console.log(mode.kind === 'v0_8_visible_fallback'
+        ? '\nSafe fallback selected explicitly. Governed artifacts are not available to the legacy path.'
+        : `\nFallback blocked: ${mode.kind === 'blocked' ? mode.reasonCode : 'fallback_not_applicable'}.`);
+      return;
+    }
+    if (input.startsWith('workspace decide ')) {
+      const match = /^workspace decide\s+(\S+)\s+(\d+)\s+([\s\S]+)$/.exec(input);
+      if (!match) {
+        console.log('\nDecision requires: workspace decide <semanticInputId> <expectedRevision> <answer>.');
+        return;
+      }
+      const [, semanticInputId, revision, answer] = match;
+      const result = kernel.recordValueDecisions([{ semanticInputId, expectedRevision: Number(revision), decision: 'supply', value: answer }], { kind: 'current_user', actorId: 'cli-user' })[0];
+      console.log(result.ok
+        ? `\nDecision recorded for ${semanticInputId} at revision ${result.record.revision}.`
+        : `\nDecision not recorded for ${semanticInputId}: ${result.reason}.`);
       return;
     }
     if (input === 'workspace close') {
@@ -549,21 +586,15 @@ export class Cli implements HumanControlDecisionSource {
     }
     try {
       const root = await realpath(requested);
-      const [sources, proposals, output, control] = await Promise.all(['sources', 'proposals', 'output', 'control'].map(async name => realpath(join(root, name))));
       const scope: WorkspaceScope = {
         taskId: kernel.taskId(), root,
-        regions: [
-          { kind: 'user_source', canonicalRoot: sources },
-          { kind: 'agent_proposal', canonicalRoot: proposals },
-          { kind: 'output', canonicalRoot: output },
-          { kind: 'system_control', canonicalRoot: control },
-        ],
+        regions: [{ kind: 'user_source', canonicalRoot: root }],
       };
       kernel.openWorkspace(scope);
-      console.log('\nWorkspace selected. The scope contains four declared ownership regions; no files were read.');
+      console.log('\nWorkspace selected at the explicit root. Semantic regions will be derived from the task plan; no fixed directory names are required and no files were read.');
       console.log(renderWorkspaceStatus(kernel.workspaceStatus()));
     } catch {
-      console.log('\nWorkspace selection failed. Select an existing task workspace with sources, proposals, output, and control regions.');
+      console.log('\nWorkspace selection failed. Select an existing readable directory.');
     }
   }
 

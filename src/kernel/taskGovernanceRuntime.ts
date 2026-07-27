@@ -13,7 +13,7 @@ import { locateElement } from '../skill/locator.js';
 import type { GovernedExecutionRuntime, ToolExecutionRequest, ToolExecutionResult } from '../tools/executionService.js';
 import type { Tool } from '../tools/registry.js';
 import type { ActionAttempt as LedgerActionAttempt, GovernedTerminalOutcome, VerificationEvidence as LedgerVerificationEvidence } from '../governance/lineage.js';
-import { buildInputPlan, type InputPlanEntry, type RedactedPlanningContext } from '../governance/inputPlan.js';
+import { buildInputPlan, type InputPlanEntry, type InputPlanGenerator, type RedactedPlanningContext } from '../governance/inputPlan.js';
 import { GovernanceLineage } from '../governance/lineage.js';
 import { ValueDecisionService, type ExplicitValueDecision, type ValueDecisionResult } from '../governance/valueDecisionService.js';
 import { chooseExecutionMode, type ExecutionMode, type FallbackChoice } from '../governance/fallbackGuard.js';
@@ -32,6 +32,7 @@ export interface TaskGovernanceRuntimeDeps {
   readonly log?: OperationLog;
   readonly browserSession?: BrowserSessionManager;
   readonly browserDriver?: BrowserDriver;
+  readonly inputPlanGenerator?: InputPlanGenerator;
 }
 
 /** Kernel-owned, process-local lifecycle boundary for one governed task. */
@@ -53,6 +54,7 @@ export class TaskGovernanceRuntime {
   private sourceRefs = new Map<string, { artifactId: string; revision: number; sourceRevision: string }>();
   private sourceRefreshId = 'refresh:not_started';
   private lastAttemptSequence = 0;
+  private fallbackChoice?: FallbackChoice;
 
   constructor(private readonly deps: TaskGovernanceRuntimeDeps = {}) {
     this.taskId = deps.newTaskId?.() ?? randomUUID();
@@ -68,8 +70,7 @@ export class TaskGovernanceRuntime {
   get currentInputPlan(): readonly InputPlanEntry[] { return this.inputPlan; }
   currentSourceArtifactRefs(): readonly { artifactId: string; revision: number }[] { return [...this.sourceRefs.values()].map(ref => ({ artifactId: ref.artifactId, revision: ref.revision })); }
   get hasUnresolvedOrPendingState(): boolean {
-    return this.inputPlan.some(entry => entry.status === 'unresolved' || entry.status === 'stale')
-      || this.lineage.incompleteIntentIds().length > 0;
+    return this.inputPlan.length > 0 || this.lineage.incompleteIntentIds().length > 0;
   }
 
   openWorkspace(scope: WorkspaceScope): WorkspaceStatus {
@@ -81,6 +82,7 @@ export class TaskGovernanceRuntime {
     this.sourceRefs.clear();
     this.sourceRefreshId = 'refresh:not_started';
     this.inputPlan = [];
+    this.fallbackChoice = undefined;
     return this.workspaceStatus();
   }
 
@@ -106,27 +108,49 @@ export class TaskGovernanceRuntime {
     return result;
   }
 
-  buildOrRefreshInputPlan(candidate: unknown): readonly InputPlanEntry[] {
+  async buildOrRefreshInputPlan(candidate?: unknown, signal?: AbortSignal, goal?: string): Promise<readonly InputPlanEntry[]> {
     this.assertOpen();
     if (!this.scope || !this.inventory || (this.inventory.status !== 'ready' && this.inventory.status !== 'valid_empty')) {
       throw new Error('A readable workspace inventory is required before planning.');
     }
+    const epoch = ++this.operationEpoch;
     const context: RedactedPlanningContext = {
       taskId: this.taskId,
       sources: this.inventory.sources.map(source => ({ sourceId: source.sourceId, revision: source.revision })),
       graph: this.graph,
+      ...(goal ? { goal } : {}),
     };
-    this.inputPlan = buildInputPlan(context, candidate);
+    const proposed = candidate === undefined
+      ? await this.deps.inputPlanGenerator?.generate(context, signal)
+      : candidate;
+    if (proposed === undefined) throw new Error('Input Plan generation is unavailable.');
+    const plan = buildInputPlan(context, proposed);
+    if (!this.canPublish(epoch, signal)) throw new Error('Task is no longer current.');
+    this.inputPlan = plan;
     return this.inputPlan;
   }
 
   recordValueDecisions(inputs: readonly ExplicitValueDecision[], actor: { kind: 'current_user'; actorId: string }): readonly ValueDecisionResult[] {
     this.assertOpen();
-    const results = inputs.map(input => this.decisions.recordExplicitUserDecision(input, actor));
+    const results = inputs.map(input => {
+      const entry = this.inputPlan.find(candidate => candidate.semanticInputId === input.semanticInputId);
+      if (this.inputPlan.length > 0 && (!entry || entry.revision !== input.expectedRevision)) return { ok: false, reason: 'revision_conflict' } as const;
+      const result = this.decisions.recordExplicitUserDecision({
+        ...input,
+        dependencies: input.dependencies ?? entry?.dependencyRefs,
+        sensitivity: input.sensitivity ?? entry?.sensitivity,
+      }, actor);
+      if (result.ok) {
+        this.inputPlan = this.inputPlan.map(candidate => candidate.semanticInputId === input.semanticInputId
+          ? Object.freeze({ ...candidate, status: 'decided' as const, revision: result.record.revision })
+          : candidate);
+      }
+      return result;
+    });
     return Object.freeze(results);
   }
 
-  chooseExecutionMode(choice?: FallbackChoice, workspaceEnabled = true): ExecutionMode {
+  chooseExecutionMode(choice: FallbackChoice = this.fallbackChoice, workspaceEnabled = true): ExecutionMode {
     if (!workspaceEnabled) return chooseExecutionMode({ kind: 'disabled' });
     const status = this.workspaceStatus();
     if (status.kind === 'not_selected' || status.kind === 'disabled') return chooseExecutionMode({ kind: 'not_selected' });
@@ -136,6 +160,12 @@ export class TaskGovernanceRuntime {
       hasPendingOrStale: status.hasPendingOrStale,
       controlInvalid: status.controlInvalid || this.state !== 'open',
     }, choice);
+  }
+
+  chooseFallback(): ExecutionMode {
+    const mode = this.chooseExecutionMode('fallback', true);
+    if (mode.kind === 'v0_8_visible_fallback') this.fallbackChoice = 'fallback';
+    return mode;
   }
 
   invalidateControl(): void { this.controlInvalid = true; }

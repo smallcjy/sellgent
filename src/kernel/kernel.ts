@@ -19,7 +19,8 @@ import type { SkillAuthoringService } from '../authoring/skillAuthoringService.j
 import type { EphemeralRuntimeInputChannel } from '../authoring/ephemeralRuntimeInputChannel.js';
 import type { ExplicitValueDecision, ValueDecisionResult } from '../governance/valueDecisionService.js';
 import type { FallbackChoice, ExecutionMode } from '../governance/fallbackGuard.js';
-import type { InputPlanEntry } from '../governance/inputPlan.js';
+import type { InputPlanEntry, InputPlanGenerator } from '../governance/inputPlan.js';
+import { ConversationalInputPlanGenerator } from '../governance/inputPlan.js';
 import type { InventoryResult, WorkspaceScope } from '../workspace/types.js';
 import { TaskGovernanceRuntime, type WorkspaceStatus } from './taskGovernanceRuntime.js';
 
@@ -58,6 +59,8 @@ export interface KernelDeps {
   browserDriver?: import('../platform/browserDriver.js').BrowserDriver;
   /** Process-local channel whose sensitive values are disposed on task close. */
   runtimeInputChannel?: EphemeralRuntimeInputChannel;
+  /** Optional strict semantic plan generator; defaults to the conversation model adapter. */
+  inputPlanGenerator?: InputPlanGenerator;
   /** Workspace is opt-in; disabled mode keeps the v0.8 conversational path. */
   workspaceEnabled?: boolean;
 }
@@ -131,14 +134,17 @@ export class Kernel {
   refreshWorkspace(signal?: AbortSignal): Promise<InventoryResult> {
     return this.taskRuntime.refreshWorkspace(signal);
   }
-  buildOrRefreshInputPlan(candidate: unknown): readonly InputPlanEntry[] {
-    return this.taskRuntime.buildOrRefreshInputPlan(candidate);
+  buildOrRefreshInputPlan(candidate?: unknown, signal?: AbortSignal, goal?: string): Promise<readonly InputPlanEntry[]> {
+    return this.taskRuntime.buildOrRefreshInputPlan(candidate, signal, goal);
   }
   recordValueDecisions(inputs: readonly ExplicitValueDecision[], actor: { kind: 'current_user'; actorId: string }): readonly ValueDecisionResult[] {
     return this.taskRuntime.recordValueDecisions(inputs, actor);
   }
   chooseExecutionMode(choice?: FallbackChoice): ExecutionMode {
     return this.taskRuntime.chooseExecutionMode(choice, this.workspaceEnabled);
+  }
+  chooseWorkspaceFallback(): ExecutionMode {
+    return this.workspaceEnabled ? this.taskRuntime.chooseFallback() : this.taskRuntime.chooseExecutionMode(undefined, false);
   }
   closeTask(): { readonly abandoned: boolean } {
     const abandoned = this.taskRuntime.hasUnresolvedOrPendingState;
@@ -192,7 +198,7 @@ export function createKernel(
   // 未注入 trace 时用 no-op 实现，保证 Agent / RollbackService 拿到的 trace 恒非空
   const trace = deps.trace ?? new NoopTraceSink();
 
-  const taskRuntime = new TaskGovernanceRuntime({ runtimeInputChannel: deps.runtimeInputChannel, log: deps.log, browserSession: deps.browserSession, browserDriver: deps.browserDriver });
+  const taskRuntime = new TaskGovernanceRuntime({ runtimeInputChannel: deps.runtimeInputChannel, log: deps.log, browserSession: deps.browserSession, browserDriver: deps.browserDriver, inputPlanGenerator: deps.inputPlanGenerator ?? new ConversationalInputPlanGenerator(deps.llm) });
   if (deps.executionService) deps.executionService.attachGovernance(taskRuntime.createExecutionRuntime(deps.workspaceEnabled ?? false));
 
   const agent = new Agent({
