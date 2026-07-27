@@ -5,7 +5,7 @@
 > 重启完成后本文档退休,由 `PRODUCT.md` 接管。
 
 - 创建日期:2026-07-27
-- 当前所处步骤:**Step 2(待开始)**;Step 0、Step 1 已完成
+- 当前所处步骤:**Step 3(待开始)**;Step 0、1、2 已完成。Q2 已定案(不留 fork),Q1 仍未定
 - 分支:`main`
 
 ---
@@ -324,9 +324,9 @@ Done. Remember this as a shortcut?
 
 ---
 
-## 7. 两个未决问题(阻塞 Step 3 和 Step 5)
+## 7. 未决问题
 
-这两条不定,Step 3 的闸门分界线定不下来,Step 5 没法收敛。Step 0–2 可以先做。
+Q1 不定,Step 3 的闸门分界线定不下来,Step 5 没法收敛。Q2 已在 Step 2 中定案。
 
 ### Q1:第一组任务集 —— 什么角色、哪个站点、哪 15–20 条任务、每条怎么算成功
 这一条同时定义:
@@ -339,14 +339,20 @@ Done. Remember this as a shortcut?
 
 **状态:未定。**
 
-### Q2:vendored Rust fork(`vendor/`)留不留
+### Q2:vendored Rust fork(`vendor/`)留不留 —— **已定:不留**(2026-07-27)
+
 判据只有一条:**它能不能接管用户已经登录的真实 Chrome**(带 cookie、过了二次验证的会话)。
-- 能 → 必须留。「运营人员用自己的账号」这件事 Playwright 的干净 profile 做不到
-- 不能 → submodule + 3 个构建脚本 + 根目录 104 MB `sellgent.exe` 的维护面直接省掉
 
-单通道设计之后,底层换什么只影响一个适配器 + 一段 prompt 文档,所以这不再是架构决定,是能力决定。
+**结论:能,但不需要 fork —— 上游发布版已经带这两条路径。** 已实测:
 
-**状态:未定。**
+| 路径 | 实测结果 |
+|---|---|
+| `--profile <dir>` | 可用。localStorage 写入后跨 **3 个独立 session、2 次浏览器关闭**读回原值(`sgvalue`)。用户自己的 profile 目录即真实登录态 |
+| `--auto-connect` | 上游已实现,attach 到运行中的 Chrome。本机未验证成功,原因已定位:普通启动的 Chrome 没开 `--remote-debugging-port`(9222 无端点),不是能力缺失 |
+
+发布版同时带 snapshot refs 与结构化 diff —— 这几样正是 fork 当初被维护的理由。于是 submodule + 4 个构建脚本 + 根目录 104 MB exe 的维护面全部省掉,**已在本步删除**(`.gitmodules`、`scripts/*agent-browser-fork*`、`package.json` 三个 script)。
+
+遗留:两条路径都需要用户侧配合(`--profile` 要求 Chrome 没占着 profile 锁;`--auto-connect` 要求 Chrome 带调试端口启动)。这是**产品体验问题,归 Step 3**,不是架构问题。
 
 ---
 
@@ -421,12 +427,32 @@ Done. Remember this as a shortcut?
 
 **实际与计划的差异**:`deferred_features.md` 未瘦身保留 —— 163 行里绝大多数是电商时代条目,逐条筛选本身就是流程包袱的复发。整份留在 `doc/archive/pre_restart/`,需要时翻。`build_vs_reuse_boundary.md` 捞回 `doc/notes/`。`doc/rejected_alternatives.md` 未建,理由同上:29 份决策日志的抽取成本高于收益,留在归档里可查。
 
-### Step 2 — 通道 + 感知 `TODO`
-1. 一个通道函数(命令行数组,不经 shell)+ 一段浏览器 CLI 能力文档进 prompt
-2. 三个感知能力:页面结构(渐进披露第一层)、读内容(第二层)、等条件。**原样返回底层输出**
-3. `restoreSession` 不再覆盖历史 system prompt
+### Step 2 — 通道 + 感知 `DONE`(2026-07-27)
 
-**里程碑:agent 在一个真实页面上完成一次纯读任务,全程没有手写 selector。** → tag `m2-perception`
+**成功检查(一句话):** 对 agent 说「打开 example.com,告诉我标题和正文」,它自己完成并答对,全程没有手写 selector;审计日志显示这一轮全是读、没有闸门步骤。
+
+**结果:两条都跑到了。** 真实浏览器 + 真实模型,4 轮:`navigate` → `snapshot` → `read` → 终止并答对(标题 `Example Domain`,正文两句话)。审计日志 4 条 `browser_command` 记录,`verbClass` 全为 `read`,零 `gate` 记录。
+
+产出(`src/` 新增约 900 行):
+| 文件 | 作用 |
+|---|---|
+| `channel/exec.ts` | `execFile` + argv 数组,`shell: false`。不拼字符串,逃逸不出去 |
+| `channel/binary.ts` | 定位已安装的 browser CLI(`BROWSER_CLI_PATH` → npm global → PATH) |
+| `channel/verbs.ts` | 读/写动词两张表 + **第三条分支:未分类 → 拒绝**。fail-closed 的落点 |
+| `channel/verbs.samples.ts` | 表驱动样例(§5 明示的例外),35 行输入/期望 + 自带 checker |
+| `channel/channel.ts` | 通道正门:分类 → 读放行 / 写拒绝(Step 3 换成凭据)/ 未分类拒绝 |
+| `perception/perception.ts` | 渐进披露:结构(第一层)→ 读内容(第二层)→ 等条件 |
+| `perception/capabilities.ts` | 能力文档,自己写的(描述 sellgent 通道,不是 agent-browser 的 README) |
+| `kernel/loop.ts` `prompt.ts` `tools.ts` | 循环 + 单通道工具定义 + system prompt |
+| `cli/cli.ts` `index.ts` | 从 `legacy/cli/cli.ts` 搬骨架(行编辑、历史、Ctrl-C),命令面全砍 |
+
+**过程中改掉的一个自己的错**:最初把 `open` / `goto` / `navigate` 放进写表,结果 agent 连页面都到不了,纯读任务不可能完成。`PRODUCT.md` §2 的影响面表写的是「看、找、翻页、导航 → 不问」—— 导航不改任何用户账号被评判的东西。已改为读,样例文件同步更新(样例文件就是这个决定的记录)。
+
+**顺带补上的**:kernel 拿着 `OperationLog` 却从不调用 —— 成功检查的后半句(「日志显示全是读」)根本无从观察。已接上 `browser_command` 落盘,这也是 §5 那份可读审计快照的原料。
+
+第 3 项(`restoreSession` 不再覆盖历史 system prompt)已完成:恢复路径改为**保留会话自己存下的 system**,只在历史里没有时才用当前的兜底。原逻辑用新 prompt 重放旧历史,模型读到的规则和它当初依据的规则不是同一份。
+
+**里程碑达成。** → tag `m2-perception`
 
 ### Step 3 — 闸门 + 卡片 `TODO`
 依赖 Q1(分界线里哪些算「重要的事」)。
@@ -465,4 +491,5 @@ Done. Remember this as a shortcut?
 | 2026-07-27 | 讨论 + 本文档 | 理念 / 形态 / 架构 / 流程 / 测试 / 内核取舍 六项已定;Q1、Q2 未定 |
 | 2026-07-27 | Step 0 立地基 | 新增 `PRODUCT.md`(168 行)、重写 `CLAUDE.md`(120→约 140 行)、新增 `dev-loop` + `guard-change` 两个 skill、四个旧流程 skill 移入 `.claude/skills/_archived/`。冷读验证通过 |
 | 2026-07-27 | Step 1 清场 | `src/` 12,975→5,980 行,`legacy/` 收 11,790 行,typecheck 绿。新增 `doc/INVARIANTS.md`(15 条,素材来自旧测试与 `gate.test.ts.disabled`)。`doc/` 30.8k 行归档进 `doc/archive/pre_restart/`。`package.json` 改名 sellgent。`npm start` 暂不可用(Step 2 恢复) |
+| 2026-07-27 | Step 2 通道 + 感知 | 单通道(argv 数组,`shell: false`)+ 读写动词两表 + 未分类拒绝;三个感知能力(结构/读内容/等条件);循环 + CLI 骨架恢复,`npm start` 可用。**真实浏览器 + 真实模型跑通纯读任务**,审计 4 条记录全为 read、零 gate。`restoreSession` 不再覆盖历史 system prompt。修正自己的分类错误:导航归读(原归写导致纯读任务不可达)。Q2 定案:发布版已带 profile 复用与 CDP attach,fork 不留,submodule + 4 脚本 + 104 MB exe 维护面删除 |
 

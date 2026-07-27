@@ -1,0 +1,263 @@
+import type { ChatCompletionMessageParam } from 'openai/resources/chat/completions';
+import type { LlmClient } from '../llm/client.js';
+import type { Session } from '../agent/history.js';
+import type { SessionStore } from '../session/sessionStore.js';
+import type { Channel } from '../channel/channel.js';
+import type { Perception } from '../perception/perception.js';
+import type { OperationLog } from '../logging/operationLog.js';
+import { isAbortError } from '../agent/interrupt.js';
+import { BROWSER_TOOL_NAME, FINISH_TOOL_NAME, TOOLS } from './tools.js';
+
+/**
+ * The kernel loop: observe → decide → act → observe → judge.
+ *
+ * Carried over deliberately from the old 796-line loop: multi-round
+ * orchestration, abort propagation, the session-persistence hook, and the
+ * context-budget call site. Left behind: the e-commerce system prompt, the
+ * `executeRead` whose body was a `throw`, and the ~140 unreachable lines of
+ * `executeWriteBatch`.
+ *
+ * What the loop does NOT do is decide whether a command may run. That belongs
+ * to the channel, in one place. A loop that also classified would be a second
+ * decision point, and two of them drift.
+ */
+
+export type StopReason = 'done' | 'blocked' | 'max_rounds' | 'aborted' | 'error';
+
+export interface TurnResult {
+  stopReason: StopReason;
+  /** What the user is told. Absent when the turn was cut short. */
+  summary?: string;
+  rounds: number;
+}
+
+/** What the user sees while a turn runs. */
+export interface KernelUI {
+  onTextDelta(delta: string): void;
+  /** One line of progress. The detail stays in the audit log. */
+  onProgress(purpose: string, command: readonly string[]): void;
+  onNotice(message: string): void;
+}
+
+export interface KernelDeps {
+  llm: LlmClient;
+  channel: Channel;
+  perception: Perception;
+  sessionStore: SessionStore;
+  log: OperationLog;
+  ui: KernelUI;
+  maxRounds: number;
+  budget: number;
+  minKeepTurns: number;
+  charsPerToken: number;
+}
+
+export class Kernel {
+  constructor(private readonly deps: KernelDeps) {}
+
+  async runTurn(
+    session: Session,
+    instruction: string,
+    signal?: AbortSignal,
+  ): Promise<TurnResult> {
+    session.addUser(instruction);
+    let rounds = 0;
+
+    try {
+      while (rounds < this.deps.maxRounds) {
+        if (signal?.aborted) return this.stop(session, 'aborted', rounds);
+        rounds++;
+
+        const { view } = session.viewForLlm({
+          budget: this.deps.budget,
+          minKeepTurns: this.deps.minKeepTurns,
+          charsPerToken: this.deps.charsPerToken,
+        });
+
+        const response = await this.deps.llm.chat(view, TOOLS, {
+          ...(signal ? { signal } : {}),
+          onTextDelta: (d) => this.deps.ui.onTextDelta(d),
+        });
+        session.addAssistant(response.raw);
+
+        // No tool call means the model answered in prose. Treat that as the
+        // end of the turn rather than nudging it toward `finish` — the user
+        // already has their answer on screen.
+        if (response.toolCalls.length === 0) {
+          return this.stop(session, 'done', rounds, response.text ?? undefined);
+        }
+
+        for (const call of response.toolCalls) {
+          if (call.name === FINISH_TOOL_NAME) {
+            const { outcome, summary } = parseFinish(call.rawArguments);
+            session.addToolResult(call.id, 'acknowledged');
+            return this.stop(session, outcome, rounds, summary);
+          }
+
+          if (call.name !== BROWSER_TOOL_NAME) {
+            session.addToolResult(
+              call.id,
+              `There is no tool named "${call.name}". Use "${BROWSER_TOOL_NAME}" or "${FINISH_TOOL_NAME}".`,
+            );
+            continue;
+          }
+
+          const parsed = parseBrowserCall(call.rawArguments);
+          if (!parsed.ok) {
+            session.addToolResult(call.id, parsed.message);
+            continue;
+          }
+
+          this.deps.ui.onProgress(parsed.purpose, parsed.command);
+          const outcome = await this.deps.channel.read(parsed.command, signal);
+          await this.record(parsed, outcome, instruction);
+
+          // Both branches go back as text the model reads. A refusal explains
+          // itself, so the model can pick another route instead of retrying
+          // the same command against a wall.
+          session.addToolResult(
+            call.id,
+            outcome.kind === 'refused'
+              ? outcome.message
+              : renderResult(outcome.result),
+          );
+        }
+      }
+      return this.stop(session, 'max_rounds', rounds);
+    } catch (error) {
+      if (isAbortError(error)) return this.stop(session, 'aborted', rounds);
+      this.deps.ui.onNotice(
+        `This turn stopped on an error: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      return this.stop(session, 'error', rounds);
+    }
+  }
+
+  /**
+   * Append one channel call to the audit log.
+   *
+   * Every call is recorded, reads included. A log that only holds writes cannot
+   * answer "was this round all reads" — the absence of a gate step would be
+   * indistinguishable from an empty file. Recording reads is what makes the
+   * audit trail a snapshot that can be diffed.
+   *
+   * `before` / `after` stay empty for reads: nothing changed, and inventing a
+   * value here would make a read look like a write in the trail. Step 3 fills
+   * them for gated writes.
+   *
+   * Logging never breaks a turn. A failed append is reported to the user and
+   * the turn continues — losing the trail is bad, losing the task is worse.
+   */
+  private async record(
+    parsed: { command: string[]; purpose: string },
+    outcome: Awaited<ReturnType<Channel['read']>>,
+    instruction: string,
+  ): Promise<void> {
+    try {
+      await this.deps.log.append({
+        recordType: 'write_operation',
+        timestamp: new Date().toISOString(),
+        rawInstruction: instruction,
+        toolCall: { name: BROWSER_TOOL_NAME, args: parsed.command },
+        before: null,
+        after: null,
+        // A refused command never reached the browser, so it is not a failure
+        // of the task — it is the channel declining. 'cancelled' says that
+        // without claiming anything was attempted.
+        status: outcome.kind === 'refused' ? 'cancelled' : 'executed',
+        ...(outcome.kind === 'refused'
+          ? { error: outcome.message }
+          : { risk: 'low' as const, decision: 'auto_approve' as const }),
+      });
+    } catch {
+      this.deps.ui.onNotice('This step could not be written to the audit log.');
+    }
+  }
+
+  /** Persist this turn's new messages, then report. Append-only. */
+  private async stop(
+    session: Session,
+    stopReason: StopReason,
+    rounds: number,
+    summary?: string,
+  ): Promise<TurnResult> {
+    const pending = session.pendingAppend();
+    if (pending.length > 0) {
+      try {
+        await this.deps.sessionStore.append(pending);
+      } catch {
+        this.deps.ui.onNotice('This turn could not be saved to the session file.');
+      }
+    }
+    return { stopReason, rounds, ...(summary ? { summary } : {}) };
+  }
+}
+
+/**
+ * Verbatim browser output, with the exit code only when it is non-zero.
+ *
+ * Empty stdout is reported as such rather than as an empty string: "the command
+ * produced no output" is a fact, and a blank tool result reads like a bug.
+ */
+function renderResult(result: {
+  stdout: string;
+  stderr: string;
+  exitCode: number | null;
+}): string {
+  const parts: string[] = [];
+  if (result.stdout.trim()) parts.push(result.stdout.trimEnd());
+  if (result.stderr.trim()) parts.push(result.stderr.trimEnd());
+  if (parts.length === 0) parts.push('(the command produced no output)');
+  if (result.exitCode !== 0 && result.exitCode !== null) {
+    parts.push(`(exit code ${result.exitCode})`);
+  }
+  return parts.join('\n');
+}
+
+type ParsedBrowserCall =
+  | { ok: true; command: string[]; purpose: string }
+  | { ok: false; message: string };
+
+function parseBrowserCall(raw: string): ParsedBrowserCall {
+  let args: unknown;
+  try {
+    args = JSON.parse(raw || '{}');
+  } catch {
+    return { ok: false, message: 'Those arguments were not valid JSON. Send them again.' };
+  }
+  const command = (args as { command?: unknown }).command;
+  if (
+    !Array.isArray(command) ||
+    command.length === 0 ||
+    !command.every((part): part is string => typeof part === 'string')
+  ) {
+    return {
+      ok: false,
+      message:
+        '"command" must be a non-empty array of strings, e.g. ["snapshot","-i"].',
+    };
+  }
+  const purpose = (args as { purpose?: unknown }).purpose;
+  return {
+    ok: true,
+    command,
+    purpose: typeof purpose === 'string' && purpose.trim() ? purpose.trim() : command.join(' '),
+  };
+}
+
+function parseFinish(raw: string): { outcome: 'done' | 'blocked'; summary: string } {
+  try {
+    const args = JSON.parse(raw || '{}') as { outcome?: unknown; summary?: unknown };
+    return {
+      outcome: args.outcome === 'blocked' ? 'blocked' : 'done',
+      summary:
+        typeof args.summary === 'string' && args.summary.trim()
+          ? args.summary.trim()
+          : 'The turn finished without a summary.',
+    };
+  } catch {
+    return { outcome: 'done', summary: 'The turn finished without a summary.' };
+  }
+}
+
+export type { ChatCompletionMessageParam };

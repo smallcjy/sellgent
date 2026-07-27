@@ -42,16 +42,27 @@ export class Session {
     systemPrompt: string,
     restored?: ChatCompletionMessageParam[],
   ) {
-    this.systemPrompt = systemPrompt;
     if (restored && restored.length > 0) {
-      // 恢复路径：以当前 systemPrompt 为准（防版本间 system 变更），其余回合照恢复。
-      const sys: ChatCompletionMessageParam = {
+      // 恢复路径：保留会话自己存下来的 system prompt。
+      //
+      // 这里原本用当前 systemPrompt 覆盖历史里的那条，理由是「防版本间 system 变更」——
+      // 但效果正好相反：一段历史是在旧 prompt 下产生的，用新 prompt 重放它，模型读到的
+      // 规则和它当初依据的规则不是同一份。工具名换了、能力面收窄了，历史里的调用就变成
+      // 了「按现在的规则不该发生的事」，而模型看不到这个落差。
+      //
+      // 恢复即忠于原样：存下来的 system 是这段历史的一部分。只有历史里根本没有 system
+      // 时才用当前的兜底。
+      const storedSystem = restored.find((m) => m.role === 'system');
+      const sys: ChatCompletionMessageParam = storedSystem ?? {
         role: 'system',
         content: systemPrompt,
       };
+      this.systemPrompt =
+        typeof sys.content === 'string' ? sys.content : systemPrompt;
       const nonSystem = restored.filter((m) => m.role !== 'system');
       this.full = [sys, ...nonSystem];
     } else {
+      this.systemPrompt = systemPrompt;
       this.full.push({ role: 'system', content: systemPrompt });
     }
     // 恢复进来的历史视为「已落盘」，避免续接时把旧历史重复写盘。
@@ -65,7 +76,7 @@ export class Session {
 
   /**
    * 从盘恢复（messages 已由 SessionStore 逐行解析 + 尾部不成对回合丢弃）。
-   * 以当前 systemPrompt 为准替换历史里的旧 system。
+   * 保留历史里存下来的 system；历史无 system 时才用传入的 systemPrompt 兜底。
    */
   static restore(
     systemPrompt: string,

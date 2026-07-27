@@ -1,4 +1,4 @@
-// agent-browser CLI interaction types (v0.6.0)
+// agent-browser CLI interaction types
 
 /**
  * Result returned by agent-browser commands (unified shape for all commands).

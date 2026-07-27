@@ -1,3 +1,0 @@
-[submodule "vendor/agent-browser"]
-	path = vendor/agent-browser
-	url = git@github.com:smallcjy/sellgent-agent-browser.git

@@ -251,3 +251,8 @@ export async function checkConfig(_config: Config): Promise<void> {
   // Platform API credentials are no longer part of startup. The browser channel
   // carries the user own logged-in session instead of a server-side token.
 }
+
+/** 上下文 token 预算 = max(0, 窗口 − 输出安全余量)。 */
+export function contextBudget(session: SessionConfig): number {
+  return Math.max(0, session.contextWindowTokens - session.outputReserveTokens);
+}
