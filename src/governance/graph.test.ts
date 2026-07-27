@@ -27,8 +27,15 @@ function edge(record: ReturnType<typeof append>, edgeKind: NonNullable<ReturnTyp
   return { ...toArtifactRef(record), edgeKind };
 }
 
+test('production artifact persistence validates executable artifact shapes before append', () => {
+  const graph = new GovernanceGraph();
+  assert.throws(
+    () => graph.appendRevision(command({ value: { workflow: ['write'] } }), 0),
+    (error: unknown) => error instanceof ArtifactGraphError && error.code === 'invalid_artifact',
+  );
+  assert.equal(graph.current('input', 'source'), undefined);
+});
 test('appendRevision applies CAS and retains immutable history', () => {
-
   const graph = new GovernanceGraph();
   const first = append(graph, { value: 'one' });
   const conflict = graph.appendRevision(command({ value: 'two' }), 0);

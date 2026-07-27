@@ -451,8 +451,9 @@ export class TaskGovernanceRuntime {
       },
     });
     const expectedValue = this.verificationValues.get(attempt.actionId);
+    const sensitiveValue = binding.decisionRefs.some(ref => ref.sensitivity === 'personal' || ref.sensitivity === 'secret');
     try {
-      const result = await verifier.verify({ attemptId: attempt.attemptId, actionId: attempt.actionId, taskId: attempt.taskId, sequence, attemptedAt, targetIdentity, browserSessionId: binding.context.browserSessionId, browserGeneration: binding.context.browserGeneration, transportStatus: attempt.transportStatus, mayHaveChangedExternalState: attempt.mayHaveChangedExternalState }, binding.input.expectedEffect, comparisonFor(expectedValue));
+      const result = await verifier.verify({ attemptId: attempt.attemptId, actionId: attempt.actionId, taskId: attempt.taskId, sequence, attemptedAt, targetIdentity, browserSessionId: binding.context.browserSessionId, browserGeneration: binding.context.browserGeneration, transportStatus: attempt.transportStatus, mayHaveChangedExternalState: attempt.mayHaveChangedExternalState }, binding.input.expectedEffect, comparisonFor(expectedValue, sensitiveValue));
       return toLedgerVerification(attempt, result);
     } finally {
       this.verificationValues.delete(attempt.actionId);
@@ -509,7 +510,7 @@ function governedHandlerArgs(binding: BoundGovernedAction, tool: Tool<any>, args
   return output;
 }
 
-function comparisonFor(expectedValue: string | undefined) {
+function comparisonFor(expectedValue: string | undefined, sensitiveValue = false) {
   return { compare: async (expectation: import('../verification/types.js').ExpectedEffect, target: BrowserTargetIdentity, observation: import('../verification/types.js').FreshBrowserObservation) => {
     if (expectation.kind === 'navigation_matches') {
       let matches = false;
@@ -524,7 +525,7 @@ function comparisonFor(expectedValue: string | undefined) {
       const actual = observation.targetValues?.[target.targetToken];
       if (actual === undefined) return { verdict: 'indeterminate' as const, reasonCode: 'field_value_unobservable' };
       const matches = actual === expectedValue;
-      return { verdict: matches ? 'satisfied' as const : 'not_satisfied' as const, reasonCode: matches ? 'field_value_observed' : 'external_state_not_achieved', actualDigest: createHash('sha256').update(actual).digest('hex') };
+      return { verdict: matches ? 'satisfied' as const : 'not_satisfied' as const, reasonCode: matches ? 'field_value_observed' : 'external_state_not_achieved', ...(sensitiveValue ? { actualEvidence: matches ? 'same' as const : 'different' as const } : { actualDigest: createHash('sha256').update(actual).digest('hex') }) };
     }
     if (expectation.kind === 'element_state_equals') {
       const actual = observation.elementStates?.[target.targetToken];

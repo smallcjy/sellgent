@@ -1,6 +1,6 @@
 import { stdout } from 'node:process';
 import { readFile, appendFile, mkdir } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { dirname } from 'node:path';
 import type { AgentUI } from '../agent/loop.js';
 import type { Session } from '../agent/history.js';
 import type { Kernel } from '../kernel/kernel.js';
@@ -323,7 +323,7 @@ export class Cli implements HumanControlDecisionSource {
       title,
       '',
       hint('Sessions', '"sessions" · "sessions new [name]" · "sessions load <id>"'),
-      hint('Workspace', '"workspace use <path>" · "workspace refresh" · "workspace plan" · "workspace decide <id> <revision> <answer>"'),
+      hint('Workspace', '"workspace use <root> fact_material=<path> user_rule_material=<path>" · "workspace refresh" · "workspace plan"'),
       '',
       dim(`  ${glyph.prompt} Ctrl+C interrupts a running command; press again while idle to exit.`),
       dim(`  ${glyph.prompt} Type exit / quit to leave.`),
@@ -595,17 +595,15 @@ export class Cli implements HumanControlDecisionSource {
         : '\nWorkspace closed. No governed state was retained and no fallback was entered.');
       return;
     }
-    const requested = input.slice('workspace use '.length).trim();
-    if (!requested) {
-      console.log('\nWorkspace use requires a path.');
+    const match = /^workspace use\s+(.+?)\s+fact_material=(.+?)\s+user_rule_material=(.+)$/.exec(input);
+    if (!match) {
+      console.log('\nWorkspace use requires: workspace use <root> fact_material=<path> user_rule_material=<path>.');
       return;
     }
+    const [, requested, factPath, rulePath] = match;
     try {
-      const sourceRoot = await realpath(requested);
-      const factRoot = join(sourceRoot, '.sellgent-material-facts');
-      const ruleRoot = join(sourceRoot, '.sellgent-material-rules');
-      await Promise.all([mkdir(factRoot, { recursive: true }), mkdir(ruleRoot, { recursive: true })]);
-      const [root, canonicalFacts, canonicalRules] = await Promise.all([realpath(sourceRoot), realpath(factRoot), realpath(ruleRoot)]);
+      const [root, canonicalFacts, canonicalRules] = await Promise.all([realpath(requested), realpath(factPath), realpath(rulePath)]);
+      if (canonicalFacts === canonicalRules) throw new Error('material paths must be distinct');
       const scope: WorkspaceScope = {
         taskId: kernel.taskId(), root,
         regions: [
@@ -614,10 +612,10 @@ export class Cli implements HumanControlDecisionSource {
         ],
       };
       kernel.openWorkspace(scope);
-      console.log('\nWorkspace selected at the explicit root. Semantic regions will be derived from the task plan; no fixed directory names are required and no files were read.');
+      console.log('\nWorkspace selected with explicit material role mappings; no files were read.');
       console.log(renderWorkspaceStatus(kernel.workspaceStatus()));
     } catch {
-      console.log('\nWorkspace selection failed. Select an existing readable directory.');
+      console.log('\nWorkspace selection failed. Root and both distinct material paths must be existing readable directories.');
     }
   }
 

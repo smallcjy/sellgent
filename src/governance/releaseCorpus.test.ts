@@ -24,7 +24,7 @@ test('governance release corpus executes all boundaries with zero observed viola
   assert.deepEqual(report.violations, { skipped: 0, only: 0, missingInputPlanFields: 0, incompleteBatch: 0, authorityBypass: 0, sensitiveEmission: 0, outcomeConfusion: 0 });
 });
 
-test('corpus failures throw instead of being silently skipped', async () => {
+test('corpus fails when independently generated output does not match expected contract', async () => {
   const manifest = await loadGovernanceReleaseManifest(join(fixtureRoot, 'corpus.json'));
   const broken = structuredClone(manifest);
   broken.cases[0]!.expectedInputs[0]!.sourceRefs = [];

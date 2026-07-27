@@ -81,10 +81,19 @@ export class BrowserVerifier {
 }
 
 function isFresh(observation: FreshBrowserObservation, attempt: ActionAttempt): boolean { return observation.sequence > attempt.sequence && observation.observedAt > attempt.attemptedAt; }
-function sameTarget(a: BrowserTargetIdentity, b: BrowserTargetIdentity): boolean { return a.observationId === b.observationId && a.documentGeneration === b.documentGeneration && a.nodeIdentity === b.nodeIdentity && a.targetToken === b.targetToken && a.semanticFingerprint === b.semanticFingerprint && a.pageDigest === b.pageDigest; }
+function sameTarget(relocated: BrowserTargetIdentity, attempted: BrowserTargetIdentity): boolean {
+  // Agent-browser rotations replace observation IDs and opaque tokens on every
+  // fresh snapshot. Stable semantic identity is the strict cross-observation
+  // continuity proof; document/node identity still detects a true target drift.
+  return relocated.documentGeneration === attempted.documentGeneration
+    && relocated.nodeIdentity === attempted.nodeIdentity
+    && relocated.semanticFingerprint === attempted.semanticFingerprint
+    && relocated.pageDigest === attempted.pageDigest;
+}
 function digest(expectation: ExpectedEffect): string { return JSON.stringify(expectation); }
-function observed(attempt: ActionAttempt, observation: FreshBrowserObservation, target: BrowserTargetIdentity, expectation: ExpectedEffect, comparison: { verdict: 'satisfied' | 'not_satisfied' | 'indeterminate'; reasonCode: string; actualDigest?: string }, evidenceId: string): VerificationEvidence {
-  return { kind: 'observed', evidenceId, attemptId: attempt.attemptId, observedSequence: observation.sequence, observedAt: observation.observedAt, browserSessionId: observation.browserSessionId, browserGeneration: observation.browserGeneration, observationId: observation.observationId, targetIdentity: target, expectedDigest: digest(expectation), ...(comparison.actualDigest === undefined ? {} : { actualDigest: comparison.actualDigest }), verdict: comparison.verdict, reasonCode: comparison.reasonCode };
+function observed(attempt: ActionAttempt, observation: FreshBrowserObservation, target: BrowserTargetIdentity, expectation: ExpectedEffect, comparison: { verdict: 'satisfied' | 'not_satisfied' | 'indeterminate'; reasonCode: string; actualEvidence?: 'same' | 'different'; actualDigest?: string }, evidenceId: string): VerificationEvidence {
+  const sensitiveField = expectation.kind === 'field_value_equals' && comparison.actualEvidence !== undefined;
+  return { kind: 'observed', evidenceId, attemptId: attempt.attemptId, observedSequence: observation.sequence, observedAt: observation.observedAt, browserSessionId: observation.browserSessionId, browserGeneration: observation.browserGeneration, observationId: observation.observationId, targetIdentity: target, expectedDigest: digest(expectation), ...(!sensitiveField && comparison.actualDigest !== undefined ? { actualDigest: comparison.actualDigest } : {}), verdict: comparison.verdict, reasonCode: comparison.reasonCode };
 }
 function indeterminate(attempt: ActionAttempt, reasonCode: string, evidenceId: string, observation?: FreshBrowserObservation, target?: BrowserTargetIdentity): VerificationEvidence {
   return { kind: 'observed', evidenceId, attemptId: attempt.attemptId, observedSequence: observation?.sequence ?? attempt.sequence, observedAt: observation?.observedAt ?? attempt.attemptedAt, browserSessionId: observation?.browserSessionId ?? attempt.browserSessionId, browserGeneration: observation?.browserGeneration ?? attempt.browserGeneration, observationId: observation?.observationId ?? attempt.targetIdentity.observationId, targetIdentity: target ?? attempt.targetIdentity, expectedDigest: '', verdict: 'indeterminate', reasonCode };

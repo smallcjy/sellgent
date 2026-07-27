@@ -1,3 +1,4 @@
+import { validateGovernedArtifact } from '../workspace/artifactValidator.js';
 import {
   ArtifactGraphError,
   artifactRefKey,
@@ -34,6 +35,8 @@ export class GovernanceGraph {
   private readonly reverseDependencies = new Map<string, Set<string>>();
 
   appendRevision(command: AppendArtifactCommand, expectedRevision: number): AppendRevisionResult {
+    try { validateGovernedArtifact(command); }
+    catch (error) { throw new ArtifactGraphError('invalid_artifact', error instanceof Error ? error.message : 'Governed artifact validation failed'); }
     const key = currentKey(command.semanticInputId, command.kind);
     const current = this.currentRefs.get(key);
     const actualRevision = current?.revision ?? 0;

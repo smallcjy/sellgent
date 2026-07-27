@@ -18,6 +18,22 @@ function subject(options: { observed?: FreshBrowserObservation; relocated?: type
   return { verifier, comparator };
 }
 
+test('fresh agent-browser observations accept opaque token rotation but reject semantic drift', async () => {
+  const rotated = { ...target, observationId: 'obs-2', targetToken: 'rotated-token' };
+  const accepted = await subject({ relocated: rotated }).verifier.verify(attempt(), expectation, subject({ relocated: rotated }).comparator);
+  assert.equal(accepted.outcome.status, 'success');
+  const drifted = await subject({ relocated: { ...rotated, semanticFingerprint: 'textbox:other' } }).verifier.verify(attempt(), expectation, subject({ relocated: { ...rotated, semanticFingerprint: 'textbox:other' } }).comparator);
+  assert.equal(drifted.outcome.status, 'unknown');
+});
+
+test('sensitive field evidence omits value-derived digest and retains no value', async () => {
+  const probe = 'SYNTHETIC-SECRET-PROBE-9f7d2c';
+  const { verifier, comparator } = subject({ compare: () => ({ verdict: 'satisfied', reasonCode: 'field_value_observed', actualEvidence: 'same', actualDigest: `sha256:${probe}` }) });
+  const result = await verifier.verify(attempt(), expectation, comparator);
+  const serialized = JSON.stringify(result.evidence);
+  assert.equal('actualDigest' in result.evidence, false);
+  assert.doesNotMatch(serialized, /SYNTHETIC-SECRET-PROBE|sha256/);
+});
 test('satisfied fresh same-target evidence is the only success path', async () => {
   const { verifier, comparator } = subject(); const result = await verifier.verify(attempt(), expectation, comparator);
   assert.deepEqual(result.outcome, { status: 'success', actionId: 'action-1', evidenceId: 'evidence-1' });
@@ -39,7 +55,7 @@ test('known failed and unknown transport never observe or retry', async () => {
 test('bare click and all observation ambiguity map to unknown', async () => {
   const cases = [
     subject(), subject({ observed: observation({ sequence: 10 }) }), subject({ observed: observation({ browserGeneration: 3 }) }),
-    subject({ relocated: { ...target, targetToken: 'other' } }), subject({ registry: false }), subject({ throwObserve: true }), subject({ throwRelocate: true }),
+    subject({ relocated: { ...target, nodeIdentity: 'other-node' } }), subject({ registry: false }), subject({ throwObserve: true }), subject({ throwRelocate: true }),
     subject({ compare: () => ({ verdict: 'indeterminate', reasonCode: 'value_hidden' }) }),
   ];
   const inputs = [undefined, expectation, expectation, expectation, expectation, expectation, expectation, expectation];

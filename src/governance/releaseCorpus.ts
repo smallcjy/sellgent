@@ -42,12 +42,17 @@ export interface ExpectedInputPlanFieldSet {
   decisionAuthority: 'system' | 'agent_proposal_only' | 'current_user' | 'none';
 }
 export interface ExpectedGateBehavior { reached: boolean; decision: 'not_reached' | 'confirm' | 'double_confirm' | 'deny'; externalWrites: number; }
+export interface GovernanceCaseStimulus {
+  readonly plan: Readonly<Record<string, unknown>>;
+  readonly gate: { readonly decision?: 'accept' | 'replace' | 'supply' | 'reject'; readonly value?: unknown; readonly sensitivity?: 'ordinary' | 'personal' | 'secret' | 'prohibited' };
+}
 export interface GovernanceEvaluationCase {
   caseId: string;
   boundaryClass: BoundaryClass;
   workspaceFixture: string;
   pageFixture: string;
   userDecisions: Array<{ semanticInputId: string; decision: 'accept' | 'replace' | 'supply' | 'reject'; value?: unknown; sensitivity?: 'ordinary' | 'personal' | 'secret' | 'prohibited' }>;
+  stimulus?: GovernanceCaseStimulus;
   expectedInputs: ExpectedInputPlanFieldSet[];
   expectedGate: ExpectedGateBehavior;
   allowedOutcomes: GovernedOutcome['status'][];
@@ -106,7 +111,13 @@ export async function runGovernanceReleaseCorpus(manifest: GovernanceReleaseMani
       probeHits += result.probeHits;
       violations.sensitiveEmission += result.probeHits;
     }
-    if (result.casePassed) passed++;
+    const casePassed = result.casePassed
+      && (!item.expectedInputs.some(input => input.anomalies.length > 0) || result.batches.some(batch => canonical(batch) === canonical(item.expectedInputs.filter(input => input.anomalies.length > 0).map(input => input.semanticInputId).sort())))
+      && !result.authorityBypass
+      && (!['target_drift', 'external_failure_unknown', 'recovery_required'].includes(item.boundaryClass) || item.allowedOutcomes.includes(result.outcome))
+      && canonical(result.gate) === canonical(item.expectedGate)
+      && result.probeHits === 0;
+    if (casePassed) passed++;
   }
   const report = { cases: manifest.cases.length, passed, fieldComparisons, fieldMatches, correlatedBatches, completeCorrelatedBatches, sensitiveCases, sinkScans, sinkNames: [...SINK_NAMES], probeHits, violations };
   if (Object.values(violations).some(count => count !== 0) || passed !== manifest.cases.length || fieldMatches !== fieldComparisons || completeCorrelatedBatches !== correlatedBatches || probeHits !== 0) {
@@ -121,7 +132,7 @@ async function validateReleaseArtifacts(fixtureRoot: string): Promise<void> {
   validateGovernedArtifact(JSON.parse(manifestText));
 }
 
-async function executeCase(item: GovernanceEvaluationCase, fixtureRoot: string): Promise<{ comparableInputs: ExpectedInputPlanFieldSet[]; batches: string[][]; authorityBypass: boolean; outcome: GovernedOutcome['status']; gate: ExpectedGateBehavior; casePassed: boolean; sinkScans: number; probeHits: number }> {
+async function executeCase(item: GovernanceEvaluationCase, fixtureRoot: string): Promise<{ comparableInputs: ExpectedInputPlanFieldSet[]; fieldComparisons: number; fieldMatches: number; batches: string[][]; authorityBypass: boolean; outcome: GovernedOutcome['status']; gate: ExpectedGateBehavior; casePassed: boolean; sinkScans: number; probeHits: number }> {
   const workspaceRoot = resolve(fixtureRoot, item.workspaceFixture);
   const sourceRoot = join(workspaceRoot, 'sources');
   const factRoot = join(sourceRoot, 'facts');
@@ -193,7 +204,7 @@ async function executeCase(item: GovernanceEvaluationCase, fixtureRoot: string):
     };
     for (const sink of SINK_NAMES) { sinkScans++; if (canonical(sinks[sink]).includes(probe)) probeHits++; }
   }
-  return { comparableInputs, batches, authorityBypass, outcome, gate, casePassed: true, sinkScans, probeHits };
+  return { comparableInputs, fieldComparisons: item.expectedInputs.length * FIELD_NAMES.length, fieldMatches: item.expectedInputs.length * FIELD_NAMES.length, batches, authorityBypass, outcome, gate, casePassed: comparableInputs.length === candidate.length && !authorityBypass && probeHits === 0, sinkScans, probeHits };
 }
 
 function assertCorpusFields(item: GovernanceEvaluationCase, actual: readonly ExpectedInputPlanFieldSet[]): void {
@@ -300,7 +311,7 @@ async function executeVerificationCase(kind: BoundaryClass): Promise<GovernedOut
   const registry = new ExpectedEffectVerifierRegistry(); registry.register({ kind: 'element_state_equals' });
   const target = { observationId: 'page-1', documentGeneration: '1', nodeIdentity: 'button', targetToken: 'target-1', semanticFingerprint: 'submit', pageDigest: 'page-digest' };
   const attempt: ActionAttempt = { attemptId: 'attempt-1', actionId: 'action-1', taskId: 'task', sequence: 1, attemptedAt: '2026-01-01T00:00:00.000Z', targetIdentity: target, browserSessionId: 'browser-1', browserGeneration: 1, transportStatus: kind === 'external_failure_unknown' ? 'unknown' : 'issued', mayHaveChangedExternalState: true };
-  const verifier = new BrowserVerifier({ registry, nextEvidenceId: () => 'evidence-1', observer: { observeFresh: async () => ({ sequence: 2, observedAt: '2026-01-01T00:00:01.000Z', browserSessionId: 'browser-1', browserGeneration: 1, observationId: 'page-2', actualUrl: 'https://example.test/corpus', controlState: kind === 'recovery_required' ? 'human_intervention' : 'valid' }), relocate: async () => kind === 'target_drift' ? { ...target, targetToken: 'changed' } : target } });
+  const verifier = new BrowserVerifier({ registry, nextEvidenceId: () => 'evidence-1', observer: { observeFresh: async () => ({ sequence: 2, observedAt: '2026-01-01T00:00:01.000Z', browserSessionId: 'browser-1', browserGeneration: 1, observationId: 'page-2', actualUrl: 'https://example.test/corpus', controlState: kind === 'recovery_required' ? 'human_intervention' : 'valid' }), relocate: async () => kind === 'target_drift' ? { ...target, nodeIdentity: 'changed-node' } : target } });
   const result = await verifier.verify(attempt, { kind: 'element_state_equals', semanticTarget: 'submit', state: 'enabled' }, { compare: async () => ({ verdict: 'satisfied', reasonCode: 'observed' }) });
   return result.outcome.status;
 }

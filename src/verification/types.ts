@@ -58,6 +58,9 @@ export interface EphemeralVerificationComparator {
 export interface VerificationComparison {
   readonly verdict: 'satisfied' | 'not_satisfied' | 'indeterminate';
   readonly reasonCode: string;
+  /** Non-value-derived durable marker permitted for sensitive field checks. */
+  readonly actualEvidence?: 'same' | 'different';
+  /** Never provide this for a field-value comparison carrying personal or secret material. */
   readonly actualDigest?: string;
 }
 

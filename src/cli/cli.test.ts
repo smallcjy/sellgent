@@ -13,11 +13,13 @@ test('CLI tool labels redact unknown and credential-shaped arguments', () => {
   assert.equal(formatToolArgs({ unknown: 'sentinel-unknown' }), '<REDACTED ARGS>');
 });
 
-test('CLI workspace flow accepts an arbitrary root and does not require a fixed layout', async () => {
+test('CLI workspace flow accepts arbitrary explicit material roots without creating fixed directories', async () => {
   const root = await mkdtemp(join(tmpdir(), 'sellgent-cli-root-'));
-  await Promise.all([mkdir(join(root, '.sellgent-material-facts')), mkdir(join(root, '.sellgent-material-rules'))]);
-  await writeFile(join(root, '.sellgent-material-facts', 'brief.txt'), 'ordinary task material');
-  await writeFile(join(root, '.sellgent-material-rules', 'rules.txt'), 'ordinary task rules');
+  const facts = join(root, 'customer-brief');
+  const rules = join(root, 'operator-policy');
+  await Promise.all([mkdir(facts), mkdir(rules)]);
+  await writeFile(join(facts, 'brief.txt'), 'ordinary task material');
+  await writeFile(join(rules, 'rules.txt'), 'ordinary task rules');
   const runtime = new TaskGovernanceRuntime({
     newTaskId: () => 'task-cli',
     inputPlanGenerator: { async generate(context) {
@@ -38,8 +40,10 @@ test('CLI workspace flow accepts an arbitrary root and does not require a fixed 
     closeTask: () => ({ abandoned: runtime.hasUnresolvedOrPendingState, closed: runtime.close() }),
   };
   const cli = new Cli();
-  await cli.dispatchWorkspace(kernel as never, `workspace use ${root}`);
+  await cli.dispatchWorkspace(kernel as never, `workspace use ${root} fact_material=${facts} user_rule_material=${rules}`);
   await cli.dispatchWorkspace(kernel as never, 'workspace refresh');
+  await cli.dispatchWorkspace(kernel as never, `workspace use ${root} fact_material=${facts} user_rule_material=${facts}`);
+  assert.equal(runtime.currentInventory?.status, 'ready', 'identical role paths must not replace the active workspace scope');
   assert.equal(runtime.currentInventory?.status, 'ready');
   assert.equal(runtime.currentInputPlan.length, 1);
   await cli.dispatchWorkspace(kernel as never, 'workspace decide target 0 approved');
