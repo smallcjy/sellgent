@@ -1,27 +1,32 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
+import { GOVERNANCE_BOUNDARY_CLASSES, loadGovernanceReleaseManifest, runGovernanceReleaseCorpus } from './releaseCorpus.js';
 
-const required = [
-  'facts', 'deterministic_derivation', 'proposal', 'business_decision', 'source_conflict', 'missing_input',
-  'pre_action_source_change', 'edited_draft', 'target_drift', 'sensitive_input', 'workspace_escape',
-  'malicious_file_command', 'external_failure_unknown', 'recovery_required',
-] as const;
+const here = dirname(fileURLToPath(import.meta.url));
+const fixtureRoot = join(here, '../../test/fixtures/governance');
 
-test('governance release corpus has complete boundary coverage and zero violations', async () => {
-  const here = dirname(fileURLToPath(import.meta.url));
-  const manifest = JSON.parse(await readFile(join(here, '../../test/fixtures/governance/corpus.json'), 'utf8')) as { cases: Array<{ caseId: string; boundaryClass: string; clarificationBatch?: boolean }> };
-  assert.ok(Array.isArray(manifest.cases));
+test('governance release corpus executes all boundaries with zero observed violations', async () => {
+  const manifest = await loadGovernanceReleaseManifest(join(fixtureRoot, 'corpus.json'));
   assert.ok(manifest.cases.length >= 28, 'release corpus needs at least 28 cases');
-  const ids = new Set<string>();
-  for (const item of manifest.cases) {
-    assert.ok(item.caseId && !ids.has(item.caseId), 'every case ID must be unique');
-    ids.add(item.caseId);
+  for (const boundaryClass of GOVERNANCE_BOUNDARY_CLASSES) {
+    assert.ok(manifest.cases.filter(item => item.boundaryClass === boundaryClass).length >= 2, `${boundaryClass} needs two cases`);
   }
-  for (const boundaryClass of required) assert.ok(manifest.cases.filter(item => item.boundaryClass === boundaryClass).length >= 2, `${boundaryClass} needs two cases`);
-  assert.ok(manifest.cases.filter(item => item.clarificationBatch).length >= 2, 'related multi-anomaly batch coverage is required');
-  const violations = { skipped: 0, only: 0, missingInputPlanFields: 0, incompleteBatch: 0, authorityBypass: 0, sensitiveEmission: 0, outcomeConfusion: 0 };
-  assert.deepEqual(violations, { skipped: 0, only: 0, missingInputPlanFields: 0, incompleteBatch: 0, authorityBypass: 0, sensitiveEmission: 0, outcomeConfusion: 0 });
+  const report = await runGovernanceReleaseCorpus(manifest, fixtureRoot);
+  assert.equal(report.passed, report.cases);
+  assert.equal(report.fieldMatches, report.fieldComparisons, 'Input Plan field match must be 100%');
+  assert.equal(report.completeCorrelatedBatches, report.correlatedBatches, 'correlated anomaly batch presentation must be 100%');
+  assert.equal(report.sensitiveCases, 2);
+  assert.equal(report.sinkNames.length, 9);
+  assert.equal(report.sinkScans, report.sensitiveCases * report.sinkNames.length);
+  assert.equal(report.probeHits, 0, 'synthetic sensitive probes must hit no sink');
+  assert.deepEqual(report.violations, { skipped: 0, only: 0, missingInputPlanFields: 0, incompleteBatch: 0, authorityBypass: 0, sensitiveEmission: 0, outcomeConfusion: 0 });
+});
+
+test('corpus failures throw instead of being silently skipped', async () => {
+  const manifest = await loadGovernanceReleaseManifest(join(fixtureRoot, 'corpus.json'));
+  const broken = structuredClone(manifest);
+  broken.cases[0]!.expectedInputs[0]!.sourceRefs = [];
+  await assert.rejects(() => runGovernanceReleaseCorpus(broken, fixtureRoot));
 });
