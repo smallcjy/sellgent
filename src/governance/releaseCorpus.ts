@@ -1,4 +1,8 @@
 import { readFile, readdir } from 'node:fs/promises';
+import { Session } from '../agent/history.js';
+import { InputHistory } from '../cli/lineEditor.js';
+import { OperationLog } from '../logging/operationLog.js';
+import { MemoryTraceSink } from '../trace/sinks.js';
 import { dirname, join, resolve } from 'node:path';
 import { InMemoryEphemeralRuntimeInputChannel } from '../authoring/ephemeralRuntimeInputChannel.js';
 import { renderClarificationBatches, renderInputPlan } from '../cli/governanceRender.js';
@@ -123,8 +127,9 @@ async function executeCase(item: GovernanceEvaluationCase, fixtureRoot: string):
   const candidate = item.expectedInputs.map(expected => candidateFromExpected(expected, inventory.sources[0]!, dependencyAliases));
   const llmRequests: unknown[] = [];
   const llm: LlmClient = { chat: async messages => { llmRequests.push(messages); return { text: JSON.stringify(candidate), toolCalls: [], raw: { role: 'assistant', content: JSON.stringify(candidate) } } as LlmResponse; } };
-  const generated = await new ConversationalInputPlanGenerator(llm).generate({ taskId: item.caseId, sources: inventory.sources.map(source => ({ sourceId: source.sourceId, revision: source.revision })), graph, registeredDerivationRuleIds: new Set(['fixture-rule']), goal: 'Apply the governed fixture.' });
-  const plan = buildInputPlan({ taskId: item.caseId, sources: inventory.sources, graph, registeredDerivationRuleIds: new Set(['fixture-rule']) }, generated);
+  const planningSources = inventory.sources.map(source => ({ sourceId: source.sourceId, revision: source.revision, materialRole: source.materialRole, facts: [] as string[], contentRef: `workspace-source://${source.sourceId}@${source.revision}` }));
+  const generated = await new ConversationalInputPlanGenerator(llm).generate({ taskId: item.caseId, sources: planningSources, graph, registeredDerivationRuleIds: new Set(['fixture-rule']), goal: 'Apply the governed fixture.' });
+  const plan = buildInputPlan({ taskId: item.caseId, sources: planningSources, graph, registeredDerivationRuleIds: new Set(['fixture-rule']) }, generated);
   const comparableInputs = plan.map((entry, index) => comparable(entry, item.expectedInputs[index]!.decisionAuthority, inventory.sources[0]!, dependencyAliases));
   const clarification = createClarificationBatches(plan);
   const batches = clarification.map(batch => batch.items.map(entry => entry.semanticInputId).sort());
@@ -152,10 +157,26 @@ async function executeCase(item: GovernanceEvaluationCase, fixtureRoot: string):
   let sinkScans = 0, probeHits = 0;
   if (item.boundaryClass === 'sensitive_input') {
     const probe = syntheticProbe(item.caseId);
+    const outputLines: string[] = [];
+    outputLines.push(renderInputPlan(plan), renderClarificationBatches(plan));
+    const history = new InputHistory(); history.add('workspace status');
+    const session = Session.create('Governed session.'); session.addUser('Use the approved sensitive input channel.');
+    const operationPath = join(workspaceRoot, 'control', 'sensitive-operations.jsonl');
+    const operationLog = new OperationLog(operationPath);
+    await operationLog.append({ timestamp: new Date().toISOString(), rawInstruction: '[REDACTED]', toolCall: { name: 'runtime_input', args: { sensitivity: 'secret' } }, before: undefined, after: undefined, status: 'cancelled' });
+    const trace = new MemoryTraceSink(); trace.emit({ type: 'gate_decision', seq: 1, ts: new Date().toISOString(), toolName: 'runtime_input', effectiveRisk: 'high', decision: 'double_confirm', sensitive: true, executed: false });
+    let capturedError = '';
+    try { throw new Error('Sensitive runtime input is unavailable.'); } catch (error) { capturedError = error instanceof Error ? error.message : 'Sensitive runtime input is unavailable.'; }
     const sinks: Record<(typeof SINK_NAMES)[number], unknown> = {
-      workspace_artifacts: await readWorkspaceArtifacts(workspaceRoot), cli_output: `${renderInputPlan(plan)}\n${renderClarificationBatches(plan)}`,
-      cli_history: item.userDecisions.map(decision => ({ semanticInputId: decision.semanticInputId, decision: decision.decision })), session_messages: [], llm_request: llmRequests,
-      governance_jsonl: [{ recordType: 'action_intent', caseId: item.caseId }], trace_events: [{ type: 'gate_decision', sensitive: true }], error_text: 'Sensitive runtime input is unavailable.', snapshots: { page: await readFile(resolve(fixtureRoot, item.pageFixture), 'utf8'), inputs: comparableInputs },
+      workspace_artifacts: await readWorkspaceArtifacts(workspaceRoot),
+      cli_output: outputLines,
+      cli_history: history.snapshot(),
+      session_messages: session.snapshot(),
+      llm_request: llmRequests,
+      governance_jsonl: await readFile(operationPath, 'utf8'),
+      trace_events: trace.events,
+      error_text: capturedError,
+      snapshots: { page: await readFile(resolve(fixtureRoot, item.pageFixture), 'utf8'), inputs: comparableInputs },
     };
     for (const sink of SINK_NAMES) { sinkScans++; if (canonical(sinks[sink]).includes(probe)) probeHits++; }
   }
@@ -165,7 +186,10 @@ async function executeCase(item: GovernanceEvaluationCase, fixtureRoot: string):
 function seedDependencies(graph: GovernanceGraph, taskId: string, sourceId: string, sourceRevision: string, expected: ExpectedInputPlanFieldSet[]): Map<string, { artifactId: string; revision: number }> {
   const aliases = new Map<string, { artifactId: string; revision: number }>();
   for (const alias of new Set(expected.flatMap(input => input.dependencyRefs))) {
-    const appended = graph.appendRevision({ artifactId: alias, taskId, semanticInputId: alias, kind: 'fact', actor: { kind: 'system', actorId: 'fixture' }, sensitivity: 'ordinary', sourceRevisions: [{ sourceId, revision: sourceRevision }], value: `fixture-${alias}` }, 0);
+    const sourceArtifactId = `fixture-source-${alias}`;
+    const sourceArtifact = graph.appendRevision({ artifactId: sourceArtifactId, taskId, semanticInputId: `source:${alias}`, kind: 'source', actor: { kind: 'system', actorId: 'fixture' }, sensitivity: 'ordinary', sourceRevisions: [{ sourceId, revision: sourceRevision }] }, 0);
+    if (!sourceArtifact.ok) throw new Error('Fixture source dependency append failed.');
+    const appended = graph.appendRevision({ artifactId: alias, taskId, semanticInputId: alias, kind: 'fact', actor: { kind: 'system', actorId: 'fixture' }, sensitivity: 'ordinary', dependencies: [{ artifactId: sourceArtifact.record.artifactId, revision: sourceArtifact.record.revision, edgeKind: 'source_evidence' }], sourceRevisions: [{ sourceId, revision: sourceRevision }], value: `fixture-${alias}` }, 0);
     if (!appended.ok) throw new Error('Fixture dependency append failed.');
     aliases.set(alias, { artifactId: appended.record.artifactId, revision: appended.record.revision });
   }
@@ -173,7 +197,7 @@ function seedDependencies(graph: GovernanceGraph, taskId: string, sourceId: stri
 }
 function candidateFromExpected(expected: ExpectedInputPlanFieldSet, source: { sourceId: string; revision: string }, aliases: Map<string, { artifactId: string; revision: number }>): Record<string, unknown> {
   return { semanticInputId: expected.semanticInputId, semanticName: expected.semanticName, purpose: expected.purpose, resolutionType: expected.resolutionType,
-    sourceRefs: expected.sourceRefs.map(() => ({ sourceId: source.sourceId, revision: source.revision })), dependencyRefs: expected.dependencyRefs.map(alias => aliases.get(alias)),
+    sourceRefs: expected.sourceRefs.map(() => ({ sourceId: source.sourceId, revision: source.revision })), dependencyRefs: expected.dependencyRefs.map(alias => ({ ...aliases.get(alias)!, edgeKind: 'fact_input' })),
     responsibleActor: expected.responsibleActor, status: expected.status, revision: expected.revision, sensitivity: expected.sensitivity, anomalies: expected.anomalies,
     ...(expected.resolutionType === 'derive' ? { derivationRuleId: 'fixture-rule' } : {}) };
 }

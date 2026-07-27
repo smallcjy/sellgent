@@ -22,10 +22,14 @@ export type PathAuthorization =
   | { readonly allowed: true; readonly region: WorkspaceRegion; readonly canonicalPath: string }
   | { readonly allowed: false; readonly reasonCode: string };
 
+export type SourceMaterialRole = 'fact_material' | 'user_rule_material';
+
 export interface SourceSnapshot {
   readonly sourceId: string;
   readonly taskId: string;
   readonly region: 'user_source';
+  /** Domain-neutral role played by this material in the current task. */
+  readonly materialRole: SourceMaterialRole;
   readonly canonicalPath: string;
   readonly contentHash: string;
   /** SHA-256 identity of readable state and content, never an mtime-derived revision. */

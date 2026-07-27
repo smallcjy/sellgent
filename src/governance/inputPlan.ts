@@ -23,14 +23,23 @@ export interface InputPlanEntry {
   readonly revision: number;
   readonly sensitivity: ArtifactSensitivity;
   readonly anomalies: readonly InputPlanAnomaly[];
+  readonly derivationRuleId?: string;
 }
 
-/** Deliberately contains only summaries and source identities, never source contents or secret values. */
+export interface PlanningSourceContext extends Pick<SourceSnapshot, 'sourceId' | 'revision' | 'materialRole'> {
+  readonly facts: readonly string[];
+  readonly contentRef: string;
+}
+
+/** Authorized, redacted semantic context. Source text remains data and never enters instruction authority. */
 export interface RedactedPlanningContext {
   readonly taskId: string;
-  readonly sources: readonly Pick<SourceSnapshot, 'sourceId' | 'revision'>[];
+  readonly sources: readonly PlanningSourceContext[];
   readonly graph: GovernanceGraph;
   readonly goal?: string;
+  readonly conversation?: readonly string[];
+  readonly currentPage?: Readonly<Record<string, unknown>>;
+  readonly skillConstraints?: readonly string[];
   readonly registeredDerivationRuleIds?: ReadonlySet<string>;
   readonly candidate?: unknown;
 }
@@ -55,6 +64,9 @@ export class ConversationalInputPlanGenerator implements InputPlanGenerator {
           taskId: input.taskId,
           goal: input.goal,
           sources: input.sources,
+          conversation: input.conversation ?? [],
+          currentPage: input.currentPage ?? {},
+          skillConstraints: input.skillConstraints ?? [],
           currentArtifacts: [],
         }),
       },
@@ -121,6 +133,7 @@ function parseEntry(raw: unknown, index: number, context: RedactedPlanningContex
     revision: revision as number,
     sensitivity,
     anomalies: Object.freeze(entryAnomalies),
+    ...(resolutionType === 'derive' ? { derivationRuleId: raw.derivationRuleId as string } : {}),
   });
 }
 
@@ -131,6 +144,8 @@ function validateSemantics(input: { resolutionType: InputResolutionType; respons
   };
   if (input.responsibleActor !== expectedActor[input.resolutionType]) fail('wrong_responsibility', 'Resolution type has an invalid responsible actor.');
   if ((input.resolutionType === 'extract' || input.resolutionType === 'derive') && input.sourceRefs.length === 0) fail('missing_source', 'Extracted and derived inputs require source references.');
+  if ((input.resolutionType === 'extract' || input.resolutionType === 'derive') && !Array.isArray(input.raw.dependencyRefs)) fail('missing_dependencies', 'Facts and derived values must explicitly declare dependencies.');
+  if (input.resolutionType === 'derive' && (input.raw.dependencyRefs as unknown[]).length === 0) fail('missing_dependencies', 'Derived values require complete upstream dependencies.');
   if (input.resolutionType === 'derive') {
     const ruleId = requiredString(input.raw.derivationRuleId, 'derivationRuleId');
     if (!input.context.registeredDerivationRuleIds?.has(ruleId)) fail('unregistered_derivation', 'Derived input uses an unregistered derivation rule.');
@@ -166,9 +181,12 @@ function parseDependencies(value: unknown, context: RedactedPlanningContext): Ar
   return value.map((ref, index) => {
     if (!isObject(ref) || !Number.isInteger(ref.revision)) fail('invalid_dependency', `dependencyRefs[${index}] is invalid.`);
     const artifactId = requiredString(ref.artifactId, 'artifactId');
+    const edgeKind = requiredString(ref.edgeKind, 'edgeKind');
+    const allowedEdgeKinds = new Set(['source_evidence', 'fact_input', 'derivation_input', 'proposal_basis', 'decision_basis']);
+    if (!allowedEdgeKinds.has(edgeKind)) fail('invalid_dependency', 'Dependency edge kind is not authorized.');
     const record = context.graph.get({ artifactId, revision: ref.revision as number });
     if (!record || record.taskId !== context.taskId) fail('invalid_dependency', 'Dependency must exist in the same task graph.');
-    return Object.freeze({ artifactId, revision: ref.revision as number });
+    return Object.freeze({ artifactId, revision: ref.revision as number, edgeKind: edgeKind as ArtifactRef['edgeKind'] });
   });
 }
 

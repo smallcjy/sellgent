@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { createHash } from 'node:crypto';
 import type { EphemeralRuntimeInputChannel } from '../authoring/ephemeralRuntimeInputChannel.js';
@@ -14,6 +15,7 @@ import type { GovernedExecutionRuntime, ToolExecutionRequest, ToolExecutionResul
 import type { Tool } from '../tools/registry.js';
 import type { ActionAttempt as LedgerActionAttempt, GovernedTerminalOutcome, VerificationEvidence as LedgerVerificationEvidence } from '../governance/lineage.js';
 import { buildInputPlan, type InputPlanEntry, type InputPlanGenerator, type RedactedPlanningContext } from '../governance/inputPlan.js';
+import { DeterministicDerivationRegistry } from '../governance/derivationRegistry.js';
 import { GovernanceLineage } from '../governance/lineage.js';
 import { ValueDecisionService, type ExplicitValueDecision, type ValueDecisionResult } from '../governance/valueDecisionService.js';
 import { chooseExecutionMode, type ExecutionMode, type FallbackChoice } from '../governance/fallbackGuard.js';
@@ -33,6 +35,10 @@ export interface TaskGovernanceRuntimeDeps {
   readonly browserSession?: BrowserSessionManager;
   readonly browserDriver?: BrowserDriver;
   readonly inputPlanGenerator?: InputPlanGenerator;
+  readonly derivationRegistry?: DeterministicDerivationRegistry;
+  readonly planningConversation?: () => readonly string[];
+  readonly planningPage?: () => Readonly<Record<string, unknown>> | undefined;
+  readonly planningSkillConstraints?: () => readonly string[];
 }
 
 /** Kernel-owned, process-local lifecycle boundary for one governed task. */
@@ -117,10 +123,21 @@ export class TaskGovernanceRuntime {
       throw new Error('A readable workspace inventory is required before planning.');
     }
     const epoch = ++this.operationEpoch;
+    const sources = await Promise.all(this.inventory.sources.map(async source => ({
+      sourceId: source.sourceId,
+      revision: source.revision,
+      materialRole: source.materialRole,
+      facts: redactSourceFacts(await readFile(source.canonicalPath, 'utf8')),
+      contentRef: `workspace-source://${source.sourceId}@${source.revision}`,
+    })));
     const context: RedactedPlanningContext = {
       taskId: this.taskId,
-      sources: this.inventory.sources.map(source => ({ sourceId: source.sourceId, revision: source.revision })),
+      sources,
       graph: this.graph,
+      registeredDerivationRuleIds: this.deps.derivationRegistry?.ids(),
+      conversation: this.deps.planningConversation?.() ?? [],
+      currentPage: this.deps.planningPage?.(),
+      skillConstraints: this.deps.planningSkillConstraints?.() ?? [],
       ...(goal ? { goal } : {}),
     };
     const proposed = candidate === undefined
@@ -128,9 +145,28 @@ export class TaskGovernanceRuntime {
       : candidate;
     if (proposed === undefined) throw new Error('Input Plan generation is unavailable.');
     const plan = buildInputPlan(context, proposed);
+    this.materializeResolvedInputs(plan);
     if (!this.canPublish(epoch, signal)) throw new Error('Task is no longer current.');
     this.inputPlan = plan;
     return this.inputPlan;
+  }
+
+  editProposal(input: { semanticInputId: string; expectedRevision: number; value: unknown }): ReturnType<ValueDecisionService['recordProposalRevision']> {
+    this.assertOpen();
+    const entry = this.inputPlan.find(candidate => candidate.semanticInputId === input.semanticInputId);
+    if (!entry || entry.resolutionType !== 'proposal') throw new Error('Proposal edit requires a current proposal Input Plan entry.');
+    const result = this.decisions.recordProposalRevision({ ...input, dependencies: entry.dependencyRefs, sensitivity: entry.sensitivity });
+    if (result.ok) this.markInputStale(input.semanticInputId, result.record.revision);
+    return result;
+  }
+
+  acceptProposalRevision(input: { semanticInputId: string; proposalRevision: number; expectedDecisionRevision: number }, actor: { kind: 'current_user'; actorId: string }): ValueDecisionResult {
+    this.assertOpen();
+    const proposal = this.graph.current(input.semanticInputId, 'proposal');
+    if (!proposal || proposal.revision !== input.proposalRevision || proposal.status !== 'current') return { ok: false, reason: 'revision_conflict' };
+    const result = this.decisions.recordExplicitUserDecision({ semanticInputId: input.semanticInputId, expectedRevision: input.expectedDecisionRevision, decision: 'accept', value: proposal.value, dependencies: [{ artifactId: proposal.artifactId, revision: proposal.revision, edgeKind: 'proposal_basis' }], sensitivity: proposal.sensitivity }, actor);
+    if (result.ok) this.inputPlan = this.inputPlan.map(entry => entry.semanticInputId === input.semanticInputId ? Object.freeze({ ...entry, status: 'decided' as const, revision: result.record.revision }) : entry);
+    return result;
   }
 
   recordValueDecisions(inputs: readonly ExplicitValueDecision[], actor: { kind: 'current_user'; actorId: string }): readonly ValueDecisionResult[] {
@@ -314,8 +350,44 @@ export class TaskGovernanceRuntime {
       if (!appended.ok) throw new Error('source_revision_conflict');
       this.sourceRefs.set(source.sourceId, { artifactId: appended.record.artifactId, revision: appended.record.revision, sourceRevision: source.revision });
     }
-    if (changed.length > 0) propagateStale(this.graph, changed);
+    if (changed.length > 0) {
+      const result = propagateStale(this.graph, changed);
+      const staleIds = new Set(result.stale.map(ref => this.graph.get(ref)?.semanticInputId).filter((id): id is string => Boolean(id)));
+      this.inputPlan = this.inputPlan.map(entry => staleIds.has(entry.semanticInputId) ? Object.freeze({ ...entry, status: 'stale' as const }) : entry);
+    }
     this.previousInventoryForDiff = this.inventory;
+  }
+
+  private materializeResolvedInputs(plan: readonly InputPlanEntry[]): void {
+    for (const entry of plan) {
+      if (entry.status !== 'resolved') continue;
+      const sourceDependencies = entry.sourceRefs.map(ref => {
+        const source = this.sourceRefs.get(ref.sourceId);
+        if (!source || source.sourceRevision !== ref.revision) throw new Error('Input Plan source is not current.');
+        return { artifactId: source.artifactId, revision: source.revision, edgeKind: 'source_evidence' as const };
+      });
+      if (entry.resolutionType === 'extract') {
+        const appended = this.graph.appendRevision({ artifactId: `fact-${entry.semanticInputId}`, taskId: this.taskId, semanticInputId: entry.semanticInputId, kind: 'fact', actor: { kind: 'system', actorId: 'input-plan-resolver' }, dependencies: sourceDependencies, sourceRevisions: entry.sourceRefs, sensitivity: entry.sensitivity, value: entry.semanticName }, this.graph.current(entry.semanticInputId, 'fact')?.revision ?? 0);
+        if (!appended.ok) throw new Error('Fact materialization revision conflict.');
+      } else if (entry.resolutionType === 'derive') {
+        const inputs = entry.dependencyRefs.map(ref => this.graph.get(ref)).filter((record): record is NonNullable<typeof record> => Boolean(record));
+        const ruleId = entry.derivationRuleId;
+        if (!ruleId || !this.deps.derivationRegistry) throw new Error('Derived input requires a production deterministic derivation registry.');
+        const value = this.deps.derivationRegistry.derive(ruleId, inputs);
+        const dependencies = entry.dependencyRefs.map(ref => ({ ...ref, edgeKind: ref.edgeKind ?? (this.graph.get(ref)?.kind === 'fact' ? 'fact_input' : 'derivation_input') }));
+        const appended = this.graph.appendRevision({ artifactId: `derived-${entry.semanticInputId}`, taskId: this.taskId, semanticInputId: entry.semanticInputId, kind: 'derived_value', actor: { kind: 'system', actorId: `derivation:${ruleId}` }, dependencies, sourceRevisions: entry.sourceRefs, sensitivity: entry.sensitivity, value }, this.graph.current(entry.semanticInputId, 'derived_value')?.revision ?? 0);
+        if (!appended.ok) throw new Error('Derived value materialization revision conflict.');
+      } else if (entry.resolutionType === 'proposal') {
+        const appended = this.decisions.recordProposalRevision({ semanticInputId: entry.semanticInputId, expectedRevision: this.graph.current(entry.semanticInputId, 'proposal')?.revision ?? 0, value: entry.semanticName, dependencies: [...sourceDependencies, ...entry.dependencyRefs], sensitivity: entry.sensitivity });
+        if (!appended.ok) throw new Error('Proposal materialization revision conflict.');
+      }
+    }
+  }
+
+  private markInputStale(semanticInputId: string, revision: number): void {
+    this.inputPlan = this.inputPlan.map(entry => entry.semanticInputId === semanticInputId ? Object.freeze({ ...entry, status: 'stale' as const, revision }) : entry);
+    const decision = this.graph.current(semanticInputId, 'value_decision');
+    if (decision) this.graph.appendStatusRevision({ artifactId: decision.artifactId, revision: decision.revision }, 'stale');
   }
 
   private actionContext(request: ToolExecutionRequest): GovernedActionContext {
@@ -396,6 +468,11 @@ export class TaskGovernanceRuntime {
   private assertOpen(): void {
     if (this.state !== 'open' || this.signal.aborted) throw new Error('Task is no longer open.');
   }
+}
+
+function redactSourceFacts(content: string): readonly string[] {
+  const secret = /(?:authorization\s*:\s*bearer|\b(?:api[_ -]?key|access[_ -]?token|refresh[_ -]?token|session[_ -]?token|password|passcode|otp)\s*[=:]|-----begin [a-z ]*private key-----)/i;
+  return Object.freeze(content.split(/\r?\n/).map(line => line.trim()).filter(Boolean).slice(0, 100).map(line => secret.test(line) ? '[REDACTED SENSITIVE SOURCE FACT]' : line.slice(0, 500)));
 }
 
 function defaultVerifierRegistry(): ExpectedEffectVerifierRegistry {

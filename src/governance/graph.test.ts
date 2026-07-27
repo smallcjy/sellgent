@@ -23,7 +23,12 @@ function append(graph: GovernanceGraph, overrides: Partial<AppendArtifactCommand
   return result.record;
 }
 
+function edge(record: ReturnType<typeof append>, edgeKind: NonNullable<ReturnType<typeof toArtifactRef>['edgeKind']>) {
+  return { ...toArtifactRef(record), edgeKind };
+}
+
 test('appendRevision applies CAS and retains immutable history', () => {
+
   const graph = new GovernanceGraph();
   const first = append(graph, { value: 'one' });
   const conflict = graph.appendRevision(command({ value: 'two' }), 0);
@@ -51,11 +56,11 @@ test('rejects invalid references, dependency cycles, and unauthorized decisions'
 
   const source = append(graph, { artifactId: 'source-1', semanticInputId: 'source', value: 'source' });
   const fact = append(graph, {
-    artifactId: 'fact-1', semanticInputId: 'fact', kind: 'fact', dependencies: [toArtifactRef(source)], value: 'fact',
+    artifactId: 'fact-1', semanticInputId: 'fact', kind: 'fact', dependencies: [edge(source, 'source_evidence')], value: 'fact',
   });
   assert.throws(
-    () => graph.appendRevision(command({ artifactId: 'source-1', semanticInputId: 'source', dependencies: [toArtifactRef(fact)] }), 1),
-    (error: unknown) => error instanceof ArtifactGraphError && error.code === 'dependency_cycle',
+    () => graph.appendRevision(command({ artifactId: 'source-1', semanticInputId: 'source', dependencies: [edge(fact, 'fact_input')] }), 1),
+    (error: unknown) => error instanceof ArtifactGraphError && error.code === 'invalid_dependency',
   );
 });
 
@@ -64,14 +69,14 @@ test('proposal remains distinct from a current-user value decision', () => {
   const source = append(graph, { artifactId: 'source-1', semanticInputId: 'source', value: 'source' });
   const proposal = append(graph, {
     artifactId: 'proposal-1', semanticInputId: 'price', kind: 'proposal', actor: { kind: 'agent', actorId: 'agent-1' },
-    dependencies: [toArtifactRef(source)], value: 12,
+    dependencies: [edge(source, 'source_evidence')], value: 12,
   });
   assert.equal(graph.current('price', 'proposal')?.artifactId, proposal.artifactId);
   assert.equal(graph.current('price', 'value_decision'), undefined);
 
   const decision = append(graph, {
     artifactId: 'decision-1', semanticInputId: 'price', kind: 'value_decision', actor: { kind: 'current_user', actorId: 'user-1' },
-    dependencies: [toArtifactRef(proposal)], value: 12,
+    dependencies: [edge(proposal, 'proposal_basis')], value: 12,
   });
   assert.equal(graph.current('price', 'value_decision')?.artifactId, decision.artifactId);
 });
@@ -79,9 +84,9 @@ test('proposal remains distinct from a current-user value decision', () => {
 test('propagateStale invalidates chains and branches without touching unrelated artifacts', () => {
   const graph = new GovernanceGraph();
   const source = append(graph, { artifactId: 'source-1', semanticInputId: 'source', value: 'source' });
-  const fact = append(graph, { artifactId: 'fact-1', semanticInputId: 'fact', kind: 'fact', dependencies: [toArtifactRef(source)], value: 'fact' });
-  const proposal = append(graph, { artifactId: 'proposal-1', semanticInputId: 'proposal', kind: 'proposal', actor: { kind: 'agent', actorId: 'agent-1' }, dependencies: [toArtifactRef(fact)], value: 'candidate' });
-  const decision = append(graph, { artifactId: 'decision-1', semanticInputId: 'decision', kind: 'value_decision', actor: { kind: 'current_user', actorId: 'user-1' }, dependencies: [toArtifactRef(fact), toArtifactRef(proposal)], value: 'accepted' });
+  const fact = append(graph, { artifactId: 'fact-1', semanticInputId: 'fact', kind: 'fact', dependencies: [edge(source, 'source_evidence')], value: 'fact' });
+  const proposal = append(graph, { artifactId: 'proposal-1', semanticInputId: 'proposal', kind: 'proposal', actor: { kind: 'agent', actorId: 'agent-1' }, dependencies: [edge(fact, 'fact_input')], value: 'candidate' });
+  const decision = append(graph, { artifactId: 'decision-1', semanticInputId: 'decision', kind: 'value_decision', actor: { kind: 'current_user', actorId: 'user-1' }, dependencies: [edge(fact, 'fact_input'), edge(proposal, 'proposal_basis')], value: 'accepted' });
   const unrelated = append(graph, { artifactId: 'source-2', semanticInputId: 'unrelated', value: 'unrelated' });
 
   const result = propagateStale(graph, [toArtifactRef(source)]);
@@ -98,7 +103,7 @@ test('propagateStale invalidates chains and branches without touching unrelated 
 test('source revision changes stale only dependents of the prior source revision', () => {
   const graph = new GovernanceGraph();
   const source = append(graph, { artifactId: 'source-1', semanticInputId: 'source', value: 'one' });
-  const fact = append(graph, { artifactId: 'fact-1', semanticInputId: 'fact', kind: 'fact', dependencies: [toArtifactRef(source)], value: 'one' });
+  const fact = append(graph, { artifactId: 'fact-1', semanticInputId: 'fact', kind: 'fact', dependencies: [edge(source, 'source_evidence')], value: 'one' });
   const replacement = append(graph, { artifactId: 'source-1', semanticInputId: 'source', value: 'two' }, 1);
 
   const stale = propagateStale(graph, [toArtifactRef(source)]).stale.find(ref => ref.artifactId === 'fact-1');

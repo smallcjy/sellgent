@@ -17,6 +17,7 @@ export async function createSourceSnapshot(scope: WorkspaceScope, requestedPath:
     sourceId: sha256(`${scope.taskId}\0user_source\0${authorization.canonicalPath}`),
     taskId: scope.taskId,
     region: 'user_source',
+    materialRole: 'fact_material',
     canonicalPath: authorization.canonicalPath,
     contentHash,
     revision: sha256(`readable\0${contentHash}`),

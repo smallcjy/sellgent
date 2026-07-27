@@ -390,7 +390,7 @@ export class Cli implements HumanControlDecisionSource {
         if (input === 'exit' || input === 'quit') break;
 
         // ── workspace commands are explicit lifecycle controls, not a wizard ──
-        if (input === 'workspace status' || input === 'workspace refresh' || input === 'workspace plan' || input === 'workspace fallback' || input === 'workspace close' || input.startsWith('workspace use ') || input.startsWith('workspace decide ')) {
+        if (input === 'workspace status' || input === 'workspace refresh' || input === 'workspace plan' || input === 'workspace fallback' || input === 'workspace close' || input.startsWith('workspace use ') || input.startsWith('workspace decide ') || input.startsWith('workspace proposal edit ') || input.startsWith('workspace proposal accept ')) {
           await this.dispatchWorkspace(kernel, input, session);
           continue;
         }
@@ -557,6 +557,22 @@ export class Cli implements HumanControlDecisionSource {
       console.log(mode.kind === 'v0_8_visible_fallback'
         ? '\nSafe fallback selected explicitly. Governed artifacts are not available to the legacy path.'
         : `\nFallback blocked: ${mode.kind === 'blocked' ? mode.reasonCode : 'fallback_not_applicable'}.`);
+      return;
+    }
+    if (input.startsWith('workspace proposal edit ')) {
+      const match = /^workspace proposal edit\s+(\S+)\s+(\d+)\s+([\s\S]+)$/.exec(input);
+      if (!match) { console.log('\nProposal edit requires: workspace proposal edit <semanticInputId> <expectedProposalRevision> <content>.'); return; }
+      const [, semanticInputId, revision, value] = match;
+      const result = kernel.editProposal({ semanticInputId, expectedRevision: Number(revision), value });
+      console.log(result.ok ? `\nProposal edited for ${semanticInputId} at revision ${result.record.revision}. Explicit acceptance is still required.` : `\nProposal edit conflicted for ${semanticInputId}.`);
+      return;
+    }
+    if (input.startsWith('workspace proposal accept ')) {
+      const match = /^workspace proposal accept\s+(\S+)\s+(\d+)\s+(\d+)$/.exec(input);
+      if (!match) { console.log('\nProposal acceptance requires: workspace proposal accept <semanticInputId> <exactProposalRevision> <expectedDecisionRevision>.'); return; }
+      const [, semanticInputId, proposalRevision, decisionRevision] = match;
+      const result = kernel.acceptProposalRevision({ semanticInputId, proposalRevision: Number(proposalRevision), expectedDecisionRevision: Number(decisionRevision) }, { kind: 'current_user', actorId: 'cli-user' });
+      console.log(result.ok ? `\nExact proposal revision ${proposalRevision} accepted for ${semanticInputId}; Value Decision revision ${result.record.revision} recorded.` : `\nProposal acceptance not recorded for ${semanticInputId}: ${result.reason}.`);
       return;
     }
     if (input.startsWith('workspace decide ')) {

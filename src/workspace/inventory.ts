@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { readdir, readFile, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { authorizePath } from './scope.js';
-import type { InventoryResult, SourceSnapshot, WorkspaceScope } from './types.js';
+import type { InventoryResult, SourceMaterialRole, SourceSnapshot, WorkspaceScope } from './types.js';
 
 function sha256(value: string | Buffer): string {
   return createHash('sha256').update(value).digest('hex');
@@ -39,16 +39,26 @@ async function filesBelow(scope: WorkspaceScope, directory: string): Promise<str
   return files;
 }
 
+function classifyMaterialRole(canonicalPath: string): SourceMaterialRole {
+  const normalized = canonicalPath.replace(/\\/g, '/').toLowerCase();
+  const segments = normalized.split('/');
+  return segments.some(segment => /^(?:rules?|constraints?|polic(?:y|ies))$/.test(segment))
+    ? 'user_rule_material'
+    : 'fact_material';
+}
+
 async function snapshot(scope: WorkspaceScope, canonicalPath: string): Promise<SourceSnapshot> {
   const authorization = await authorizePath(scope, canonicalPath, { kind: 'read', actor: 'kernel' });
   if (!authorization.allowed || authorization.region.kind !== 'user_source') throw new Error('Source path is outside its authorized region');
   const content = await readFile(authorization.canonicalPath);
   const contentHash = sha256(content);
-  const identity = `${scope.taskId}\0user_source\0${authorization.canonicalPath}`;
+  const materialRole = classifyMaterialRole(authorization.canonicalPath);
+  const identity = `${scope.taskId}\0user_source\0${materialRole}\0${authorization.canonicalPath}`;
   return {
     sourceId: sha256(identity),
     taskId: scope.taskId,
     region: 'user_source',
+    materialRole,
     canonicalPath: authorization.canonicalPath,
     contentHash,
     revision: sha256(`readable\0${contentHash}`),

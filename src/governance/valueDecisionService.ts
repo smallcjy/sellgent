@@ -33,7 +33,7 @@ export class ValueDecisionService {
       semanticInputId: input.semanticInputId,
       kind: 'value_decision',
       actor,
-      dependencies: input.dependencies,
+      dependencies: input.dependencies?.map(ref => ({ ...ref, edgeKind: ref.edgeKind ?? 'decision_basis' })),
       sensitivity,
       ...(sensitivity === 'ordinary' ? { value: input.value } : { transientValueRef: input.transientValueRef }),
     }, input.expectedRevision);
@@ -50,7 +50,7 @@ export class ValueDecisionService {
       semanticInputId: input.semanticInputId,
       kind: 'proposal',
       actor: { kind: 'agent', actorId: 'proposal-revision' },
-      dependencies: input.dependencies,
+      dependencies: input.dependencies?.map(ref => ({ ...ref, edgeKind: ref.edgeKind ?? 'proposal_basis' })),
       sensitivity,
       value: input.value,
       valueDigest: randomUUID(),

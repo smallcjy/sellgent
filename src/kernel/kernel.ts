@@ -137,6 +137,12 @@ export class Kernel {
   buildOrRefreshInputPlan(candidate?: unknown, signal?: AbortSignal, goal?: string): Promise<readonly InputPlanEntry[]> {
     return this.taskRuntime.buildOrRefreshInputPlan(candidate, signal, goal);
   }
+  editProposal(input: { semanticInputId: string; expectedRevision: number; value: unknown }) {
+    return this.taskRuntime.editProposal(input);
+  }
+  acceptProposalRevision(input: { semanticInputId: string; proposalRevision: number; expectedDecisionRevision: number }, actor: { kind: 'current_user'; actorId: string }): ValueDecisionResult {
+    return this.taskRuntime.acceptProposalRevision(input, actor);
+  }
   recordValueDecisions(inputs: readonly ExplicitValueDecision[], actor: { kind: 'current_user'; actorId: string }): readonly ValueDecisionResult[] {
     return this.taskRuntime.recordValueDecisions(inputs, actor);
   }

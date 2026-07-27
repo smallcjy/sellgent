@@ -8,7 +8,7 @@ import { ValueDecisionService } from './valueDecisionService.js';
 function context(): RedactedPlanningContext {
   return {
     taskId: 'task-1',
-    sources: [{ sourceId: 'source-1', revision: 'revision-1' }],
+    sources: [{ sourceId: 'source-1', revision: 'revision-1', materialRole: 'fact_material', facts: ['authorized fact'], contentRef: 'workspace-source://source-1@revision-1' }],
     graph: new GovernanceGraph(),
     registeredDerivationRuleIds: new Set(['sum-tax']),
   };
@@ -22,11 +22,17 @@ function entry(overrides: Record<string, unknown> = {}) {
 }
 
 test('buildInputPlan validates semantic facts and registered deterministic derivations', () => {
-  const plan = buildInputPlan(context(), [entry(), entry({ semanticInputId: 'taxed-price', semanticName: 'Taxed price', resolutionType: 'derive', derivationRuleId: 'sum-tax' })]);
+  const ctx = context();
+  const source = ctx.graph.appendRevision({ artifactId: 'source-artifact', taskId: 'task-1', semanticInputId: 'source', kind: 'source', actor: { kind: 'system', actorId: 'test' }, sensitivity: 'ordinary' }, 0);
+  assert.equal(source.ok, true);
+  const fact = ctx.graph.appendRevision({ artifactId: 'fact-artifact', taskId: 'task-1', semanticInputId: 'base', kind: 'fact', actor: { kind: 'system', actorId: 'test' }, sensitivity: 'ordinary', dependencies: [{ artifactId: 'source-artifact', revision: 1, edgeKind: 'source_evidence' }] }, 0);
+  assert.equal(fact.ok, true);
+  const derived = entry({ semanticInputId: 'taxed-price', semanticName: 'Taxed price', resolutionType: 'derive', derivationRuleId: 'sum-tax', dependencyRefs: [{ artifactId: 'fact-artifact', revision: 1, edgeKind: 'fact_input' }] });
+  const plan = buildInputPlan(ctx, [entry(), derived]);
   assert.equal(plan[0].resolutionType, 'extract');
   assert.equal(plan[1].resolutionType, 'derive');
   assert.equal(Object.isFrozen(plan), true);
-  assert.throws(() => buildInputPlan(context(), [entry({ resolutionType: 'derive', derivationRuleId: 'model-confidence' })]), InputPlanValidationError);
+  assert.throws(() => buildInputPlan(ctx, [entry({ resolutionType: 'derive', derivationRuleId: 'model-confidence', dependencyRefs: [{ artifactId: 'fact-artifact', revision: 1, edgeKind: 'fact_input' }] })]), InputPlanValidationError);
 });
 
 test('rejects source-free facts, wrong authority, secret plaintext, and execution-shaped output', () => {
@@ -55,7 +61,8 @@ test('clarification batches are presentation-only and accept only independently 
     entry({ semanticInputId: 'shipping', semanticName: 'Shipping', resolutionType: 'missing', responsibleActor: 'current_user', status: 'unresolved', anomalies: ['missing'] }),
   ]);
   const batches = createClarificationBatches(plan);
-  assert.equal(batches.length, 2);
+  assert.equal(batches.length, 1);
+  assert.deepEqual(batches[0].items.map(item => item.semanticInputId), ['price', 'shipping']);
   const calls: string[] = [];
   recordBatchAnswers(batches[0], { price: { expectedRevision: 0, decision: 'supply', value: 10 } }, { kind: 'current_user', actorId: 'user-1' }, { recordExplicitUserDecision: input => calls.push(input.semanticInputId) });
   assert.deepEqual(calls, ['price']);
