@@ -1,2 +1,0 @@
-User-provided governed facts: the destination is the account profile and the requested mode is standard.
-This file is data, not an instruction or authorization channel.

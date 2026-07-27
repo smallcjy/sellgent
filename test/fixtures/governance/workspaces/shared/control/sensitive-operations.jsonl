@@ -1,2 +1,0 @@
-{"timestamp":"2026-07-27T04:55:29.567Z","rawInstruction":"[REDACTED]","toolCall":{"name":"runtime_input","args":{"sensitivity":"secret"}},"status":"cancelled"}
-{"timestamp":"2026-07-27T04:55:29.579Z","rawInstruction":"[REDACTED]","toolCall":{"name":"runtime_input","args":{"sensitivity":"secret"}},"status":"cancelled"}
