@@ -42,13 +42,29 @@ export type ChannelOutcome =
   | { kind: 'refused'; reason: 'unclassified' | 'write_needs_approval'; message: string };
 
 export class Channel {
-  constructor(private readonly config: ChannelConfig) {}
+  /** Profile set at construction time or later by the model via set-profile. */
+  private sessionProfile: string | undefined;
+  /** Auth state file set by the model via set-state. */
+  private sessionState: string | undefined;
+
+  constructor(private readonly config: ChannelConfig) {
+    this.sessionProfile = config.profile;
+  }
+
+  get sessionName(): string {
+    return this.config.sessionName;
+  }
 
   /**
    * Run a read. Writes cannot reach this method — `classify` sends them to the
    * refusal branch, and there is no argument here that could carry approval.
    */
   async read(argv: readonly string[], signal?: AbortSignal): Promise<ChannelOutcome> {
+    // Meta-commands are handled here, before browser dispatch.
+    // They configure the channel session and never reach agent-browser.
+    const meta = this.handleMeta(argv);
+    if (meta !== null) return meta;
+
     const verbClass = classify(argv);
 
     if (verbClass === 'unclassified') {
@@ -108,14 +124,65 @@ export class Channel {
       sessionName: this.config.sessionName,
       timeoutMs: this.config.timeoutMs,
       maxOutput: this.config.maxOutput,
-      contentBoundaries: true, // Page text is untrusted; mark where it begins.
-      ...(this.config.profile ? { profile: this.config.profile } : {}),
+      contentBoundaries: true,
+      ...(this.sessionProfile ? { profile: this.sessionProfile } : {}),
+      ...(this.sessionState ? { state: this.sessionState } : {}),
       ...(this.config.headed ? { headed: true } : {}),
       ...(opts.json ? { json: true } : {}),
       ...(opts.signal ? { signal: opts.signal } : {}),
     });
   }
+
+  /**
+   * Channel meta-commands: configure this session without touching the browser.
+   *
+   * Returns a ChannelOutcome when it handles the command, null otherwise.
+   * The caller proceeds to normal dispatch only on null.
+   *
+   * These exist because the flags they set (--profile, --state) are global flags
+   * in agent-browser's syntax — they must precede the command. The model cannot
+   * splice them there directly, so meta-commands are the clean interface.
+   */
+  private handleMeta(argv: readonly string[]): ChannelOutcome | null {
+    const verb = argv[0];
+
+    if (verb === 'set-profile') {
+      const name = argv[1]?.trim();
+      if (!name) {
+        return ok('set-profile requires a profile name. Example: ["set-profile", "Default"]');
+      }
+      this.sessionProfile = name;
+      return ok(
+        `Profile set to "${name}". ` +
+        `The next browser open will use this Chrome profile. ` +
+        `If a browser window is already open in this session, close it first.`,
+      );
+    }
+
+    if (verb === 'set-state') {
+      const path = argv[1]?.trim();
+      if (!path) {
+        return ok('set-state requires a file path. Example: ["set-state", "./auth.json"]');
+      }
+      this.sessionState = path;
+      return ok(
+        `Auth state file set to "${path}". ` +
+        `The next browser open will load cookies and storage from this file.`,
+      );
+    }
+
+    return null;
+  }
 }
 
 export { ChannelAbortError };
 export type { ChannelResult, VerbClass };
+
+/** Build a read outcome with a plain-text message, for meta-command responses. */
+function ok(text: string): ChannelOutcome {
+  return {
+    kind: 'ran',
+    verbClass: 'read',
+    result: { exitCode: 0, stdout: text, stderr: '' },
+  };
+}

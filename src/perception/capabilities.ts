@@ -22,7 +22,24 @@ Element references come from a snapshot and look like \`@e4\`. They are only
 valid for the snapshot that produced them: after the page changes, take a new
 snapshot rather than reusing an old ref.
 
-### Looking at the page (runs immediately)
+### Session setup (runs immediately)
+
+Before opening any page, you can configure which Chrome profile or saved auth
+state to use. These are channel meta-commands — they never reach the browser,
+they just tell the session what to load on the next open.
+
+    ["profiles"]                     list available Chrome profiles
+    ["set-profile", "Default"]       use this profile on the next open
+    ["set-state", "./auth.json"]     load saved cookies + localStorage on the next open
+
+Typical flow:
+1. Call ["profiles"] to see what is available.
+2. Call ["set-profile", "Work"] to select one.
+3. Call ["open", "https://..."] — the browser opens with that profile's login state.
+
+\`set-state\` is for a JSON file you saved with \`agent-browser state save\`. It
+restores cookies and localStorage from a previous session, without needing the
+full profile directory. Use it when you have an auth file but not a profile.
 
 Start with structure, then narrow. Do not ask for the whole page when you need
 one field.
