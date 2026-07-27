@@ -45,6 +45,8 @@ export interface ChannelExecOptions {
   contentBoundaries?: boolean;
   /** Reuse an existing Chrome profile, so the user's own login carries over. */
   profile?: string;
+  /** Show the browser window. Default is headless. */
+  headed?: boolean;
   /** Injected for tests. */
   spawnFn?: SpawnFunction;
 }
@@ -138,5 +140,6 @@ function globalArgs(options: ChannelExecOptions): string[] {
   if (options.contentBoundaries) args.push('--content-boundaries');
   if (options.maxOutput != null) args.push('--max-output', String(options.maxOutput));
   if (options.profile) args.push('--profile', options.profile);
+  if (options.headed) args.push('--headed');
   return args;
 }

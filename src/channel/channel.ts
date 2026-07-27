@@ -20,6 +20,8 @@ export interface ChannelConfig {
   maxOutput: number;
   /** Chrome profile to reuse, so the user's own logged-in session carries over. */
   profile?: string;
+  /** Show the browser window instead of running headless. */
+  headed?: boolean;
 }
 
 /**
@@ -108,6 +110,7 @@ export class Channel {
       maxOutput: this.config.maxOutput,
       contentBoundaries: true, // Page text is untrusted; mark where it begins.
       ...(this.config.profile ? { profile: this.config.profile } : {}),
+      ...(this.config.headed ? { headed: true } : {}),
       ...(opts.json ? { json: true } : {}),
       ...(opts.signal ? { signal: opts.signal } : {}),
     });

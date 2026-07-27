@@ -43,6 +43,8 @@ export interface Config {
     profilePath?: string;
     sessionFile?: string;
     headless?: boolean;
+    /** Show the browser window. `BROWSER_HEADED=true` env var. */
+    headed?: boolean;
     commandTimeout?: number;
     chromePath?: string;
     startupTimeoutMs?: number;
@@ -197,13 +199,14 @@ function loadBrowserConfig(): Pick<Config, 'browser'> {
   const profilePath = process.env.BROWSER_PROFILE_PATH;
   const sessionFile = process.env.BROWSER_SESSION_FILE;
   const headlessRaw = process.env.BROWSER_HEADLESS;
+  const headedRaw = process.env.BROWSER_HEADED;
   const commandTimeoutRaw = process.env.BROWSER_COMMAND_TIMEOUT;
   const chromePath = process.env.CHROME_PATH;
   const startupTimeoutRaw = process.env.CHROME_STARTUP_TIMEOUT_MS;
   const cleanupTimeoutRaw = process.env.CHROME_CLEANUP_TIMEOUT_MS;
 
   // Only construct browser object if ANY BROWSER_* env var exists (tech-neutral NF-7.1).
-  const hasBrowserConfig = engine || profilePath || sessionFile || headlessRaw || commandTimeoutRaw || chromePath || startupTimeoutRaw || cleanupTimeoutRaw;
+  const hasBrowserConfig = engine || profilePath || sessionFile || headlessRaw || headedRaw || commandTimeoutRaw || chromePath || startupTimeoutRaw || cleanupTimeoutRaw;
   if (!hasBrowserConfig) return {};
 
   const browser: NonNullable<Config['browser']> = {};
@@ -222,6 +225,7 @@ function loadBrowserConfig(): Pick<Config, 'browser'> {
 
   // headless: true only if BROWSER_HEADLESS === 'true' (case sensitive).
   if (headlessRaw === 'true') browser.headless = true;
+  if (headedRaw === 'true') browser.headed = true;
 
   // commandTimeout: parseInt base 10, undefined if invalid.
   if (commandTimeoutRaw) {

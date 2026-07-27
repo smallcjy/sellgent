@@ -54,6 +54,7 @@ async function main(): Promise<void> {
     timeoutMs: config.browser?.commandTimeout ?? 30_000,
     maxOutput: 40_000,
     ...(config.browser?.profilePath ? { profile: config.browser.profilePath } : {}),
+    ...(config.browser?.headed ? { headed: true } : {}),
   });
 
   const sessionStore = new JsonlSessionStore(config.session.sessionFile);
