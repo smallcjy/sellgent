@@ -1,14 +1,11 @@
 {
-  "name": "ecom-agent",
-  "version": "0.1.0",
-  "description": "电商运营 Agent",
+  "name": "sellgent",
+  "version": "0.10.0-alpha",
+  "description": "Governed browser agent: sees a page, decides one action, executes it behind a gate, verifies the result.",
   "type": "module",
   "scripts": {
     "start": "tsx src/index.ts",
-    "shopify:token": "tsx src/platform/shopify/fetchToken.cli.ts",
     "test": "tsx --test src/**/*.test.ts",
-    "test:smoke": "npm run test:smoke:browser",
-    "test:smoke:browser": "tsx --test src/platform/browser.smoke.test.ts",
     "typecheck": "tsc --noEmit",
     "build:exe": "node scripts/build-exe.mjs",
     "build:agent-browser-fork": "node scripts/build-agent-browser-fork.mjs",

@@ -1,17 +1,11 @@
 import { appendFile, mkdir, readFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
-import type { RiskLevel, Decision } from '../agent/types.js';
-import {
-  GovernanceLineage,
-  classifyTerminalAppendFailure,
-  type ActionAttempt,
-  type ActionIntent,
-  type GovernanceLineageRefs,
-  type GovernedTerminal,
-  type GovernedTerminalOutcome,
-  type StagedLineageCommit,
-  type VerificationEvidence,
-} from '../governance/lineage.js';
+
+/** Risk level assigned to an action by the gate. */
+export type RiskLevel = 'low' | 'medium' | 'high';
+
+/** Confirmation strength the gate requires before an action may execute. */
+export type Decision = 'auto_approve' | 'confirm' | 'double_confirm' | 'deny';
 
 /**
  * 写操作的结果状态。
@@ -141,69 +135,7 @@ export interface SkillAuthoringLogEntry {
   after?: unknown;
 }
 
-export type GovernanceOperationRecord = (ActionIntent | ActionAttempt | VerificationEvidence | GovernedTerminal) & {
-  /** Absent on typed governance records; retained for compatibility with generic log readers. */
-  status?: OperationStatus;
-  after?: unknown;
-};
-export type OperationLogRecord = OperationLogEntry | BrowserControlLogEntry | SkillAuthoringLogEntry | GovernanceOperationRecord;
-
-export type ActionIntentAppendResult =
-  | { readonly ok: true; readonly intent: ActionIntent }
-  | { readonly ok: false; readonly reasonCode: 'intent_append_failed' };
-
-export type GovernedCloseResult =
-  | { readonly ok: true; readonly outcome: GovernedTerminalOutcome; readonly terminal: GovernedTerminal }
-  | { readonly ok: false; readonly outcome: GovernedTerminalOutcome; readonly reasonCode: 'audit_terminal_append_failed' | 'control_state_invalid' };
-
-export interface AppendActionIntentInput {
-  readonly intentId: string;
-  readonly actionId: string;
-  readonly taskId: string;
-  readonly bindingDigest: string;
-  readonly lineage: GovernanceLineageRefs;
-  readonly reasonCode: string;
-  readonly safeSummary: string;
-}
-
-/** Durable adapter for the pre-side-effect intent barrier and staged terminal records. */
-export class GovernedOperationLedger {
-  constructor(private readonly log: OperationLog, private readonly lineage: GovernanceLineage = new GovernanceLineage()) {}
-
-  async appendActionIntent(input: AppendActionIntentInput): Promise<ActionIntentAppendResult> {
-    const intent: ActionIntent = Object.freeze({ recordType: 'action_intent', ...input });
-    try {
-      // Durable intent precedes in-memory publication: append failure leaves no callable prerequisite.
-      await this.log.append(intent);
-      this.lineage.append(intent);
-      return { ok: true, intent };
-    } catch {
-      return { ok: false, reasonCode: 'intent_append_failed' };
-    }
-  }
-
-  stageComplete(intent: ActionIntent, attempt: ActionAttempt, evidence: VerificationEvidence, outcome: GovernedTerminalOutcome): StagedLineageCommit {
-    return this.lineage.stageComplete(intent, attempt, evidence, outcome);
-  }
-
-  async appendStaged(staged: StagedLineageCommit): Promise<GovernedCloseResult> {
-    try {
-      await this.log.append(staged.attempt);
-      await this.log.append(staged.evidence);
-      await this.log.append(staged.terminal);
-      this.lineage.commitStaged(staged);
-      return { ok: true, outcome: staged.terminal.outcome, terminal: staged.terminal };
-    } catch {
-      this.lineage.discardStagedAndMarkControlInvalid(staged.intent.intentId);
-      const outcome = classifyTerminalAppendFailure(staged.attempt);
-      return { ok: false, outcome, reasonCode: outcome.status === 'unknown' ? 'audit_terminal_append_failed' : 'control_state_invalid' };
-    }
-  }
-
-  incompleteIntentIds(): readonly string[] { return this.lineage.incompleteIntentIds(); }
-  explainValue(intentId: string): readonly string[] { return this.lineage.explainValue(intentId); }
-  explainWrite(intentId: string): readonly string[] { return this.lineage.explainWrite(intentId); }
-}
+export type OperationLogRecord = OperationLogEntry | BrowserControlLogEntry | SkillAuthoringLogEntry;
 
 
 /**
@@ -239,10 +171,6 @@ export class OperationLog {
           'recordType' in parsed && (
             parsed.recordType === 'browser_control'
             || parsed.recordType === 'skill_authoring'
-            || parsed.recordType === 'action_intent'
-            || parsed.recordType === 'action_attempt'
-            || parsed.recordType === 'verification_evidence'
-            || parsed.recordType === 'governed_terminal'
           )
             ? parsed
             : { ...parsed, recordType: 'write_operation' } as OperationLogEntry,

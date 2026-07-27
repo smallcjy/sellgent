@@ -3,7 +3,7 @@ import type {
   ChatCompletionMessageParam,
   ChatCompletionTool,
 } from 'openai/resources/chat/completions';
-import type { ToolCall } from '../agent/types.js';
+import type { ToolCall } from './types.js';
 import { withRetry, type RetryConfig, type RetryInfo } from './retry.js';
 import { consumeStream } from './streamAccumulator.js';
 

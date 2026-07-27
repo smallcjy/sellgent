@@ -4,7 +4,7 @@ import type {
   ChatCompletionMessageToolCall,
 } from 'openai/resources/chat/completions';
 import type { LlmResponse } from './client.js';
-import type { ToolCall } from '../agent/types.js';
+import type { ToolCall } from './types.js';
 
 /** 累积中的单个 tool_call 分片状态。 */
 interface ToolCallAcc {

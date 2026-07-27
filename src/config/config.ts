@@ -1,7 +1,6 @@
 import dotenv from 'dotenv';
 import { join } from 'node:path';
 import type { RetryConfig } from '../llm/retry.js';
-import { fetchShopifyToken } from '../platform/shopify/token.js';
 import { setEnv } from '../env/writter.js';
 import { getBaseDir } from '../env/baseDir.js';
 import { isDebugEnabled } from '../logging/debug.js';
@@ -36,14 +35,6 @@ export interface Config {
   trace: TraceConfig;
   /** Debug 诊断日志开关（DEBUG_ENABLED，默认 false）。控制排障 / debug 日志是否输出。 */
   debug: DebugConfig;
-  /** 平台二选一（PLATFORM 环境变量选 mock / shopify，默认 mock）。 */
-  platform: PlatformChoice;
-  /** Shopify 接入配置。凭证缺失回退 Mock。 */
-  shopify: ShopifyConfig;
-  /** 订单线运行参数。只含读侧分页 / 默认筛选窗——绝不含门控削弱开关。 */
-  order: OrderConfig;
-  /** 工作流模板层配置。只含 compute_response_price 的默认封顶跌幅比例。 */
-  workflow: WorkflowConfig;
   /** Workspace governance is opt-in; disabled preserves the v0.8 conversational path. */
   workspace: { enabled: boolean };
   /** Browser automation configuration. Tech-neutral: all fields optional. */
@@ -59,69 +50,9 @@ export interface Config {
   };
 }
 
-/**
- * 工作流模板层配置。
- *
- * responsePriceDropCapPct 是 compute_response_price 的**软建议**封顶跌幅比例，与 gate 的
- * priceDropGatePct（硬门红线）语义不同、物理独立——两条独立生效的红线，谁更严按谁。
- * 本字段绝不影响 gate / 确认门：即便这里配得再宽松，gate 硬门仍独立判定实际跌幅。
- */
-export interface WorkflowConfig {
-  /** compute_response_price 默认封顶跌幅比例（WORKFLOW_RESPONSE_PRICE_DROP_CAP_PCT，默认 0.3）。 */
-  responsePriceDropCapPct: number;
-}
 
-/**
- * 订单线配置。
- *
- * 只含**只读**侧的初值：列订单游标分页页大小、默认筛选时间窗（天）——都是安全的运行参数。
- * 绝不含任何「关闭确认门 / 跳过 gate / 履约免确认」开关：履约是内核红线（fulfill_order
- * baseRisk 恒 high + 硬门后置改写），Config 物理上引用不到它。
- */
-export interface OrderConfig {
-  /** 列订单 query 的分页页大小初值（下推适配器；缺省偏保守）。 */
-  defaultPageSize: number;
-  /**
-   * 订单筛选的默认时间窗（天）：未显式给 since 时的默认回看窗口初值。缺省 30。
-   * 只影响只读列举 / 筛选范围，绝不影响写通路 / 确认门。
-   */
-  defaultFilterWindowDays: number;
-}
 
-/** 平台选择。非法 / 缺失值安全回退 'mock'。 */
-export type PlatformChoice = 'mock' | 'shopify';
 
-/**
- * Shopify 接入配置。
- *
- * 凭证缺失不退出（区别于 LLM required），由装配层据「platform + 凭证齐全」
- * 决定，缺失安全回退 Mock，保证 CI / 无凭证环境全链路可跑。本段只含连接 / 退避参数——
- * 绝不含任何「关闭确认门 / 跳过 gate / 写免确认」开关：硬门是内核红线，Config 物理上引用不到。
- */
-export interface ShopifyConfig {
-  shop: string; // <shop>.myshopify.com（缺失 → 装配回退 Mock）
-  client_id: string;
-  client_secret: string;
-  accessToken: string; // 缺失 → 回退 Mock；绝不日志化
-  accessTokenTimeoutTimestampMs: number; // accessToken 过期时间戳（毫秒）
-  apiVersion: string; // 默认 '2026-04'
-  timeoutMs: number;
-  /** 写超时（可独立于读；写不重试，超时即 unknown，宜短）。 */
-  writeTimeoutMs: number;
-  retry: RetryConfig; // 只用于读路径退避
-  /**
-   * 只读批量 cost 限流参数：cost 预估 / 并发上限 / 退避上限——
-   * 绝不含「关闭确认 / 跳过 gate / 写免确认」开关，硬门是内核红线，Config 引用不到。
-   * cost 退避 / 动态并发只施只读路径。
-   */
-  rateLimit: { estimatedListPageCost: number; maxReadConcurrency: number; maxBackoffMs: number };
-  /**
-   * 游标分页参数。defaultPageSize 为 list query 的 first 初值；
-   * variantsFirst / levelsFirst 为 variant / location 拉取页大小初值（缺省偏小保守；
-   * 超大集分页拉全留运行时冒烟验证）。
-   */
-  pagination: { defaultPageSize: number; variantsFirst: number; levelsFirst: number };
-}
 
 /**
  * 只读 trace 旁路配置。
@@ -209,10 +140,6 @@ function boolEnv(name: string, fallback: boolean): boolean {
   return v === 'true' || v === '1' || v === 'yes';
 }
 
-/** 平台选择解析：仅 'shopify' 有效，其余（含缺失 / 非法）安全回退 'mock'。 */
-function parsePlatform(raw: string | undefined): PlatformChoice {
-  return raw === 'shopify' ? raw : 'mock';
-}
 
 export function loadConfig(): Config {
   return {
@@ -255,51 +182,6 @@ export function loadConfig(): Config {
     // 与深层 debugLog 的实际 gating 语义完全一致（DEBUG_ENABLED / 遗留别名 SHOPIFY_DEBUG）。
     debug: {
       enabled: isDebugEnabled(),
-    },
-    // 平台二选一：PLATFORM 选 mock / shopify（非法 / 缺失安全回退 mock）。
-    platform: parsePlatform(process.env.PLATFORM),
-    // Shopify 接入：凭证缺失不 required()（装配层判齐全回退 Mock）。
-    // 绝不在此（或别处）新增任何「禁用硬门 / 关闭确认 / 跳过分级」字段。
-    shopify: {
-      shop: process.env.SHOPIFY_SHOP ?? '',
-      client_id: process.env.SHOPIFY_CLIENT_ID ?? '',
-      client_secret: process.env.SHOPIFY_CLIENT_SECRET ?? '',
-      accessToken: process.env.SHOPIFY_ACCESS_TOKEN ?? '', // 缺失回退 Mock；绝不日志化
-      accessTokenTimeoutTimestampMs: numberEnv('SHOPIFY_ACCESS_TOKEN_TIMEOUT_TIMESTAMP_MS', 0),
-      apiVersion: process.env.SHOPIFY_API_VERSION ?? '2026-04',
-      timeoutMs: numberEnv('SHOPIFY_TIMEOUT_MS', 10000),
-      // 写超时默认短于读（写不重试，超时即 unknown，早暴露更安全）。
-      writeTimeoutMs: numberEnv('SHOPIFY_WRITE_TIMEOUT_MS', 8000),
-      retry: {
-        maxRetries: numberEnv('SHOPIFY_RETRY_MAX_RETRIES', 2),
-        baseDelayMs: numberEnv('SHOPIFY_RETRY_BASE_DELAY_MS', 500),
-        maxDelayMs: numberEnv('SHOPIFY_RETRY_MAX_DELAY_MS', 8000),
-      },
-      // 只读批量限流 / 分页缺省值，缺失安全回退。初值偏保守：
-      // 并发 3 避免撞限流、单页 cost 估高、退避上限 30s 防死等、page size 50。
-      // 绝不在此（或别处）新增任何「禁用硬门 / 关闭确认 / 写免确认」字段。
-      rateLimit: {
-        estimatedListPageCost: numberEnv('SHOPIFY_RATE_LIMIT_ESTIMATED_LIST_PAGE_COST', 50),
-        maxReadConcurrency: numberEnv('SHOPIFY_RATE_LIMIT_MAX_READ_CONCURRENCY', 3),
-        maxBackoffMs: numberEnv('SHOPIFY_RATE_LIMIT_MAX_BACKOFF_MS', 30_000),
-      },
-      pagination: {
-        defaultPageSize: numberEnv('SHOPIFY_PAGE_SIZE', 50),
-        // variant / location 拉取页大小初值（缺省偏小，可调；超大集分页拉全留冒烟验证）。
-        variantsFirst: numberEnv('SHOPIFY_VARIANTS_PAGE_SIZE', 50),
-        levelsFirst: numberEnv('SHOPIFY_LOCATIONS_PAGE_SIZE', 20),
-      },
-    },
-    // 订单线运行参数：只读分页页大小 + 默认筛选时间窗。缺省偏保守，非法值回退默认。
-    // 绝不在此（或别处）新增任何「禁用硬门 / 关闭确认 / 履约免确认」字段。
-    order: {
-      defaultPageSize: numberEnv('ORDER_PAGE_SIZE', 50),
-      defaultFilterWindowDays: numberEnv('ORDER_DEFAULT_FILTER_WINDOW_DAYS', 30),
-    },
-    // 工作流模板层：compute_response_price 默认封顶跌幅比例（软建议，与 gate 硬门物理独立）。
-    // 绝不在此（或别处）新增任何「禁用硬门 / 关闭确认 / 跳过分级」字段。
-    workflow: {
-      responsePriceDropCapPct: numberEnv('WORKFLOW_RESPONSE_PRICE_DROP_CAP_PCT', 0.3),
     },
     workspace: {
       enabled: boolEnv('WORKSPACE_ENABLED', false),
@@ -365,36 +247,7 @@ function positiveTimeout(raw: string | undefined, fallback: number): number {
  * 后续 loadConfig() 也能读到新值。续期失败时错误向上抛出，由调用方 catch 后退出进程，
  * 不允许带着无效 token 静默启动。
  */
-export async function checkConfig(config: Config): Promise<void> {
-  await checkShopifyConfig(config.shopify);
-}
-
-//**                     CHECK FUNTION SET                                                    **/
-export async function checkShopifyConfig(cfg: ShopifyConfig): Promise<void> {
-  if ( cfg.accessToken=="" || cfg.accessTokenTimeoutTimestampMs <= Date.now()) {
-    const tokenResult = await fetchShopifyToken({
-      shop: cfg.shop,
-      clientId: cfg.client_id,
-      clientSecret: cfg.client_secret,
-      timeoutMs: cfg.timeoutMs,
-    });
-
-    cfg.accessToken = tokenResult.accessToken;
-    cfg.accessTokenTimeoutTimestampMs = Date.now() + tokenResult.expiresIn * 1000;
-
-    await setEnv('SHOPIFY_ACCESS_TOKEN', cfg.accessToken);
-    await setEnv(
-      'SHOPIFY_ACCESS_TOKEN_TIMEOUT_TIMESTAMP_MS',
-      cfg.accessTokenTimeoutTimestampMs.toString(),
-    );
-    // 同步进程内 env，让同进程内后续任何 loadConfig() / 直接读 process.env 的调用点
-    // 立即看到新 token，不必等待进程重启。
-    process.env.SHOPIFY_ACCESS_TOKEN = cfg.accessToken;
-    process.env.SHOPIFY_ACCESS_TOKEN_TIMEOUT_TIMESTAMP_MS = cfg.accessTokenTimeoutTimestampMs.toString();
-  }
-}
-
-/** 上下文 token 预算 = max(0, 窗口 − 输出安全余量)。 */
-export function contextBudget(session: SessionConfig): number {
-  return Math.max(0, session.contextWindowTokens - session.outputReserveTokens);
+export async function checkConfig(_config: Config): Promise<void> {
+  // Platform API credentials are no longer part of startup. The browser channel
+  // carries the user own logged-in session instead of a server-side token.
 }
