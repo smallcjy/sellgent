@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { formatToolArgs, Cli } from './cli.js';
-import { mkdtemp, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { TaskGovernanceRuntime } from '../kernel/taskGovernanceRuntime.js';
@@ -15,7 +15,9 @@ test('CLI tool labels redact unknown and credential-shaped arguments', () => {
 
 test('CLI workspace flow accepts an arbitrary root and does not require a fixed layout', async () => {
   const root = await mkdtemp(join(tmpdir(), 'sellgent-cli-root-'));
-  await writeFile(join(root, 'brief.txt'), 'ordinary task material');
+  await Promise.all([mkdir(join(root, '.sellgent-material-facts')), mkdir(join(root, '.sellgent-material-rules'))]);
+  await writeFile(join(root, '.sellgent-material-facts', 'brief.txt'), 'ordinary task material');
+  await writeFile(join(root, '.sellgent-material-rules', 'rules.txt'), 'ordinary task rules');
   const runtime = new TaskGovernanceRuntime({
     newTaskId: () => 'task-cli',
     inputPlanGenerator: { async generate(context) {

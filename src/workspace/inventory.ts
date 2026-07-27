@@ -39,12 +39,16 @@ async function filesBelow(scope: WorkspaceScope, directory: string): Promise<str
   return files;
 }
 
-function classifyMaterialRole(canonicalPath: string): SourceMaterialRole {
-  const normalized = canonicalPath.replace(/\\/g, '/').toLowerCase();
-  const segments = normalized.split('/');
-  return segments.some(segment => /^(?:rules?|constraints?|polic(?:y|ies))$/.test(segment))
-    ? 'user_rule_material'
-    : 'fact_material';
+function materialRoleFor(scope: WorkspaceScope, canonicalPath: string): SourceMaterialRole | undefined {
+  const regions = scope.regions.filter((region): region is typeof region & { readonly kind: 'user_source'; readonly materialRole: SourceMaterialRole } =>
+    region.kind === 'user_source' && region.materialRole !== undefined && isWithin(region.canonicalRoot, canonicalPath));
+  return regions.length === 1 ? regions[0].materialRole : undefined;
+}
+
+function isWithin(root: string, candidate: string): boolean {
+  const normalizedRoot = root.replace(/\\/g, '/').replace(/\/$/, '').toLowerCase();
+  const normalizedCandidate = candidate.replace(/\\/g, '/').toLowerCase();
+  return normalizedCandidate === normalizedRoot || normalizedCandidate.startsWith(`${normalizedRoot}/`);
 }
 
 async function snapshot(scope: WorkspaceScope, canonicalPath: string): Promise<SourceSnapshot> {
@@ -52,7 +56,8 @@ async function snapshot(scope: WorkspaceScope, canonicalPath: string): Promise<S
   if (!authorization.allowed || authorization.region.kind !== 'user_source') throw new Error('Source path is outside its authorized region');
   const content = await readFile(authorization.canonicalPath);
   const contentHash = sha256(content);
-  const materialRole = classifyMaterialRole(authorization.canonicalPath);
+  const materialRole = materialRoleFor(scope, authorization.canonicalPath);
+  if (!materialRole) throw new Error('Source material role is not explicitly mapped');
   const identity = `${scope.taskId}\0user_source\0${materialRole}\0${authorization.canonicalPath}`;
   return {
     sourceId: sha256(identity),
@@ -68,8 +73,9 @@ async function snapshot(scope: WorkspaceScope, canonicalPath: string): Promise<S
 /** Scans only user-provided source regions; proposal/output/control files are never source input. */
 export async function refreshInventory(scope: WorkspaceScope, previous?: InventoryResult): Promise<InventoryResult> {
   try {
-    const sourceRegions = scope.regions.filter(region => region.kind === 'user_source');
-    if (sourceRegions.length === 0) return { status: 'failed', reasonCode: 'missing_source_region' };
+    const sourceRegions = scope.regions.filter((region): region is typeof region & { readonly kind: 'user_source'; readonly materialRole: SourceMaterialRole } => region.kind === 'user_source' && region.materialRole !== undefined);
+    const roles = new Set(sourceRegions.map(region => region.materialRole));
+    if (roles.size < 2) return { status: 'failed', reasonCode: 'material_categories_incomplete' };
     const roots = await Promise.all(sourceRegions.map(async region => {
       const authorization = await authorizePath(scope, region.canonicalRoot, { kind: 'read', actor: 'kernel' });
       if (!authorization.allowed || authorization.region.kind !== 'user_source') throw new Error('Invalid source region');

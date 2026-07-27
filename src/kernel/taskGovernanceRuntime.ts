@@ -112,8 +112,10 @@ export class TaskGovernanceRuntime {
     if (!this.canPublish(epoch, signal)) throw new Error('Task is no longer current.');
     this.previousInventoryForDiff = this.inventory;
     this.inventory = result;
-    if (result.status === 'ready' || result.status === 'valid_empty') this.sourceRefreshId = `refresh:${this.taskId}:${result.generation}:${randomUUID()}`;
-    else this.controlInvalid = true;
+    if (result.status === 'ready' || result.status === 'valid_empty') {
+      this.sourceRefreshId = `refresh:${this.taskId}:${result.generation}:${randomUUID()}`;
+      this.applyInventoryDiff();
+    } else this.controlInvalid = true;
     return result;
   }
 
@@ -277,7 +279,7 @@ export class TaskGovernanceRuntime {
           return { ok: false, result: recovery(error instanceof Error ? error.message : 'workspace_refresh_failed') };
         }
       },
-      propagateStale: async () => this.applyInventoryDiff(),
+      propagateStale: async () => undefined,
       bind: async request => {
         if (!request.governedAction) throw new Error('governed_action_context_required');
         return this.binder.bindAction(request.governedAction, this.actionContext(request));
@@ -353,9 +355,22 @@ export class TaskGovernanceRuntime {
     if (changed.length > 0) {
       const result = propagateStale(this.graph, changed);
       const staleIds = new Set(result.stale.map(ref => this.graph.get(ref)?.semanticInputId).filter((id): id is string => Boolean(id)));
-      this.inputPlan = this.inputPlan.map(entry => staleIds.has(entry.semanticInputId) ? Object.freeze({ ...entry, status: 'stale' as const }) : entry);
+      const staleDecisionIds = new Set<string>();
+      for (const ref of result.stale) {
+        const record = this.graph.get(ref);
+        if (record?.kind === 'value_decision') staleDecisionIds.add(record.artifactId);
+      }
+      this.inputPlan = this.inputPlan.map(entry => staleIds.has(entry.semanticInputId) ? Object.freeze({ ...entry, status: 'stale' as const, revision: this.graph.current(entry.semanticInputId, 'value_decision')?.revision ?? entry.revision }) : entry);
+      this.invalidateApprovalsForStaleArtifacts(staleDecisionIds);
     }
     this.previousInventoryForDiff = this.inventory;
+  }
+
+  private invalidateApprovalsForStaleArtifacts(staleDecisionIds: ReadonlySet<string>): void {
+    if (staleDecisionIds.size === 0) return;
+    // Pending target/write approvals are action-cycle local. Once their decision
+    // dependency is stale, no grant may survive to a later execution attempt.
+    this.controlInvalid = true;
   }
 
   private materializeResolvedInputs(plan: readonly InputPlanEntry[]): void {

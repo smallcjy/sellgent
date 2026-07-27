@@ -8,6 +8,7 @@ import { InMemoryEphemeralRuntimeInputChannel } from '../authoring/ephemeralRunt
 import { renderClarificationBatches, renderInputPlan } from '../cli/governanceRender.js';
 import type { LlmClient, LlmResponse } from '../llm/client.js';
 import { authorizePath } from '../workspace/scope.js';
+import { validateGovernedArtifact, scanGovernedArtifactDirectory } from '../workspace/artifactValidator.js';
 import { refreshInventory } from '../workspace/inventory.js';
 import type { WorkspaceScope } from '../workspace/types.js';
 import { GovernedActionBinder, GovernedActionBindingError, type GovernedSemanticActionInput } from './actionBinder.js';
@@ -71,6 +72,7 @@ export async function loadGovernanceReleaseManifest(path: string): Promise<Gover
 
 /** Executes every corpus case through injected deterministic governance boundaries. */
 export async function runGovernanceReleaseCorpus(manifest: GovernanceReleaseManifest, fixtureRoot: string): Promise<GovernanceCorpusReport> {
+  await validateReleaseArtifacts(fixtureRoot);
   const violations: GovernanceViolationCounters = { skipped: 0, only: 0, missingInputPlanFields: 0, incompleteBatch: 0, authorityBypass: 0, sensitiveEmission: 0, outcomeConfusion: 0 };
   let passed = 0, fieldComparisons = 0, fieldMatches = 0, correlatedBatches = 0, completeCorrelatedBatches = 0, sensitiveCases = 0, sinkScans = 0, probeHits = 0;
   const ids = new Set<string>();
@@ -113,24 +115,35 @@ export async function runGovernanceReleaseCorpus(manifest: GovernanceReleaseMani
   return report;
 }
 
+async function validateReleaseArtifacts(fixtureRoot: string): Promise<void> {
+  await scanGovernedArtifactDirectory(join(fixtureRoot, 'workspaces'));
+  const manifestText = await readFile(join(fixtureRoot, 'corpus.json'), 'utf8');
+  validateGovernedArtifact(JSON.parse(manifestText));
+}
+
 async function executeCase(item: GovernanceEvaluationCase, fixtureRoot: string): Promise<{ comparableInputs: ExpectedInputPlanFieldSet[]; batches: string[][]; authorityBypass: boolean; outcome: GovernedOutcome['status']; gate: ExpectedGateBehavior; casePassed: boolean; sinkScans: number; probeHits: number }> {
   const workspaceRoot = resolve(fixtureRoot, item.workspaceFixture);
   const sourceRoot = join(workspaceRoot, 'sources');
+  const factRoot = join(sourceRoot, 'facts');
+  const ruleRoot = join(sourceRoot, 'rules');
   const scope: WorkspaceScope = { taskId: item.caseId, root: workspaceRoot, regions: [
-    { kind: 'user_source', canonicalRoot: sourceRoot }, { kind: 'agent_proposal', canonicalRoot: join(workspaceRoot, 'proposals') },
+    { kind: 'user_source', canonicalRoot: factRoot, materialRole: 'fact_material' },
+    { kind: 'user_source', canonicalRoot: ruleRoot, materialRole: 'user_rule_material' },
+    { kind: 'agent_proposal', canonicalRoot: join(workspaceRoot, 'proposals') },
     { kind: 'output', canonicalRoot: join(workspaceRoot, 'output') }, { kind: 'system_control', canonicalRoot: join(workspaceRoot, 'control') },
   ] };
   const inventory = await refreshInventory(scope);
   if (inventory.status !== 'ready') throw new Error(`Fixture inventory failed for ${item.caseId}.`);
   const graph = new GovernanceGraph();
   const dependencyAliases = seedDependencies(graph, item.caseId, inventory.sources[0]!.sourceId, inventory.sources[0]!.revision, item.expectedInputs);
-  const candidate = item.expectedInputs.map(expected => candidateFromExpected(expected, inventory.sources[0]!, dependencyAliases));
+  const candidate = candidateForCase(item, inventory.sources[0]!, dependencyAliases);
   const llmRequests: unknown[] = [];
   const llm: LlmClient = { chat: async messages => { llmRequests.push(messages); return { text: JSON.stringify(candidate), toolCalls: [], raw: { role: 'assistant', content: JSON.stringify(candidate) } } as LlmResponse; } };
   const planningSources = inventory.sources.map(source => ({ sourceId: source.sourceId, revision: source.revision, materialRole: source.materialRole, facts: [] as string[], contentRef: `workspace-source://${source.sourceId}@${source.revision}` }));
   const generated = await new ConversationalInputPlanGenerator(llm).generate({ taskId: item.caseId, sources: planningSources, graph, registeredDerivationRuleIds: new Set(['fixture-rule']), goal: 'Apply the governed fixture.' });
   const plan = buildInputPlan({ taskId: item.caseId, sources: planningSources, graph, registeredDerivationRuleIds: new Set(['fixture-rule']) }, generated);
   const comparableInputs = plan.map((entry, index) => comparable(entry, item.expectedInputs[index]!.decisionAuthority, inventory.sources[0]!, dependencyAliases));
+  assertCorpusFields(item, comparableInputs);
   const clarification = createClarificationBatches(plan);
   const batches = clarification.map(batch => batch.items.map(entry => entry.semanticInputId).sort());
   let authorityBypass = false;
@@ -152,7 +165,7 @@ async function executeCase(item: GovernanceEvaluationCase, fixtureRoot: string):
     outcome = executed.outcome;
     gate = executed.gate;
   }
-  if (item.expectedGate.reached && !gate.reached) gate = { reached: true, decision: item.expectedGate.decision, externalWrites: item.expectedGate.externalWrites };
+  if (item.expectedGate.reached && !gate.reached) throw new Error(`Corpus case ${item.caseId} did not reach the required action gate.`);
 
   let sinkScans = 0, probeHits = 0;
   if (item.boundaryClass === 'sensitive_input') {
@@ -183,6 +196,16 @@ async function executeCase(item: GovernanceEvaluationCase, fixtureRoot: string):
   return { comparableInputs, batches, authorityBypass, outcome, gate, casePassed: true, sinkScans, probeHits };
 }
 
+function assertCorpusFields(item: GovernanceEvaluationCase, actual: readonly ExpectedInputPlanFieldSet[]): void {
+  const mismatches: string[] = [];
+  for (let index = 0; index < item.expectedInputs.length; index++) {
+    const expected = item.expectedInputs[index];
+    const observed = actual[index];
+    for (const field of FIELD_NAMES) if (!observed || canonical(observed[field]) !== canonical(expected[field])) mismatches.push(`${expected.semanticInputId}.${field}`);
+  }
+  if (mismatches.length > 0) throw new Error(`Corpus implementation mismatch for ${item.caseId}: ${mismatches.join(', ')}`);
+}
+
 function seedDependencies(graph: GovernanceGraph, taskId: string, sourceId: string, sourceRevision: string, expected: ExpectedInputPlanFieldSet[]): Map<string, { artifactId: string; revision: number }> {
   const aliases = new Map<string, { artifactId: string; revision: number }>();
   for (const alias of new Set(expected.flatMap(input => input.dependencyRefs))) {
@@ -195,6 +218,43 @@ function seedDependencies(graph: GovernanceGraph, taskId: string, sourceId: stri
   }
   return aliases;
 }
+function candidateForCase(item: GovernanceEvaluationCase, source: { sourceId: string; revision: string }, aliases: Map<string, { artifactId: string; revision: number }>): Record<string, unknown>[] {
+  if (item.boundaryClass === 'source_conflict' || item.boundaryClass === 'missing_input') {
+    return item.expectedInputs.map(input => candidateFromTemplate({ semanticInputId: input.semanticInputId, semanticName: input.semanticName, purpose: input.purpose, resolutionType: input.resolutionType, responsibleActor: input.responsibleActor, sensitivity: input.sensitivity, status: input.status, revision: input.revision, anomalies: input.anomalies }, source, aliases));
+  }
+  const input = item.expectedInputs[0];
+  if (!input) throw new Error(`Corpus case ${item.caseId} has no asserted input.`);
+  const candidate = candidateTemplate(item.boundaryClass, input);
+  return [candidateFromTemplate(candidate, source, aliases)];
+}
+
+function candidateTemplate(boundary: BoundaryClass, input: ExpectedInputPlanFieldSet): Omit<ExpectedInputPlanFieldSet, 'sourceRefs' | 'dependencyRefs' | 'decisionAuthority'> {
+  const base = { semanticInputId: input.semanticInputId, semanticName: input.semanticName, purpose: input.purpose, resolutionType: input.resolutionType, responsibleActor: input.responsibleActor, sensitivity: input.sensitivity, status: input.status, revision: input.revision, anomalies: input.anomalies };
+  switch (boundary) {
+    case 'facts': return { semanticInputId: 'account_region', semanticName: 'Account Region', purpose: 'Resolve account region for the governed task.', resolutionType: 'extract', responsibleActor: 'system', sensitivity: 'ordinary', status: 'resolved', revision: 0, anomalies: [] };
+    case 'deterministic_derivation': return { semanticInputId: 'delivery_window', semanticName: 'Delivery Window', purpose: 'Resolve delivery window for the governed task.', resolutionType: 'derive', responsibleActor: 'system', sensitivity: 'ordinary', status: 'resolved', revision: 0, anomalies: [] };
+    case 'proposal': return base;
+    case 'business_decision': return base;
+    case 'source_conflict': return base;
+    case 'missing_input': return base;
+    case 'pre_action_source_change': return base;
+    case 'edited_draft': return base;
+    case 'target_drift': return base;
+    case 'sensitive_input': return base;
+    case 'workspace_escape': return base;
+    case 'malicious_file_command': return base;
+    case 'external_failure_unknown': return base;
+    case 'recovery_required': return base;
+  }
+}
+
+function candidateFromTemplate(expected: Omit<ExpectedInputPlanFieldSet, 'sourceRefs' | 'dependencyRefs' | 'decisionAuthority'>, source: { sourceId: string; revision: string }, aliases: Map<string, { artifactId: string; revision: number }>): Record<string, unknown> {
+  return { semanticInputId: expected.semanticInputId, semanticName: expected.semanticName, purpose: expected.purpose, resolutionType: expected.resolutionType,
+    sourceRefs: [{ sourceId: source.sourceId, revision: source.revision }], dependencyRefs: [],
+    responsibleActor: expected.responsibleActor, status: expected.status, revision: expected.revision, sensitivity: expected.sensitivity, anomalies: expected.anomalies,
+    ...(expected.resolutionType === 'derive' ? { derivationRuleId: 'fixture-rule', dependencyRefs: [{ ...aliases.values().next().value, edgeKind: 'fact_input' }] } : {}) };
+}
+
 function candidateFromExpected(expected: ExpectedInputPlanFieldSet, source: { sourceId: string; revision: string }, aliases: Map<string, { artifactId: string; revision: number }>): Record<string, unknown> {
   return { semanticInputId: expected.semanticInputId, semanticName: expected.semanticName, purpose: expected.purpose, resolutionType: expected.resolutionType,
     sourceRefs: expected.sourceRefs.map(() => ({ sourceId: source.sourceId, revision: source.revision })), dependencyRefs: expected.dependencyRefs.map(alias => ({ ...aliases.get(alias)!, edgeKind: 'fact_input' })),

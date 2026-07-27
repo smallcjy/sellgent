@@ -4,6 +4,11 @@ export interface WorkspaceRegion {
   readonly kind: RegionKind;
   /** Canonical, absolute path established by the kernel when the scope is created. */
   readonly canonicalRoot: string;
+  /**
+   * User source authority is explicitly mapped by the caller. Directory and
+   * filename text are inert data and must never classify source authority.
+   */
+  readonly materialRole?: SourceMaterialRole;
 }
 
 export interface WorkspaceScope {

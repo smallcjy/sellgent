@@ -11,16 +11,19 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { InMemoryEphemeralRuntimeInputChannel } from '../authoring/ephemeralRuntimeInputChannel.js';
 import { TaskGovernanceRuntime } from './taskGovernanceRuntime.js';
+import type { WorkspaceScope } from '../workspace/types.js';
 
 async function scope(taskId: string) {
   const root = await mkdtemp(join(tmpdir(), 'sellgent-task-runtime-'));
-  const sources = join(root, 'sources');
+  const sources = join(root, 'facts');
+  const rules = join(root, 'rules');
   const proposals = join(root, 'proposals');
   const output = join(root, 'output');
   const control = join(root, 'control');
-  await Promise.all([sources, proposals, output, control].map(path => mkdir(path)));
+  await Promise.all([sources, rules, proposals, output, control].map(path => mkdir(path)));
   const canonicalRoot = await realpath(root);
   const canonicalSources = await realpath(sources);
+  const canonicalRules = await realpath(rules);
   const canonicalProposals = await realpath(proposals);
   const canonicalOutput = await realpath(output);
   const canonicalControl = await realpath(control);
@@ -28,11 +31,12 @@ async function scope(taskId: string) {
     root: canonicalRoot,
     sources: canonicalSources,
     scope: { taskId, root: canonicalRoot, regions: [
-      { kind: 'user_source' as const, canonicalRoot: canonicalSources },
+      { kind: 'user_source' as const, canonicalRoot: canonicalSources, materialRole: 'fact_material' as const },
+      { kind: 'user_source' as const, canonicalRoot: canonicalRules, materialRole: 'user_rule_material' as const },
       { kind: 'agent_proposal' as const, canonicalRoot: canonicalProposals },
       { kind: 'output' as const, canonicalRoot: canonicalOutput },
       { kind: 'system_control' as const, canonicalRoot: canonicalControl },
-    ] },
+    ] satisfies WorkspaceScope['regions'] },
   };
 }
 
@@ -111,6 +115,31 @@ test('new human recovery cycle refreshes before decisions and cannot reuse old c
   await rm(ws.root, { recursive: true, force: true });
 });
 
+test('explicit refresh immediately propagates stale decisions and blocks the retained action cycle', async () => {
+  const ws = await scope('task-refresh-stale');
+  await writeFile(join(ws.sources, 'facts.txt'), 'v1');
+  await writeFile(join(ws.root, 'rules', 'rules.txt'), 'rules');
+  const runtime = new TaskGovernanceRuntime({ newTaskId: () => 'task-refresh-stale' });
+  runtime.openWorkspace(ws.scope);
+  await runtime.refreshWorkspace();
+  await runtime.buildOrRefreshInputPlan([{ semanticInputId: 'price', semanticName: 'Price', purpose: 'Choose price', resolutionType: 'decision_required', sourceRefs: [], dependencyRefs: [], responsibleActor: 'current_user', status: 'unresolved', revision: 0, sensitivity: 'ordinary', anomalies: ['decision_required'] }]);
+  const decision = runtime.recordValueDecisions([{ semanticInputId: 'price', expectedRevision: 0, decision: 'supply', value: '100' }], { kind: 'current_user', actorId: 'user' })[0];
+  assert.equal(decision.ok, true);
+  const source = runtime.currentSourceArtifactRefs()[0]!;
+  const decisionRecord = decision.ok ? decision.record : undefined;
+  if (!decisionRecord) throw new Error('Decision was not created.');
+  const fact = runtime.graph.appendRevision({ artifactId: 'fact-price', taskId: runtime.taskId, semanticInputId: 'price-fact', kind: 'fact', actor: { kind: 'system', actorId: 'test' }, sensitivity: 'ordinary', dependencies: [{ ...source, edgeKind: 'source_evidence' }], sourceRevisions: [], value: '100' }, 0);
+  if (!fact.ok) throw new Error('Fact was not created.');
+  const revised = runtime.decisions.recordExplicitUserDecision({ semanticInputId: 'price', expectedRevision: decisionRecord.revision, decision: 'replace', value: '100', dependencies: [{ artifactId: fact.record.artifactId, revision: fact.record.revision, edgeKind: 'fact_input' }], sensitivity: 'ordinary' }, { kind: 'current_user', actorId: 'user' });
+  assert.equal(revised.ok, true);
+  await writeFile(join(ws.sources, 'facts.txt'), 'v2');
+  await runtime.refreshWorkspace();
+  assert.equal(runtime.graph.current('price', 'value_decision'), undefined);
+  const status = runtime.workspaceStatus();
+  assert.equal('controlInvalid' in status && status.controlInvalid, true);
+  assert.equal(runtime.currentInputPlan[0]?.status, 'stale');
+  await rm(ws.root, { recursive: true, force: true });
+});
 test('generated plans publish atomically and independent decisions enforce plan CAS', async () => {
   const ws = await scope('task-1');
   await writeFile(join(ws.sources, 'brief.txt'), 'brief');

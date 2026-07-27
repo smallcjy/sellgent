@@ -1,6 +1,6 @@
 import { stdout } from 'node:process';
 import { readFile, appendFile, mkdir } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { dirname, join } from 'node:path';
 import type { AgentUI } from '../agent/loop.js';
 import type { Session } from '../agent/history.js';
 import type { Kernel } from '../kernel/kernel.js';
@@ -601,10 +601,17 @@ export class Cli implements HumanControlDecisionSource {
       return;
     }
     try {
-      const root = await realpath(requested);
+      const sourceRoot = await realpath(requested);
+      const factRoot = join(sourceRoot, '.sellgent-material-facts');
+      const ruleRoot = join(sourceRoot, '.sellgent-material-rules');
+      await Promise.all([mkdir(factRoot, { recursive: true }), mkdir(ruleRoot, { recursive: true })]);
+      const [root, canonicalFacts, canonicalRules] = await Promise.all([realpath(sourceRoot), realpath(factRoot), realpath(ruleRoot)]);
       const scope: WorkspaceScope = {
         taskId: kernel.taskId(), root,
-        regions: [{ kind: 'user_source', canonicalRoot: root }],
+        regions: [
+          { kind: 'user_source', canonicalRoot: canonicalFacts, materialRole: 'fact_material' },
+          { kind: 'user_source', canonicalRoot: canonicalRules, materialRole: 'user_rule_material' },
+        ],
       };
       kernel.openWorkspace(scope);
       console.log('\nWorkspace selected at the explicit root. Semantic regions will be derived from the task plan; no fixed directory names are required and no files were read.');
