@@ -1,11 +1,12 @@
-# 重启计划(Restart Plan)
+# 重启计划(Restart Plan)—— 已封存
 
-> **这份文档是重启期间唯一的执行入口。** 任何会话开始时先读它,读完就知道:产品是什么、下一步做什么、哪些问题还没定。
-> 执行完一步就更新本文档末尾的「进度记录」,并把该步骤的状态改成 `DONE`。
-> 重启完成后本文档退休,由 `PRODUCT.md` 接管。
+> **本文档已退休,不再是执行入口。** 重启于 2026-07-28 收尾,Step 0–4 全部完成,产品定义与四层架构由 `PRODUCT.md` 接管,流程由 `CLAUDE.md` 接管。
+> 保留原因只有一条:它记录了重启期间**为什么这么做**,包括三处「原计划判断错了」的更正。作为历史查阅,不作为约束。
 
 - 创建日期:2026-07-27
-- 当前所处步骤:**Step 4(待开始)**;Step 0、1、2、3 已完成。Q2 已定案(不留 fork),Q1 仍未定 —— Step 5 之前必须定
+- 封存日期:2026-07-28
+- 结束状态:Step 0(地基)/ 1(清场)/ 2(通道+感知)/ 3(闸门+卡片)/ 4(闭环+归因)**全部 DONE**,里程碑 tag `m2-perception` / `m3-gate` / `m4-loop`。Step 4 之后又落地一项计划外改动:权限档位 + 敏感度二轴(见 §9 末行)
+- **未做,顺延到重启之后**:Step 5「沉淀」(事后 skill)。它不是架构缺口,是产品增量,不阻塞任何已完成层。Q1(第一组任务集)仍未定,它现在卡的是通过率数字而不是任何代码
 - 分支:`main`
 
 ---
@@ -526,15 +527,16 @@ Q1 卡的是 Step 5,不卡 Step 3(见 Step 3 记录)。Q2 已在 Step 2 中定�
 
 **里程碑达成(用 fixture 页面验收;真实站点等 Q1 定了之后在 Step 5 跑)。** → tag `m4-loop`
 
-### Step 5 — 量 `TODO`
-依赖 Q1。跑任务集,得出一次通过率 + 失败四分类分布。这是「高度可用」的唯一判据,也是简历上那个数字。
-
-**里程碑:一份通过率报告。** → tag `m5-eval`
-
-### Step 6 — 沉淀(可选) `TODO`
+### Step 5 — 沉淀 `未做,顺延`
 事后 skill:「要记住吗」→ 自动沉淀 → 下次更快。用户永不写 YAML。可从 `legacy/authoring/` 回收候选生成 + target review 的高亮/纠正交互。
 
-**里程碑:同一任务第二次执行明显更快。** → tag `m6-skill`
+**随本文档一起封存时未开工。** 判断:四层架构已闭合,沉淀是在闭合结构之上的产品增量,不是重启的收尾条件 —— 继续挂在一份「重启计划」里只会让这份文档永远退不了休。它连同下面这几条滚进重启后的常规 `dev-loop`:
+
+- 事后 skill 沉淀(原 Step 5)
+- 浏览器里高亮目标元素(Step 3 滚出)
+- 结构化打字纠正回到循环(Step 3 滚出;权限档位那次已把 corrections 接回模型,剩下的是结构化)
+- 轨迹 fixture 的录制器与回放 runner(`CLAUDE.md` 已标明未建成)
+- 任务集 runner + Q1 的 15–20 条任务(原 Step 5「量」,已在本文档收尾前并入此列)
 
 ---
 
@@ -548,4 +550,6 @@ Q1 卡的是 Step 5,不卡 Step 3(见 Step 3 记录)。Q2 已在 Step 2 中定�
 | 2026-07-27 | Step 2 通道 + 感知 | 单通道(argv 数组,`shell: false`)+ 读写动词两表 + 未分类拒绝;三个感知能力(结构/读内容/等条件);循环 + CLI· 骨架恢复,`npm start` 可用。**真实浏览器 + 真实模型跑通纯读任务**,审计 4 条记录全为 read、零 gate。`restoreSession` 不再覆盖历史 system prompt。修正自己的分类错误:导航归读(原归写导致纯读任务不可达)。Q2 定案:发布版已带 profile 复用与 CDP attach,fork 不留,submodule + 4 脚本 + 104 MB exe 维护面删除 |
 | 2026-07-28 | Step 3 闸门 + 卡片 | 一次性批准凭据(branded type,构造函数不出 `gate/` → **绕过闸门在类型上写不出来**,§5 第一层落地,3 个单元测试变 0 个);确认卡片 + `channel.write` 校验并消费凭据 + 审计记 before/after。**真实浏览器跑通写操作全程。** 用户实跑发现三个体感问题并修掉,同一根因:`askConfirmation` 自建 readline 与 CLI 的 raw-mode stdin 抢流 → 按键无回显、`rl.close()` 后 CLI 永久卡死;改为注入 `cli.ask`。顺带修 `probe([])` 空 argv throw 会击沉已批准那一轮。去掉 60 秒自动取消(替用户回答只会答错;Ctrl+C / 空回车仍是 fail-closed)。**修正原计划的一条判断:Step 3 不依赖 Q1** —— 三分法是结构判断,Q1 只决定写操作内部分档。滚到后面:元素高亮、结构化纠正、写操作分档、轨迹录制器 |
 | 2026-07-28 | Step 4 闭环 + 归因 | 写操作执行前后各读一次目标值(`gate/readback.ts`),三输入(exit / readback / stderr)→ 四分类 verdict(`kernel/judge.ts` + `judge.samples.ts`,19 行样例)。**真人交互确认四类全对**:readonly 字段被 fill 清空 → `intent`;透明遮罩下的按钮 → `execution`;坏 ref → `location`;正常字段 → `ok`。intent 那句明确告诉模型不要自行修复。新增 `fixtures/pages/failure-modes.html` 稳定复现四类。**Perception 从死代码变活代码**:Step 2 建的五个方法从没调过,现在 gate 的 readback / page-digest 走 `perception.value()`,且改用 `channel.probe`(内部核查)而非 `channel.read`(模型发起),审计可区分。顺带修 `binary.ts` 的 DEP0190 启动警告(`execFileSync` + `shell:true` → `execSync` 固定字面量;shell 本身是必需的,`npm.cmd` 直接 spawn 会 ENOENT)。**按类型自动重规划不做**(用户确认):verdict + nextStep 交模型判断已足够,循环替模型选新 ref 只会猜错 |
+| 2026-07-28 | Step 4 之后(计划外) | **权限档位 + 敏感度二轴**(`cad2f3e`)。`verbs.ts` 只答「改不改东西」,不够支撑「别再问我改价格」;新增 `gate/sensitivity.ts` 沿三条轴(付款 / 删除 / 凭据·验证码 / 会话身份)判 ordinary vs sensitive,中英双语词表,37 条 samples —— 失败模式和动词分类器同一类:把 `Pay now` 判成 ordinary,在 `accept-writes` 档就会无人过问地跑掉。三档权限 `default / accept-writes / full-access`,拼错回落到 default(**朝「问」失败,不朝「跑」失败**),放宽档位本身要确认,`full-access` 全程黄色警示。`decide()` 在签发凭据之前把(档位 × 敏感度)映射成(问不问、多强),凭据带上 approvalMode / permissionLevel / sensitivity,审计读凭据而不重新推导。顺带把模型原先用散文提前问的那句挪进卡片的 purpose 行 —— 一次改动少一次问 |
+| 2026-07-28 | 封存 | Step 0–4 全部 DONE,本文档退休进 `doc/archive/`,执行入口交回 `PRODUCT.md` + `CLAUDE.md`。Step 5 沉淀与四项滚出事项转入常规 `dev-loop`(见 Step 5 节)。Q1 未定,现在只卡通过率数字,不卡代码 |
 

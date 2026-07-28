@@ -3,7 +3,9 @@
 ## Read this first
 
 - **[PRODUCT.md](PRODUCT.md)** — what the product is: philosophy, shape, four-layer architecture, non-goals, hard invariants. The only always-loaded product document.
-- **[doc/RESTART_PLAN.md](doc/RESTART_PLAN.md)** — a restart is in progress. Check which step is current before starting work. Retires when the restart completes.
+- **[doc/INVARIANTS.md](doc/INVARIANTS.md)** — the 15 things that must never happen. Required reading for the `guard-change` track.
+
+The restart is complete (2026-07-28) and its plan is archived. There is no step counter to check any more: every change goes through one of the three tracks below.
 
 Everything under `doc/archive/` and `legacy/` is history. **Archived means not read.** Do not load it into context and do not cite it as a constraint.
 
@@ -117,7 +119,7 @@ Anything else you need to run, ask; don't invent a script.
 
 **Table-driven sample files are an explicit exception to "zero new files".** The write-verb classifier and page-structure truncation each keep one, next to their function, named `*.samples.ts`. They belong to whichever track the change belongs to. They are the only assertion files that survive the retirement of unit tests.
 
-**Commits.** One change, one commit. The message states what changed, the success check, and the result of running it. Branch off `main` for anything spanning more than one commit; commit to `main` directly only for mechanical changes. Milestone tags come from `doc/RESTART_PLAN.md` — don't invent version numbers.
+**Commits.** One change, one commit. The message states what changed, the success check, and the result of running it. Branch off `main` for anything spanning more than one commit; commit to `main` directly only for mechanical changes. Milestone tags are agreed with the user, one per milestone — don't invent version numbers.
 
 ## Done means
 

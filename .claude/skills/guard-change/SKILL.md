@@ -9,7 +9,7 @@ description: Sellgent 里唯一需要严格流程的那一档改动 —— 只�
 
 其余一切走 `dev-loop`。判断标准很简单:**这次改动出错时,失败模式是不是静默的?** 是 → 走这里。感知层报错会立刻显形,闸门被绕过不会。
 
-先读 `PRODUCT.md`,特别是「Hard invariants」那一节。重启期间读 `doc/RESTART_PLAN.md` §5 确认测试三层的当前状态。
+先读 `PRODUCT.md`,特别是「Hard invariants」那一节,以及 `doc/INVARIANTS.md`(15 条)。测试三层的规则见 `CLAUDE.md` 的 Testing 一节;轨迹回放 runner 尚未建成。
 
 ## 为什么这一档不能只靠跑一次
 
