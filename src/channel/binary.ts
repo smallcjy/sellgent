@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -68,10 +68,15 @@ function findNpmGlobalBinary(): string | null {
 function npmGlobalPrefix(): string | null {
   // Reading the prefix from npm is slower than guessing at paths, but it is
   // correct across nvm, Volta, and a hand-set prefix. It runs once at startup.
+  // A shell is required here: npm is a `.cmd` shim on Windows, and Node refuses
+  // to spawn `.cmd` without one. The command is a fixed literal with nothing
+  // interpolated, so the shell adds no injection surface. `execSync` rather than
+  // `execFileSync` + `shell: true` because the latter warns (DEP0190) about
+  // passing an args array to a shell — cosmetic, but it printed every startup.
   try {
-    const prefix = execFileSync('npm', ['prefix', '--global'], {
+    const prefix = execSync('npm prefix --global', {
       encoding: 'utf-8',
-      shell: process.platform === 'win32', // npm is itself a shim on Windows
+      stdio: ['ignore', 'pipe', 'ignore'],
     }).trim();
     return prefix || null;
   } catch {
