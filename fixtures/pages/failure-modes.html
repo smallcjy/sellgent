@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Failure modes</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 40rem; margin: 2rem auto; }
+    fieldset { margin-bottom: 1.5rem; }
+    label { display: block; margin: .5rem 0; }
+    .veiled { position: relative; }
+    .veil {
+      position: absolute; inset: 0; background: rgba(0,0,0,.04);
+      z-index: 10;
+    }
+  </style>
+</head>
+<body>
+  <h1>Failure modes</h1>
+
+  <!-- Execution failure: the command succeeds, the value does not change. -->
+  <fieldset>
+    <legend>Readonly price</legend>
+    <label for="price">Price</label>
+    <input id="price" name="price" value="5999" readonly>
+    <p>This field is readonly. A fill reports success; the value stays 5999.</p>
+  </fieldset>
+
+  <!-- Execution failure: the click lands on an overlay, not the button. -->
+  <fieldset class="veiled">
+    <legend>Veiled button</legend>
+    <div class="veil" aria-hidden="true"></div>
+    <button id="save" type="button" onclick="document.getElementById('status').textContent='Saved'">Save</button>
+    <p id="status">Not saved</p>
+    <p>An invisible overlay covers this button. The click is intercepted.</p>
+  </fieldset>
+
+  <!-- Intent failure: two fields whose accessible names are easy to confuse. -->
+  <fieldset>
+    <legend>Two similar fields</legend>
+    <label for="cost">Cost price</label>
+    <input id="cost" name="cost" value="3000">
+    <label for="retail">Retail price</label>
+    <input id="retail" name="retail" value="5999">
+    <p>Changing the wrong one of these is an intent failure, not an error.</p>
+  </fieldset>
+
+  <!-- Working control, so a success path exists to compare against. -->
+  <fieldset>
+    <legend>Working field</legend>
+    <label for="note">Note</label>
+    <input id="note" name="note" value="">
+  </fieldset>
+</body>
+</html>

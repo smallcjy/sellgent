@@ -2,6 +2,8 @@ import type { Channel, ChannelOutcome } from '../channel/channel.js';
 import type { RiskLevel, Decision } from '../logging/operationLog.js';
 import { createCredential } from './credential.js';
 import { askConfirmation, type WriteIntent, type AskFn } from './confirmation.js';
+import { judge, type Verdict } from '../kernel/judge.js';
+import { readbackTarget } from './readback.js';
 
 /**
  * The gate: intercepts write operations, shows confirmation cards, issues
@@ -92,7 +94,24 @@ export class Gate {
       after: intent.after,
     });
 
-    return this.channel.write(command, credential, signal);
+    const outcome = await this.channel.write(command, credential, signal);
+
+    // Look at the page before reporting. A write that exits 0 has only told us
+    // the command was accepted, which is not the same as the value having
+    // changed — a readonly field answers "✓ Done" and stays as it was, or
+    // blanks itself. The user approved a specific change; whether that change
+    // is what the page now holds is a question only the page can answer.
+    if (outcome.kind === 'refused') return outcome;
+
+    const readback = await readbackTarget(this.channel, command, signal);
+    const verdict = judge(
+      command,
+      outcome.result,
+      { target: intent.targetLabel, before: intent.before, after: intent.after },
+      readback,
+    );
+
+    return { ...outcome, verdict };
   }
 
   /**
@@ -108,16 +127,20 @@ export class Gate {
     | { ok: true; targetLabel?: string; before: unknown; after?: unknown }
     | { ok: false; reason: string }
   > {
-    // For now, treat all writes uniformly: we don't probe for specific values.
-    // The confirmation card will show the verb and args, which is enough for
-    // the user to decide.
+    // Read the field's current value before asking. Two things depend on it:
+    // the card shows the user what they are replacing rather than only what it
+    // becomes, and the same value goes into the credential so the write can be
+    // judged afterward against what the page actually held.
     //
-    // Future: verb-specific probing (e.g., for "fill", read the current field
-    // value; for "click", describe the button text).
+    // A probe that cannot run is not a reason to refuse the write — the user
+    // can still decide from the verb and target. The card says "(unknown)" and
+    // the judge treats the result as unverified rather than as a failure.
+    const before = await readbackTarget(this.channel, command, signal);
+
     return {
       ok: true,
       targetLabel: this.describeTarget(command),
-      before: null,
+      before: before.attempted ? before.value : null,
       after: this.extractAfterValue(command),
     };
   }

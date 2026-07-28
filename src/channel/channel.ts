@@ -5,6 +5,7 @@ import {
   isValidCredential,
   consumeCredential,
 } from '../gate/credential.js';
+import type { Verdict } from '../kernel/judge.js';
 
 /**
  * The channel's front door: classify, then run or refuse.
@@ -36,7 +37,18 @@ export interface WriteAudit {
 }
 
 export type ChannelOutcome =
-  | { kind: 'ran'; verbClass: VerbClass; result: ChannelResult; audit?: WriteAudit }
+  | {
+      kind: 'ran';
+      verbClass: VerbClass;
+      result: ChannelResult;
+      audit?: WriteAudit;
+      /**
+       * How the page looked afterward. Present when something checked — the
+       * gate judges every write it executes. Absent on plain reads, where the
+       * output the model asked for is itself the observation.
+       */
+      verdict?: Verdict;
+    }
   | { kind: 'refused'; reason?: string; message: string };
 
 export class Channel {

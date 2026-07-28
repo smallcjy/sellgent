@@ -64,15 +64,20 @@ function renderCard(intent: WriteIntent): string {
     ['Target', intent.targetLabel ?? intent.args[0] ?? '(unspecified)'],
   ];
 
+  // An empty string is a real observation — the field is blank — so it is shown
+  // as "(empty)" rather than as a row with nothing after the label, which reads
+  // like the card failed to fill it in.
   if (intent.before !== undefined && intent.before !== null) {
-    rows.push(['Before', String(intent.before)]);
+    rows.push(['Before', display(intent.before)]);
   }
 
   if (intent.after !== undefined && intent.after !== null) {
-    rows.push(['After', String(intent.after)]);
-  } else if (intent.args.length > 1) {
-    // Best effort: show remaining args as context when no structured value.
-    rows.push(['Args', intent.args.slice(1).join(' ')]);
+    rows.push(['After', display(intent.after)]);
+  } else {
+    // No value to set: show any arguments beyond the target, which is already
+    // on its own row. Repeating the target as "Args" told the user nothing.
+    const extra = intent.args.slice(2).join(' ');
+    if (extra) rows.push(['Args', extra]);
   }
 
   const labelWidth = Math.max(...rows.map(([l]) => l.length));
@@ -89,4 +94,10 @@ function renderCard(intent: WriteIntent): string {
   });
 
   return [top, ...lines, bot].join('\n');
+}
+
+/** A blank value is a fact about the field, not a missing row. */
+function display(value: unknown): string {
+  const text = String(value);
+  return text.trim() === '' ? '(empty)' : text;
 }

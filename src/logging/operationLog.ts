@@ -93,6 +93,26 @@ export interface OperationLogEntry extends WriteOperationFields {
    * load / executedWrites 据此覆盖原 unknown 条目的最终态。
    */
   reconciledStatus?: OperationStatus;
+  /**
+   * 动作后的核查结果。可选字段，向后兼容：旧记录无此字段仍可读。
+   *
+   * `status: 'executed'` 只说明命令被接受了，不说明页面变成了批准的样子——
+   * 只读字段会回答「✓ Done」然后保持原值。这一段记的是事后看页面得到的事实，
+   * 也是 §5 那份可读快照最后一行 `verify` 的来源。
+   *
+   * 缺失有两种含义，不可混淆：读操作本来无需核查；写操作探查不可用时是
+   * 「未核实」而非「失败」。后者记 `checked: false`。
+   */
+  verification?: {
+    /** 是否真的看过页面。false = 探查跑不了，不是失败。 */
+    checked: boolean;
+    /** 核查通过。checked=false 时无意义。 */
+    ok?: boolean;
+    /** 四类失败之一。仅 ok=false 时有。 */
+    failure?: 'perception' | 'location' | 'execution' | 'intent';
+    /** 事后页面上观察到的事实，人类可读。 */
+    observed?: string;
+  };
 }
 
 export type SkillAuthoringEventName =

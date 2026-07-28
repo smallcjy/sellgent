@@ -7,6 +7,7 @@ import type { Perception } from '../perception/perception.js';
 import type { OperationLog } from '../logging/operationLog.js';
 import type { Gate } from '../gate/gate.js';
 import { isAbortError } from '../agent/interrupt.js';
+import { renderVerdict } from './judge.js';
 import { BROWSER_TOOL_NAME, FINISH_TOOL_NAME, TOOLS } from './tools.js';
 
 /**
@@ -124,13 +125,32 @@ export class Kernel {
 
           // Both branches go back as text the model reads. A refusal explains
           // itself, so the model can pick another route instead of retrying
-          // the same command against a wall.
+          // the same command against a wall. When something was judged, the
+          // verdict rides along: the browser's output says what the command
+          // reported, the verdict says what the page then showed, and on a
+          // failure it names the class and the next step that fits it.
           session.addToolResult(
             call.id,
             outcome.kind === 'refused'
               ? outcome.message
-              : renderResult(outcome.result),
+              : [
+                  renderResult(outcome.result),
+                  outcome.verdict ? renderVerdict(outcome.verdict) : '',
+                ]
+                  .filter(Boolean)
+                  .join('\n\n'),
           );
+
+          // An intent failure means the page changed in a way nobody approved.
+          // The model is told to stop and ask, but the user is the one who has
+          // to act, so they are told directly rather than via the transcript.
+          if (outcome.kind === 'ran' && outcome.verdict?.ok === false) {
+            if (outcome.verdict.failure === 'intent') {
+              this.deps.ui.onNotice(
+                `The page did not end up as approved: ${outcome.verdict.observed}.`,
+              );
+            }
+          }
         }
       }
       return this.stop(session, 'max_rounds', rounds);
@@ -154,6 +174,10 @@ export class Kernel {
    * `before` / `after` are filled from the approval credential when a write was
    * gated. Reads leave them as null.
    *
+   * `verification` records what the page showed afterward. This is what makes
+   * the trail able to answer "did the approved change actually happen" — a
+   * status of 'executed' alone only ever meant "the command was accepted".
+   *
    * Logging never breaks a turn. A failed append is reported to the user and
    * the turn continues — losing the trail is bad, losing the task is worse.
    */
@@ -165,6 +189,7 @@ export class Kernel {
     try {
       const isWrite = outcome.kind === 'ran' && outcome.verbClass === 'write';
       const audit = outcome.kind === 'ran' ? outcome.audit : undefined;
+      const verdict = outcome.kind === 'ran' ? outcome.verdict : undefined;
 
       await this.deps.log.append({
         recordType: 'write_operation',
@@ -176,12 +201,34 @@ export class Kernel {
         // A refused command never reached the browser, so it is not a failure
         // of the task — it is the channel declining. 'cancelled' says that
         // without claiming anything was attempted.
-        status: outcome.kind === 'refused' ? 'cancelled' : 'executed',
+        //
+        // A write the page contradicts is recorded as 'failed', not 'executed'.
+        // Writing 'executed' for a value that never changed would put the one
+        // claim the trail exists to support — that approved changes happened —
+        // beyond checking.
+        status:
+          outcome.kind === 'refused'
+            ? 'cancelled'
+            : verdict?.ok === false
+              ? 'failed'
+              : 'executed',
         ...(outcome.kind === 'refused'
           ? { error: outcome.message }
           : {
               risk: isWrite ? this.deps.gate.classifyRisk(parsed.command) : ('low' as const),
               decision: isWrite ? this.deps.gate.classifyDecision(parsed.command) : ('auto_approve' as const),
+              ...(verdict
+                ? {
+                    verification: {
+                      checked: true,
+                      ok: verdict.ok,
+                      observed: verdict.observed,
+                      ...(verdict.ok ? {} : { failure: verdict.failure }),
+                    },
+                  }
+                : isWrite
+                  ? { verification: { checked: false } }
+                  : {}),
             }),
       });
     } catch {
