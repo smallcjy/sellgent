@@ -511,8 +511,9 @@ Q1 卡的是 Step 5,不卡 Step 3(见 Step 3 记录)。Q2 已在 Step 2 中定�
 | 文件 | 作用 |
 |---|---|
 | `gate/readback.ts` | 写操作执行前后各读一次目标字段值。只对 value-setting 动词(fill/type/select/clear);click/press 不可验证,返回 `attempted: false` |
-| `gate/judge.ts` | 四分类决策树 + `judgeOutcome()`:exit、readback、stderr 三个输入 → 一个 verdict。**先按 exit 归 execution,再按 readback 归 intent / perception / location,兜底 unknown**。19 个 table-driven samples |
-| `kernel/loop.ts` | `runTurn` 最后调 `renderJudgment`,把 verdict 翻译成给模型的一句话,附在 result 里。intent 失败那句特别强调"do not try to fix it yourself" |
+| `kernel/judge.ts` | 四分类 + `judge(command, result, claim, readback)` → `Verdict`。**exit 非零先按 stderr 措辞归类(location / perception / execution),exit 为零再比 readback 与批准值**:等于批准值 → ok,等于原值 → execution(命令被接受但忽略),两者都不等 → intent。19 个 table-driven samples |
+| `kernel/judge.samples.ts` | 19 行输入/期望 + checker。CLAUDE.md 允许的两个样例文件之一,标 (observed) 的行是真实 agent-browser 输出 |
+| `kernel/loop.ts` | verdict 经 `renderVerdict()` 附在 tool result 后面给模型;intent 失败额外走 `ui.onNotice` 直接告诉用户。审计 status 由 verdict 决定:页面否证的写记 `failed` 而非 `executed` |
 | `fixtures/pages/failure-modes.html` | 四陷阱页面,可稳定复现所有失败类型 |
 
 验证路径是 gate 发起的内部 probe,走 `perception.value()` 而非 `channel.read`,所以审计能分辨「模型主动读」和「我们核查」。
@@ -546,5 +547,5 @@ Q1 卡的是 Step 5,不卡 Step 3(见 Step 3 记录)。Q2 已在 Step 2 中定�
 | 2026-07-27 | Step 1 清场 | `src/` 12,975→5,980 行,`legacy/` 收 11,790 行,typecheck 绿。新增 `doc/INVARIANTS.md`(15 条,素材来自旧测试与 `gate.test.ts.disabled`)。`doc/` 30.8k 行归档进 `doc/archive/pre_restart/`。`package.json` 改名 sellgent。`npm start` 暂不可用(Step 2 恢复) |
 | 2026-07-27 | Step 2 通道 + 感知 | 单通道(argv 数组,`shell: false`)+ 读写动词两表 + 未分类拒绝;三个感知能力(结构/读内容/等条件);循环 + CLI· 骨架恢复,`npm start` 可用。**真实浏览器 + 真实模型跑通纯读任务**,审计 4 条记录全为 read、零 gate。`restoreSession` 不再覆盖历史 system prompt。修正自己的分类错误:导航归读(原归写导致纯读任务不可达)。Q2 定案:发布版已带 profile 复用与 CDP attach,fork 不留,submodule + 4 脚本 + 104 MB exe 维护面删除 |
 | 2026-07-28 | Step 3 闸门 + 卡片 | 一次性批准凭据(branded type,构造函数不出 `gate/` → **绕过闸门在类型上写不出来**,§5 第一层落地,3 个单元测试变 0 个);确认卡片 + `channel.write` 校验并消费凭据 + 审计记 before/after。**真实浏览器跑通写操作全程。** 用户实跑发现三个体感问题并修掉,同一根因:`askConfirmation` 自建 readline 与 CLI 的 raw-mode stdin 抢流 → 按键无回显、`rl.close()` 后 CLI 永久卡死;改为注入 `cli.ask`。顺带修 `probe([])` 空 argv throw 会击沉已批准那一轮。去掉 60 秒自动取消(替用户回答只会答错;Ctrl+C / 空回车仍是 fail-closed)。**修正原计划的一条判断:Step 3 不依赖 Q1** —— 三分法是结构判断,Q1 只决定写操作内部分档。滚到后面:元素高亮、结构化纠正、写操作分档、轨迹录制器 |
-| 2026-07-28 | Step 4 闭环 + 归因 | 写操作执行前后各读一次目标值(`gate/readback.ts`),三输入(exit / readback / stderr)→ 四分类 verdict(`gate/judge.ts`,19 个 table-driven samples)。**真人交互确认四类全对**:readonly 字段被 fill 清空 → `intent`;透明遮罩下的按钮 → `execution`;坏 ref → `location`;正常字段 → `ok`。intent 那句明确告诉模型不要自行修复。新增 `fixtures/pages/failure-modes.html` 稳定复现四类。**Perception 从死代码变活代码**:Step 2 建的五个方法从没调过,现在 gate 的 readback / page-digest 走 `perception.value()`,且改用 `channel.probe`(内部核查)而非 `channel.read`(模型发起),审计可区分。顺带修 `binary.ts` 的 DEP0190 启动警告(`execFileSync` + `shell:true` → `execSync` 固定字面量;shell 本身是必需的,`npm.cmd` 直接 spawn 会 ENOENT)。**按类型自动重规划不做**(用户确认):verdict + nextStep 交模型判断已足够,循环替模型选新 ref 只会猜错 |
+| 2026-07-28 | Step 4 闭环 + 归因 | 写操作执行前后各读一次目标值(`gate/readback.ts`),三输入(exit / readback / stderr)→ 四分类 verdict(`kernel/judge.ts` + `judge.samples.ts`,19 行样例)。**真人交互确认四类全对**:readonly 字段被 fill 清空 → `intent`;透明遮罩下的按钮 → `execution`;坏 ref → `location`;正常字段 → `ok`。intent 那句明确告诉模型不要自行修复。新增 `fixtures/pages/failure-modes.html` 稳定复现四类。**Perception 从死代码变活代码**:Step 2 建的五个方法从没调过,现在 gate 的 readback / page-digest 走 `perception.value()`,且改用 `channel.probe`(内部核查)而非 `channel.read`(模型发起),审计可区分。顺带修 `binary.ts` 的 DEP0190 启动警告(`execFileSync` + `shell:true` → `execSync` 固定字面量;shell 本身是必需的,`npm.cmd` 直接 spawn 会 ENOENT)。**按类型自动重规划不做**(用户确认):verdict + nextStep 交模型判断已足够,循环替模型选新 ref 只会猜错 |
 

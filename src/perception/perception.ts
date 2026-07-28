@@ -113,6 +113,32 @@ export class Perception {
     return this.observe(['diff', 'snapshot'], signal);
   }
 
+  /**
+   * Where the browser currently is.
+   *
+   * A probe, like `value` — the gate takes this look to stamp a credential, and
+   * the model never asked for it. Returns the URL, or an empty string when it
+   * cannot be read: the digest is audit metadata, and a page whose address we
+   * failed to read is not a reason to refuse a write the user approved.
+   */
+  async currentUrl(signal?: AbortSignal): Promise<string> {
+    try {
+      const outcome = await this.channel.probe(['get', 'url'], signal);
+      if (outcome.kind === 'refused') return '';
+      const text = outcome.result.stdout.trim();
+      if (!text) return '';
+      try {
+        const parsed = JSON.parse(text) as { data?: { url?: unknown } };
+        if (parsed?.data?.url) return String(parsed.data.url);
+      } catch {
+        /* fall through */
+      }
+      return text;
+    } catch {
+      return '';
+    }
+  }
+
   private async observe(
     argv: readonly string[],
     signal?: AbortSignal,

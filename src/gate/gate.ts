@@ -193,16 +193,8 @@ export class Gate {
    * For now, use the page URL as the digest. Future: snapshot hash.
    */
   private async getPageDigest(signal?: AbortSignal): Promise<string> {
-    try {
-      const outcome = await this.channel.probe(['get', 'url'], signal);
-      if (outcome.kind === 'refused') return '(unknown)';
-      const url = outcome.result.stdout.trim();
-      return url || '(unknown)';
-    } catch {
-      // The digest is audit metadata, not a safety check. Failing to read it
-      // must not sink a write the user already approved.
-      return '(unknown)';
-    }
+    const url = await this.perception.currentUrl(signal);
+    return url || '(unknown)';
   }
 
   /**
