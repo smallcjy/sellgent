@@ -89,6 +89,14 @@ export class Channel {
   private sessionProfile: string | undefined;
   /** Auth state file set by the model via set-state. */
   private sessionState: string | undefined;
+  /**
+   * Whether any command has reached the browser.
+   *
+   * Read by `close`: a session that never dispatched has no daemon to shut
+   * down, and spawning the binary to tell it so costs ~900ms on the way out of
+   * a conversation that never opened a page.
+   */
+  private dispatched = false;
 
   constructor(private readonly config: ChannelConfig) {
     this.sessionProfile = config.profile;
@@ -192,10 +200,32 @@ export class Channel {
     return { kind: 'ran', verbClass: 'read', result };
   }
 
+  /**
+   * Close the browser session owned by this channel.
+   *
+   * Not routed through the gate: this is system-level cleanup, not a
+   * user-account write. Called at shutdown to terminate the agent-browser
+   * daemon and its Chrome instance. Errors are suppressed — if the session
+   * is already gone, there is nothing to clean up.
+   */
+  async close(): Promise<void> {
+    if (!this.dispatched) return; // Nothing ever opened; nothing to close.
+    try {
+      await execChannel(['close'], {
+        binaryPath: this.config.binaryPath,
+        sessionName: this.config.sessionName,
+        timeoutMs: 5_000,
+      });
+    } catch {
+      // Session may already be gone. Not an error.
+    }
+  }
+
   private run(
     argv: readonly string[],
     opts: { json?: boolean; signal?: AbortSignal } = {},
   ): Promise<ChannelResult> {
+    this.dispatched = true;
     return execChannel(argv, {
       binaryPath: this.config.binaryPath,
       sessionName: this.config.sessionName,

@@ -111,7 +111,14 @@ async function main(): Promise<void> {
     console.log(dim(`Continuing the last conversation (${session.turnCount()} turns).`));
   }
 
-  await cli.start(kernel, session);
+  // The browser outlives the process unless we say otherwise: agent-browser
+  // keeps a daemon per session, and that daemon holds a Chrome. Nobody closed
+  // it, so every run left a daemon and its Chrome behind for good.
+  try {
+    await cli.start(kernel, session);
+  } finally {
+    await channel.close();
+  }
 }
 
 main().catch((err) => {
