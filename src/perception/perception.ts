@@ -58,9 +58,34 @@ export class Perception {
     return this.observe(argv, signal);
   }
 
-  /** Read one field's current value — what the gate binds a credential to. */
+  /**
+   * Read one field's current value — what the gate binds a credential to, and
+   * what a write is judged against afterward.
+   *
+   * This one goes through `probe` rather than `read`, unlike everything else
+   * here: the model did not ask for this look, the gate took it. That is the
+   * distinction `probe` exists for, and it is what lets the audit trail tell
+   * "the model observed" from "we verified".
+   *
+   * `text` carries the value itself, not the JSON envelope it arrived in.
+   * Callers compare values; making each one unwrap the transport would put the
+   * same parsing in two places, and two copies drift.
+   */
   async value(target: string, signal?: AbortSignal): Promise<Observation> {
-    return this.observe(['get', 'value', target], signal);
+    const command = ['get', 'value', target];
+    const outcome = await this.channel.probe(command, signal);
+
+    if (outcome.kind === 'refused') {
+      return { command, text: outcome.message, exitCode: null };
+    }
+
+    const { result } = outcome;
+    return {
+      command,
+      text: extractValue(result.stdout),
+      ...(result.stderr ? { errorText: result.stderr } : {}),
+      exitCode: result.exitCode,
+    };
   }
 
   /**
@@ -102,6 +127,34 @@ export class Perception {
     }
     return toObservation(argv, outcome.result);
   }
+}
+
+/**
+ * Pull the value out of a probe's JSON envelope.
+ *
+ * Probes ask for `--json`, so the value arrives at `data.value`. The raw-text
+ * fallback matters: a probe is verification, and verification that broke on an
+ * envelope change would report every write as unverified rather than as failed.
+ *
+ * An absent or null value becomes `''`, because that is what the page is
+ * saying — the field is empty. Returning "unknown" instead would turn an
+ * observation into a non-observation.
+ */
+function extractValue(stdout: string): string {
+  const text = stdout.trim();
+  if (!text) return '';
+
+  try {
+    const parsed = JSON.parse(text) as { data?: { value?: unknown } };
+    if (parsed && typeof parsed === 'object' && parsed.data !== undefined) {
+      const value = parsed.data.value;
+      return value === null || value === undefined ? '' : String(value).trim();
+    }
+  } catch {
+    // Not the envelope. Fall through to the text as it came.
+  }
+
+  return text;
 }
 
 function toObservation(

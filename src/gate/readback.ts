@@ -1,12 +1,13 @@
-import type { Channel } from '../channel/channel.js';
+import type { Perception } from '../perception/perception.js';
 
 /**
  * Read one value back off the page, for the gate's before/after comparison.
  *
- * This is the "observe" half of judging a write, and it deliberately runs
- * through `channel.probe` rather than `channel.read`: the model did not ask for
- * this look, we took it. Keeping the two apart is what lets the audit trail
- * distinguish "the model observed" from "we verified".
+ * This is the "observe" half of judging a write. It runs through the perception
+ * layer rather than reaching for the channel directly, so there is exactly one
+ * place that knows how to ask the page what a field holds — the gate reads the
+ * value before approval and again after execution, and those two reads have to
+ * agree about what "the value" means or the comparison is meaningless.
  *
  * Only value-setting verbs have something to read back. `click` and `press`
  * change the page in ways no single field captures, so they report
@@ -31,7 +32,7 @@ export interface Readback {
  * observations, and the judge classifies them differently.
  */
 export async function readbackTarget(
-  channel: Channel,
+  perception: Perception,
   command: readonly string[],
   signal?: AbortSignal,
 ): Promise<Readback> {
@@ -41,54 +42,14 @@ export async function readbackTarget(
   if (!verb || !target || !VALUE_VERBS.has(verb)) return { attempted: false };
 
   try {
-    const outcome = await channel.probe(['get', 'value', target], signal);
-    if (outcome.kind === 'refused') return { attempted: false };
-    if (outcome.result.exitCode !== 0 && outcome.result.exitCode !== null) {
+    const observation = await perception.value(target, signal);
+    if (observation.exitCode !== 0 && observation.exitCode !== null) {
       return { attempted: false };
     }
-    return { attempted: true, value: parseValue(outcome.result.stdout) };
+    return { attempted: true, value: observation.text };
   } catch {
     // Cancellation propagates as an abort elsewhere; anything else here means
     // the probe is unavailable, which is not evidence about the page.
     return { attempted: false };
   }
-}
-
-/**
- * Pull the value out of a probe response.
- *
- * Probes ask for `--json`, so the value normally arrives at `data.value`. The
- * plain-text fallback exists because a probe is verification, and verification
- * that breaks on an envelope change would report every write as unverified.
- */
-function parseValue(stdout: string): unknown {
-  const text = stdout.trim();
-  if (!text) return '';
-
-  try {
-    const parsed = JSON.parse(stripBoundaries(text)) as {
-      success?: boolean;
-      data?: { value?: unknown };
-    };
-    if (parsed && typeof parsed === 'object' && parsed.data) {
-      return parsed.data.value ?? '';
-    }
-  } catch {
-    // Not JSON. Fall through to the raw text.
-  }
-
-  return stripBoundaries(text);
-}
-
-/**
- * Drop content-boundary markers. The channel wraps page-sourced output in them
- * so page text can never be mistaken for instructions; here the markers are
- * framing around a value we are about to compare, so they come off.
- */
-function stripBoundaries(text: string): string {
-  return text
-    .split('\n')
-    .filter((line) => !/^\s*(<{3,}|>{3,}|-{3,}\s*(begin|end))/i.test(line))
-    .join('\n')
-    .trim();
 }

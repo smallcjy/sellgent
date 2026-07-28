@@ -61,8 +61,10 @@ async function main(): Promise<void> {
   // The gate asks through the CLI's own input reader. It must not open its own
   // reader on stdin — the CLI holds stdin in raw mode, and a second reader
   // swallows the keystrokes and leaves the terminal unusable afterwards.
+  const perception = new Perception(channel);
   const gate = new Gate({
     channel,
+    perception,
     ask: cli.ask,
     onBeforeAsk: cli.stopSpinner,
   });
@@ -72,7 +74,7 @@ async function main(): Promise<void> {
     llm,
     channel,
     gate,
-    perception: new Perception(channel),
+    perception,
     sessionStore,
     log: new OperationLog(config.logFile),
     ui,

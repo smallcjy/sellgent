@@ -1,4 +1,5 @@
 import type { Channel, ChannelOutcome } from '../channel/channel.js';
+import type { Perception } from '../perception/perception.js';
 import type { RiskLevel, Decision } from '../logging/operationLog.js';
 import { createCredential } from './credential.js';
 import { askConfirmation, type WriteIntent, type AskFn } from './confirmation.js';
@@ -14,6 +15,8 @@ import { readbackTarget } from './readback.js';
  */
 export interface GateDeps {
   channel: Channel;
+  /** Reads values off the page, for the before/after comparison. */
+  perception: Perception;
   /** Reads the user's answer. Owned by the CLI — see AskFn. */
   ask: AskFn;
   /**
@@ -25,11 +28,13 @@ export interface GateDeps {
 
 export class Gate {
   private readonly channel: Channel;
+  private readonly perception: Perception;
   private readonly ask: AskFn;
   private readonly onBeforeAsk: () => void;
 
   constructor(deps: GateDeps) {
     this.channel = deps.channel;
+    this.perception = deps.perception;
     this.ask = deps.ask;
     this.onBeforeAsk = deps.onBeforeAsk ?? (() => {});
   }
@@ -103,7 +108,7 @@ export class Gate {
     // is what the page now holds is a question only the page can answer.
     if (outcome.kind === 'refused') return outcome;
 
-    const readback = await readbackTarget(this.channel, command, signal);
+    const readback = await readbackTarget(this.perception, command, signal);
     const verdict = judge(
       command,
       outcome.result,
@@ -135,7 +140,7 @@ export class Gate {
     // A probe that cannot run is not a reason to refuse the write — the user
     // can still decide from the verb and target. The card says "(unknown)" and
     // the judge treats the result as unverified rather than as a failure.
-    const before = await readbackTarget(this.channel, command, signal);
+    const before = await readbackTarget(this.perception, command, signal);
 
     return {
       ok: true,
