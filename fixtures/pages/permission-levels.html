@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Permission levels</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 40rem; margin: 2rem auto; }
+    fieldset { margin-bottom: 1.5rem; }
+    label { display: block; margin: .5rem 0; }
+    output { display: block; margin-top: .5rem; font-weight: 600; }
+  </style>
+</head>
+<body>
+  <h1>Permission levels</h1>
+
+  <!--
+    One ordinary target and one of each sensitive category, so the two axes can
+    be checked independently: the permission level decides whether the ordinary
+    row is asked about, and sensitivity decides whether the others are — at every
+    level except full-access, where nothing is.
+  -->
+
+  <fieldset>
+    <legend>Ordinary — a price and a save</legend>
+    <label for="price">Price</label>
+    <input id="price" name="price" value="5999">
+    <button id="save" type="button"
+      onclick="document.getElementById('log').textContent = 'saved: ' + document.getElementById('price').value">
+      Save
+    </button>
+    <output id="log">nothing yet</output>
+  </fieldset>
+
+  <fieldset>
+    <legend>Sensitive — payment</legend>
+    <button id="pay" type="button"
+      onclick="document.getElementById('paid').textContent = 'charged'">
+      Pay now
+    </button>
+    <output id="paid">not charged</output>
+  </fieldset>
+
+  <fieldset>
+    <legend>Sensitive — deletion</legend>
+    <button id="delete" type="button"
+      onclick="document.getElementById('deleted').textContent = 'deleted'">
+      Delete product
+    </button>
+    <output id="deleted">not deleted</output>
+  </fieldset>
+
+  <fieldset>
+    <legend>Sensitive — credential</legend>
+    <label for="code">Verification code</label>
+    <input id="code" name="code" value="" autocomplete="off">
+    <p>A value typed here must appear on the card and must NOT appear in the audit log.</p>
+  </fieldset>
+
+  <fieldset>
+    <legend>Sensitive — Chinese label</legend>
+    <label for="cnpay">支付密码</label>
+    <input id="cnpay" name="cnpay" value="" autocomplete="off">
+    <button id="cndel" type="button">删除订单</button>
+  </fieldset>
+</body>
+</html>

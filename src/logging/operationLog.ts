@@ -82,6 +82,24 @@ export interface OperationLogEntry extends WriteOperationFields {
    */
   decision?: Decision;
   /**
+   * 这一次写是怎么被放行的。可选字段，向后兼容：旧记录无此字段仍可读。
+   *
+   * 权限分级让「谁批的」有了两个可能答案 —— 人按了卡片，还是级别让它直接过。
+   * 这个区别只在这里留下痕迹：`decision` 只说了强度，说不出当时的级别是什么。
+   * 事后回读 config 会读到「现在的级别」而不是「当时的级别」，所以由闸门在签发
+   * 凭据时就把它钉住，审计只做拷贝。
+   */
+  approval?: {
+    /** 'human' = 人答了卡片；'auto' = 当时的级别让它免确认。 */
+    mode: 'human' | 'auto';
+    /** 执行时生效的权限级别。 */
+    permissionLevel: 'default' | 'accept-writes' | 'full-access';
+    /** 闸门问之前判的档。 */
+    sensitivity: 'ordinary' | 'sensitive';
+    /** 为什么算敏感。ordinary 时无。 */
+    sensitivityReason?: 'payment' | 'deletion' | 'credential' | 'session-identity';
+  };
+  /**
    * 对账条目：本条 status==='reconciled' 时，指向被对账的原 unknown 条目 timestamp。
    * 据此 load 侧计算原条目的最终态（不 in-place 改原条目，守 append-only 审计不可篡改）。
    */

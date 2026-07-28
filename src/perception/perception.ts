@@ -114,6 +114,37 @@ export class Perception {
   }
 
   /**
+   * What one element *is*, in the words the page uses for it.
+   *
+   * A probe, and the gate's reason for wanting it is the confirmation card: the
+   * only thing argv carries for a click is `@e7`, and a card that asks someone to
+   * approve `click @e7` is asking them to judge something they were never shown.
+   * The snapshot already holds the accessible name the page gives that element —
+   * "Price", "Delete product", "Pay now" — so the card shows that instead.
+   *
+   * The same string decides how hard the write is asked about: "Pay now" is the
+   * only evidence available that a click moves money.
+   *
+   * Returns undefined when the ref cannot be resolved. That is not a failure —
+   * the card falls back to the raw ref, which is worse to read but still true.
+   */
+  async describe(
+    target: string,
+    signal?: AbortSignal,
+  ): Promise<{ label: string; role?: string } | undefined> {
+    const ref = /^@?(e\d+)$/.exec(target.trim());
+    if (!ref) return undefined;
+
+    try {
+      const outcome = await this.channel.probe(['snapshot', '-i'], signal);
+      if (outcome.kind === 'refused') return undefined;
+      return findRef(outcome.result.stdout, ref[1]!);
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
    * Where the browser currently is.
    *
    * A probe, like `value` — the gate takes this look to stamp a credential, and
@@ -181,6 +212,42 @@ function extractValue(stdout: string): string {
   }
 
   return text;
+}
+
+/**
+ * Find one ref's line in an interactive snapshot and pull out its name.
+ *
+ * Snapshot lines look like:
+ *   - textbox "Price" [ref=e2]: 5999
+ *   - button "Delete product" [ref=e5]
+ *   - link "Orders" [ref=e9]
+ *
+ * Only the quoted accessible name and the role are taken. Whatever else the line
+ * carries stays where it is — this is for a label on a card, not a parser for
+ * the snapshot format, and a loose reading survives upstream adding a field.
+ *
+ * A ref with no quoted name (some containers have none) yields the role alone,
+ * which is still more use than `@e7`.
+ */
+function findRef(
+  snapshot: string,
+  ref: string,
+): { label: string; role?: string } | undefined {
+  const marker = `[ref=${ref}]`;
+  const line = snapshot
+    .split('\n')
+    .find((l) => l.includes(marker) || l.includes(`[ref=${ref},`) || l.includes(`ref=${ref} `));
+  if (!line) return undefined;
+
+  const named = /^\s*-?\s*([a-zA-Z]+)\s+"((?:[^"\\]|\\.)*)"/.exec(line);
+  if (named) {
+    const role = named[1]!;
+    const label = named[2]!.replace(/\\(.)/g, '$1').trim();
+    return label ? { label, role } : { label: role, role };
+  }
+
+  const roleOnly = /^\s*-?\s*([a-zA-Z]+)\b/.exec(line);
+  return roleOnly ? { label: roleOnly[1]!, role: roleOnly[1]! } : undefined;
 }
 
 function toObservation(

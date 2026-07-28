@@ -1,10 +1,17 @@
 import type { Channel, ChannelOutcome } from '../channel/channel.js';
 import type { Perception } from '../perception/perception.js';
-import type { RiskLevel, Decision } from '../logging/operationLog.js';
-import { createCredential } from './credential.js';
-import { askConfirmation, type WriteIntent, type AskFn } from './confirmation.js';
+import type { RiskLevel } from '../logging/operationLog.js';
+import type { PermissionLevel } from '../config/config.js';
+import { createCredential, type ApprovalMode } from './credential.js';
+import {
+  askConfirmation,
+  type WriteIntent,
+  type AskFn,
+  type ConfirmStrength,
+} from './confirmation.js';
 import { judge, type Verdict } from '../kernel/judge.js';
 import { readbackTarget } from './readback.js';
+import { classifySensitivity } from './sensitivity.js';
 
 /**
  * The gate: intercepts write operations, shows confirmation cards, issues
@@ -12,6 +19,9 @@ import { readbackTarget } from './readback.js';
  *
  * "Bypass the gate" cannot be expressed: channel.write() requires a credential,
  * and only the gate can create one.
+ *
+ * Permission levels decide how often the user is asked, not *whether* a write
+ * goes through the gate — there is one path for all writes, and it runs here.
  */
 export interface GateDeps {
   channel: Channel;
@@ -24,6 +34,13 @@ export interface GateDeps {
    * (the progress spinner) that would otherwise sit on top of the question.
    */
   onBeforeAsk?: () => void;
+  /**
+   * Called after a write is auto-approved (not asked). Shows a one-liner so the
+   * user sees what happened.
+   */
+  onAutoApproved?: (summary: string) => void;
+  /** Initial permission level. Mutable; switchable at runtime. */
+  permissionLevel: PermissionLevel;
 }
 
 export class Gate {
@@ -31,21 +48,47 @@ export class Gate {
   private readonly perception: Perception;
   private readonly ask: AskFn;
   private readonly onBeforeAsk: () => void;
+  private readonly onAutoApproved: (summary: string) => void;
+  /**
+   * Mutable permission level, switchable at runtime via `/permission`.
+   *
+   * This is the one field whose post-construction mutation is deliberate. Every
+   * other dependency is fixed at startup; this one is explicitly user-controlled.
+   */
+  private permissionLevel: PermissionLevel;
 
   constructor(deps: GateDeps) {
     this.channel = deps.channel;
     this.perception = deps.perception;
     this.ask = deps.ask;
     this.onBeforeAsk = deps.onBeforeAsk ?? (() => {});
+    this.onAutoApproved = deps.onAutoApproved ?? (() => {});
+    this.permissionLevel = deps.permissionLevel;
+  }
+
+  /** Read current permission level. */
+  getPermissionLevel(): PermissionLevel {
+    return this.permissionLevel;
+  }
+
+  /** Switch permission level. Called by the `/permission` command. */
+  setPermissionLevel(level: PermissionLevel): void {
+    this.permissionLevel = level;
   }
 
   /**
-   * Request a write operation. Shows confirmation card to the user.
+   * Request a write operation. Shows confirmation card to the user when required.
    *
    * Returns the same shape as channel.read() so the kernel can treat it uniformly.
+   *
+   * `purpose` is the model's one-line statement of what it is doing, threaded
+   * from the tool call's `purpose` field. The card needs it because the card is
+   * now the only place the user is asked — the model no longer asks in prose
+   * first — so the concrete sentence has to land here.
    */
   async requestWrite(
     command: readonly string[],
+    purpose: string | undefined,
     signal?: AbortSignal,
   ): Promise<ChannelOutcome> {
     if (command.length === 0) {
@@ -58,7 +101,7 @@ export class Gate {
     const verb = command[0];
 
     // Probe the page to get current state. probe() is read-only, no credential needed.
-    const probeResult = await this.probeForIntent(command, signal);
+    const probeResult = await this.probeForIntent(command, purpose, signal);
     if (!probeResult.ok) {
       return {
         kind: 'refused',
@@ -66,37 +109,58 @@ export class Gate {
       };
     }
 
-    const intent: WriteIntent = {
-      verb,
-      args: command,
-      targetLabel: probeResult.targetLabel,
-      before: probeResult.before,
-      after: probeResult.after,
-    };
+    const intent = probeResult.intent;
+    const sensitivity = intent.sensitivity!;
 
-    // Stop the spinner before the card, so the question is the last thing on
-    // screen rather than sitting under a "Working" line that never resolves.
-    this.onBeforeAsk();
+    // Decide whether to ask, based on permission level and sensitivity.
+    const decision = this.decide(sensitivity.level);
+    let approvalMode: ApprovalMode = 'auto';
 
-    const decision = await askConfirmation(intent, this.ask);
+    if (decision.ask) {
+      approvalMode = 'human';
+      // Stop the spinner before the card, so the question is the last thing on
+      // screen rather than sitting under a "Working" line that never resolves.
+      this.onBeforeAsk();
 
-    if (decision !== 'approved') {
-      return {
-        kind: 'refused',
-        reason: 'not_approved',
-        message:
-          'The user did not approve this change, so the page was not touched. ' +
-          'Ask them what to do instead, or propose a different action.',
-      };
+      const result = await askConfirmation(intent, this.ask, decision.strength);
+
+      if (result.decision !== 'approved') {
+        const correction = result.correction
+          ? ` The user typed: "${result.correction}"`
+          : '';
+        return {
+          kind: 'refused',
+          reason: 'not_approved',
+          message:
+            'The user did not approve this change, so the page was not touched. ' +
+            (correction
+              ? `${correction} — take that as an instruction.`
+              : 'Ask them what to do instead, or propose a different action.'),
+        };
+      }
+    } else {
+      // Auto-approved. Tell the user what just ran with nobody asking.
+      const summary = [
+        `${verb} ${intent.targetLabel ?? command[1] ?? '?'}`,
+        intent.after !== undefined ? ` → ${display(intent.after)}` : '',
+        sensitivity.level === 'sensitive' ? ` (${sensitivity.reason})` : '',
+      ]
+        .filter(Boolean)
+        .join('');
+      this.onAutoApproved(summary);
     }
 
-    // User approved: issue credential and execute
+    // Either approved or auto-approved: issue credential and execute.
     const pageDigest = await this.getPageDigest(signal);
     const credential = createCredential({
       target: intent.targetLabel ?? command.join(' '),
       pageDigest,
       before: intent.before,
       after: intent.after,
+      approvalMode,
+      permissionLevel: this.permissionLevel,
+      sensitivity: sensitivity.level,
+      ...(sensitivity.reason ? { sensitivityReason: sensitivity.reason } : {}),
     });
 
     const outcome = await this.channel.write(command, credential, signal);
@@ -120,16 +184,49 @@ export class Gate {
   }
 
   /**
+   * Decide whether to ask, and how hard.
+   *
+   * The permission level decides "should this run silently", and the answer is
+   * always no at `default`. Sensitivity decides "how hard to ask" when it does
+   * not run silently.
+   */
+  private decide(
+    sensitivity: 'ordinary' | 'sensitive',
+  ): { ask: boolean; strength?: ConfirmStrength } {
+    switch (this.permissionLevel) {
+      case 'default':
+        // Every write is asked about. Sensitive ones are asked harder.
+        return {
+          ask: true,
+          strength: sensitivity === 'sensitive' ? 'strong' : 'confirm',
+        };
+      case 'accept-writes':
+        // Ordinary writes run silently. Sensitive ones are still asked, hard.
+        return sensitivity === 'sensitive'
+          ? { ask: true, strength: 'strong' }
+          : { ask: false };
+      case 'full-access':
+        // Nothing is asked. This is the mode the startup banner warns about.
+        return { ask: false };
+    }
+  }
+
+  /**
    * Inspect the page to extract before/after values for the confirmation card.
    *
    * This is best-effort: if we can't extract structured values, we still show
    * the confirmation card with whatever we have.
+   *
+   * `purpose` is threaded from the tool call so the card can show it. Without it
+   * the card reads as `fill / @e2 / 5999 → 5499`, which is true but unreadable
+   * to someone who is not a programmer.
    */
   private async probeForIntent(
     command: readonly string[],
+    purpose: string | undefined,
     signal?: AbortSignal,
   ): Promise<
-    | { ok: true; targetLabel?: string; before: unknown; after?: unknown }
+    | { ok: true; intent: WriteIntent }
     | { ok: false; reason: string }
   > {
     // Read the field's current value before asking. Two things depend on it:
@@ -142,29 +239,31 @@ export class Gate {
     // the judge treats the result as unverified rather than as a failure.
     const before = await readbackTarget(this.perception, command, signal);
 
+    // Resolve the target's accessible name so the card can show "Price" instead
+    // of "@e2". One probe, best-effort. If it fails the card falls back to the
+    // raw ref, which is worse to read but still truthful.
+    const target = command[1];
+    const description = target ? await this.perception.describe(target, signal) : undefined;
+    const targetLabel = description?.label;
+
+    const sensitivity = classifySensitivity({
+      verb: command[0]!,
+      args: command,
+      ...(targetLabel ? { targetLabel } : {}),
+    });
+
     return {
       ok: true,
-      targetLabel: this.describeTarget(command),
-      before: before.attempted ? before.value : null,
-      after: this.extractAfterValue(command),
+      intent: {
+        verb: command[0]!,
+        args: command,
+        targetLabel,
+        before: before.attempted ? before.value : null,
+        after: this.extractAfterValue(command),
+        purpose,
+        sensitivity,
+      },
     };
-  }
-
-  /**
-   * Best-effort target description from the command arguments.
-   */
-  private describeTarget(command: readonly string[]): string | undefined {
-    // agent-browser commands typically follow patterns like:
-    //   fill <selector> <value>
-    //   click <selector>
-    //   type <selector> <text>
-    //
-    // The first non-flag argument after the verb is usually the selector.
-    if (command.length > 1) {
-      return command[1];
-    }
-
-    return undefined;
   }
 
   /**
@@ -221,12 +320,22 @@ export class Gate {
   }
 
   /**
-   * Determine the decision strength for a write operation.
-   *
-   * For now, all writes require user confirmation ('confirm').
-   * Future: auto_approve for low-risk reads, double_confirm for destructive.
+   * One line describing what the current level means, for the banner and for
+   * `/permission`. The user is told what changed, not handed an enum.
    */
-  classifyDecision(_command: readonly string[]): Decision {
-    return 'confirm';
+  describeLevel(level: PermissionLevel = this.permissionLevel): string {
+    switch (level) {
+      case 'default':
+        return 'every change asks you first.';
+      case 'accept-writes':
+        return 'ordinary changes run without asking; payments, deletions, and credentials still ask.';
+      case 'full-access':
+        return 'nothing asks you, including payments, deletions, and credentials.';
+    }
   }
+}
+
+function display(value: unknown): string {
+  const text = String(value);
+  return text.trim() === '' ? '(empty)' : text;
 }

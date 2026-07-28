@@ -1,3 +1,6 @@
+import type { PermissionLevel } from '../config/config.js';
+import type { SensitivityReason, WriteSensitivity } from './sensitivity.js';
+
 /**
  * Single-use approval credential.
  *
@@ -7,9 +10,18 @@
  *
  * Three unit tests become zero: an error that cannot be expressed does not need
  * to be tested.
+ *
+ * It also carries *how* the approval was obtained. That is not decoration: once
+ * a permission level can let a write run unasked, "who approved this" has two
+ * possible answers, and the audit trail is the only place that difference
+ * survives. Deriving it later from config would read the level as it is *now*,
+ * not as it was when the write ran.
  */
 
 const CREDENTIAL_BRAND = Symbol('ApprovalCredential');
+
+/** Who let this write through. */
+export type ApprovalMode = 'human' | 'auto';
 
 export interface ApprovalCredential {
   readonly [CREDENTIAL_BRAND]: true;
@@ -19,6 +31,14 @@ export interface ApprovalCredential {
   readonly issuedAt: string;
   readonly before: unknown;
   readonly after: unknown;
+  /** 'human' when a card was answered; 'auto' when the level let it through. */
+  readonly approvalMode: ApprovalMode;
+  /** The level in force at issue time. */
+  readonly permissionLevel: PermissionLevel;
+  /** Ordinary or sensitive, as classified before the ask. */
+  readonly sensitivity: WriteSensitivity;
+  /** Why it was sensitive. Absent when ordinary. */
+  readonly sensitivityReason?: SensitivityReason;
   used: boolean;
 }
 
@@ -30,6 +50,10 @@ export function createCredential(params: {
   pageDigest: string;
   before: unknown;
   after: unknown;
+  approvalMode: ApprovalMode;
+  permissionLevel: PermissionLevel;
+  sensitivity: WriteSensitivity;
+  sensitivityReason?: SensitivityReason;
 }): ApprovalCredential {
   return {
     [CREDENTIAL_BRAND]: true,
@@ -39,6 +63,10 @@ export function createCredential(params: {
     issuedAt: new Date().toISOString(),
     before: params.before,
     after: params.after,
+    approvalMode: params.approvalMode,
+    permissionLevel: params.permissionLevel,
+    sensitivity: params.sensitivity,
+    ...(params.sensitivityReason ? { sensitivityReason: params.sensitivityReason } : {}),
     used: false,
   };
 }

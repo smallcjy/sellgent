@@ -3,8 +3,10 @@ import { readFile, appendFile, mkdir } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import type { Session } from '../agent/history.js';
 import type { Kernel, KernelUI } from '../kernel/loop.js';
+import type { PermissionLevel } from '../config/config.js';
+import { parsePermissionLevel } from '../config/config.js';
 import { resolveCtrlCAction, type CtrlCState } from '../agent/interrupt.js';
-import { bold, dim, cyan, green, gray, glyph } from './style.js';
+import { bold, dim, cyan, green, gray, yellow, glyph } from './style.js';
 import { Spinner } from './spinner.js';
 import { RawInput } from './rawInput.js';
 import { InputHistory } from './lineEditor.js';
@@ -17,10 +19,35 @@ import { InputHistory } from './lineEditor.js';
  * exit). Left behind: the whole command surface — prefix string matching for
  * `undo`, `sessions ...`, `workspace ...`. Those were an interface the product
  * no longer has. One entrance means one entrance.
+ *
+ * One command came back: `/permission`. The level it sets is the only thing a
+ * user cannot express by talking to the agent, because the agent is precisely
+ * what it constrains — asking the model to widen its own permissions is not a
+ * request the model may be allowed to honour. It stays a slash command so it is
+ * visibly not part of the conversation.
  */
 
 /** How many history lines to recall, so the file cannot slow startup forever. */
 const MAX_PERSISTED_HISTORY_LINES = 100;
+
+/** Ordered least to most permissive, so "is this a loosening" is a comparison. */
+const LEVEL_ORDER: readonly PermissionLevel[] = [
+  'default',
+  'accept-writes',
+  'full-access',
+];
+
+/**
+ * How the CLI reads and changes the permission level.
+ *
+ * An interface rather than the Gate itself: the terminal surface has no business
+ * holding the thing that issues approval credentials.
+ */
+export interface PermissionControl {
+  current(): PermissionLevel;
+  describe(level?: PermissionLevel): string;
+  set(level: PermissionLevel): void;
+}
 
 export class Cli {
   private readonly input = new RawInput();
@@ -38,10 +65,13 @@ export class Cli {
    * @param historyFile Optional. Stores only the raw instruction text the user
    *   typed — no model output, no browser results, no credentials. The path
    *   must be gitignored.
+   * @param permissions Permission level controller. Required for the
+   *   `/permission` command and the banner.
    */
   constructor(
     private readonly exitWindowMs: number = 1000,
     private readonly historyFile?: string,
+    private readonly permissions?: PermissionControl,
   ) {}
 
   /**
@@ -129,6 +159,15 @@ export class Cli {
           continue;
         }
         ctrlC.lastCtrlCAt = null;
+
+        // The one command: /permission. It cannot be a conversational request
+        // because the agent is what it constrains — asking the model to widen
+        // its own permissions is not safe to honour.
+        if (instruction.startsWith('/permission')) {
+          await this.handlePermission(instruction);
+          continue;
+        }
+
         this.history.add(instruction);
         this.newInputLines.push(instruction);
         if (instruction === 'exit' || instruction === 'quit') break;
@@ -158,6 +197,79 @@ export class Cli {
       await this.persistNewInputLines();
       console.log('\n' + dim('Goodbye.'));
     }
+  }
+
+  /**
+   * `/permission` — show or change how often changes are confirmed.
+   *
+   * Loosening is confirmed; tightening is not. Asking "are you sure you want to
+   * be asked more often" would be a confirmation with no failure mode behind it.
+   */
+  private async handlePermission(instruction: string): Promise<void> {
+    const permissions = this.permissions;
+    if (!permissions) {
+      console.log(dim('\nPermission levels are not available in this build.'));
+      return;
+    }
+
+    const arg = instruction.slice('/permission'.length).trim();
+    const current = permissions.current();
+
+    if (arg === '') {
+      console.log(this.permissionHelp(current, permissions));
+      return;
+    }
+
+    // parsePermissionLevel falls back to 'default' on anything unrecognised,
+    // which is right for a config file and wrong here: a user who typos
+    // `/permission full-acess` must not silently land somewhere else.
+    const requested = LEVEL_ORDER.find((l) => l === arg.toLowerCase());
+    if (!requested) {
+      console.log(
+        dim(`\n"${arg}" is not a permission level. Try one of: `) +
+          LEVEL_ORDER.join(', '),
+      );
+      return;
+    }
+
+    if (requested === current) {
+      console.log(dim(`\nAlready at ${bold(current)} — ${permissions.describe(current)}`));
+      return;
+    }
+
+    const loosening = LEVEL_ORDER.indexOf(requested) > LEVEL_ORDER.indexOf(current);
+
+    if (loosening) {
+      console.log(
+        '\n' +
+          (requested === 'full-access'
+            ? yellow(`  ${glyph.bullet} full-access — ${permissions.describe(requested)}\n`) +
+              yellow('     Nothing will stop to ask you, whatever the agent decides to do.')
+            : dim(`  ${glyph.bullet} ${requested} — ${permissions.describe(requested)}`)),
+      );
+      const answer = await this.ask(`  Switch from ${current} to ${requested}? [y/N] `);
+      if (answer.trim().toLowerCase() !== 'y') {
+        console.log(dim(`  Left at ${current}.`));
+        return;
+      }
+    }
+
+    permissions.set(requested);
+    console.log(
+      (requested === 'full-access' ? yellow('\n') : dim('\n')) +
+        `Permission level: ${current} → ${bold(requested)}\n` +
+        dim(`  ${permissions.describe(requested)}`),
+    );
+  }
+
+  private permissionHelp(current: PermissionLevel, permissions: PermissionControl): string {
+    const lines = ['', `Permission level: ${bold(current)}`, ''];
+    for (const level of LEVEL_ORDER) {
+      const marker = level === current ? green(glyph.bullet) : gray(glyph.bullet);
+      lines.push(`  ${marker} ${level.padEnd(14)} ${dim(permissions.describe(level))}`);
+    }
+    lines.push('', dim('  Change it with /permission <level>.'), '');
+    return lines.join('\n');
   }
 
   /**
@@ -220,14 +332,27 @@ export class Cli {
   }
 
   private banner(): string {
+    const level = this.permissions?.current() ?? 'default';
+    const description = this.permissions?.describe(level) ?? 'every change asks you first.';
+
+    // full-access is the one state where the banner has to be read rather than
+    // skimmed, so it is the one state that gets colour and its own line.
+    const permissionLines =
+      level === 'full-access'
+        ? [
+            `  ${yellow(glyph.bullet)} ${yellow(bold('full-access'))} ${yellow('— ' + description)}`,
+          ]
+        : [`  ${gray(glyph.bullet)} ${dim(`${level} — ${description}`)}`];
+
     return [
       '',
       bold(cyan('sellgent')),
       '',
       `  ${gray(glyph.bullet)} ${dim('Say what you want in plain language. It will look at the page first.')}`,
-      `  ${gray(glyph.bullet)} ${dim('Anything that changes something asks you first.')}`,
+      ...permissionLines,
       '',
       dim(`  ${glyph.prompt} Ctrl+C interrupts a running task; press again while idle to exit.`),
+      dim(`  ${glyph.prompt} /permission to change what gets confirmed.`),
       dim(`  ${glyph.prompt} Type exit / quit to leave.`),
       '',
     ].join('\n');

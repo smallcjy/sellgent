@@ -2,9 +2,15 @@ import { execChannel, ChannelAbortError, type ChannelResult } from './exec.js';
 import { classify, unclassifiedMessage, type VerbClass } from './verbs.js';
 import {
   type ApprovalCredential,
+  type ApprovalMode,
   isValidCredential,
   consumeCredential,
 } from '../gate/credential.js';
+import type {
+  SensitivityReason,
+  WriteSensitivity,
+} from '../gate/sensitivity.js';
+import type { PermissionLevel } from '../config/config.js';
 import type { Verdict } from '../kernel/judge.js';
 
 /**
@@ -29,12 +35,39 @@ export interface ChannelConfig {
   headed?: boolean;
 }
 
-/** Audit metadata attached to an approved write outcome, used by the kernel for logging. */
+/**
+ * Audit metadata attached to an approved write outcome, used by the kernel for
+ * logging.
+ *
+ * Copied off the credential rather than re-derived by the caller: the credential
+ * is what the gate actually issued, so it is the only account of the approval
+ * that cannot disagree with what happened. A kernel that re-classified the
+ * command to fill this in would be a second decision point, and two of them
+ * drift — the same reason classification does not live in the loop.
+ */
 export interface WriteAudit {
   credentialId: string;
   before: unknown;
   after: unknown;
+  /** 'human' when the user answered a card; 'auto' when the level let it pass. */
+  approvalMode: ApprovalMode;
+  /** The permission level in force when this ran. */
+  permissionLevel: PermissionLevel;
+  /** Ordinary or sensitive, as the gate classified it before asking. */
+  sensitivity: WriteSensitivity;
+  /** Why it was sensitive. Absent when ordinary. */
+  sensitivityReason?: SensitivityReason;
 }
+
+/**
+ * What replaces a credential value on its way to disk.
+ *
+ * The card shows the real value — INVARIANTS #8: a user cannot approve
+ * `<REDACTED>`. The audit log does not — INVARIANTS #14: no credential, token,
+ * or password in plaintext on disk. Both hold because the card reads the intent
+ * in memory and the log reads this.
+ */
+const REDACTED = '<redacted: credential value>';
 
 export type ChannelOutcome =
   | {
@@ -120,14 +153,25 @@ export class Channel {
     consumeCredential(credential);
     const result = await this.run(argv, signal ? { signal } : {});
 
+    // A credential-entry write carries the credential itself in `after`. It was
+    // shown on the card, where the user needed to read it; it does not go to
+    // disk, where nobody needs it and it would sit in a file forever.
+    const redact = credential.sensitivityReason === 'credential';
+
     return {
       kind: 'ran',
       verbClass: 'write',
       result,
       audit: {
         credentialId: credential.id,
-        before: credential.before,
-        after: credential.after,
+        before: redact ? REDACTED : credential.before,
+        after: redact ? REDACTED : credential.after,
+        approvalMode: credential.approvalMode,
+        permissionLevel: credential.permissionLevel,
+        sensitivity: credential.sensitivity,
+        ...(credential.sensitivityReason
+          ? { sensitivityReason: credential.sensitivityReason }
+          : {}),
       },
     };
   }

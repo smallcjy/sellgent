@@ -78,9 +78,26 @@ export interface DebugConfig {
 }
 
 /**
+ * Permission level: how often the user is asked before a change.
+ *
+ * Three levels:
+ * - `default` — every write shows a confirmation card. Sensitive operations
+ *   (credentials, payments, deletions) require strong confirmation (type the
+ *   full word).
+ * - `accept-writes` — ordinary writes (fill, click, type, select...) run
+ *   without asking. Sensitive operations still require strong confirmation.
+ * - `full-access` — all writes run without asking. Startup banner warns, each
+ *   auto-approved write prints a notice, and the audit log records `auto`
+ *   instead of `human`.
+ *
+ * Switchable at runtime via `/permission <level>`. Upgrading to a less strict
+ * level asks for confirmation of the switch itself.
+ */
+export type PermissionLevel = 'default' | 'accept-writes' | 'full-access';
+
+/**
  * 管控契约层配置。全经环境变量注入。
- * 这里没有「disableHardGate」之类字段——硬门是内核红线，Config 物理上引用不到它。
- * 可配的只有「一般风险规则阈值 / 硬门红线数值」，红线本身不可关。
+ * 权限分级是显式的、用户可控的、被审计的 —— 不是静默的降级。
  */
 export interface GateConfig {
   /** 一般高危：降价跌幅超此 → high（GATE_PRICE_DROP_HIGH_PCT，默认 0.5）。 */
@@ -95,6 +112,12 @@ export interface GateConfig {
   lowAutoApprove: boolean;
   /** 选用哪个内置策略（GATE_POLICY，默认 'default'）。 */
   policy: 'default' | 'lenient';
+  /**
+   * Permission level — how often the user is asked.
+   * Env: PERMISSION_LEVEL, default 'default'.
+   * Switchable at runtime via `/permission <level>`.
+   */
+  permissionLevel: PermissionLevel;
 }
 
 /** 会话状态层配置。预算 = 窗口 − 输出安全余量。 */
@@ -142,6 +165,24 @@ function boolEnv(name: string, fallback: boolean): boolean {
   return v === 'true' || v === '1' || v === 'yes';
 }
 
+/**
+ * Parse the permission level, falling back to the strictest.
+ *
+ * An unrecognised value falls back to `default` rather than throwing: a typo in
+ * `.env` should not decide that everything runs unasked, and it should not stop
+ * the product from starting either. Fail toward asking.
+ */
+export function parsePermissionLevel(raw: string | undefined): PermissionLevel {
+  switch (raw?.trim().toLowerCase()) {
+    case 'accept-writes':
+      return 'accept-writes';
+    case 'full-access':
+      return 'full-access';
+    default:
+      return 'default';
+  }
+}
+
 
 export function loadConfig(): Config {
   return {
@@ -175,8 +216,8 @@ export function loadConfig(): Config {
       rejectThreshold: numberEnv('GATE_REJECT_THRESHOLD', 2),
       lowAutoApprove: boolEnv('GATE_LOW_AUTO_APPROVE', false),
       policy: process.env.GATE_POLICY === 'lenient' ? 'lenient' : 'default',
+      permissionLevel: parsePermissionLevel(process.env.PERMISSION_LEVEL),
     },
-    // 绝不在此（或别处）新增任何「禁用硬门 / 关闭确认 / 跳过分级」字段。
     trace: {
       enabled: boolEnv('TRACE_ENABLED', false),
     },

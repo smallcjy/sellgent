@@ -115,10 +115,17 @@ export class Kernel {
 
           // Route through channel.read first. Reads and meta-commands resolve
           // there. Writes come back as 'write_needs_approval' and are handed
-          // to the gate, which shows a confirmation card before executing.
+          // to the gate, which asks the user when the permission level says to.
+          //
+          // `purpose` goes with it: the card is the only place the user is asked,
+          // so the model's own sentence about what it is doing has to reach it.
           let outcome = await this.deps.channel.read(parsed.command, signal);
           if (outcome.kind === 'refused' && outcome.reason === 'write_needs_approval') {
-            outcome = await this.deps.gate.requestWrite(parsed.command, signal);
+            outcome = await this.deps.gate.requestWrite(
+              parsed.command,
+              parsed.purpose,
+              signal,
+            );
           }
 
           await this.record(parsed, outcome, instruction);
@@ -216,7 +223,28 @@ export class Kernel {
           ? { error: outcome.message }
           : {
               risk: isWrite ? this.deps.gate.classifyRisk(parsed.command) : ('low' as const),
-              decision: isWrite ? this.deps.gate.classifyDecision(parsed.command) : ('auto_approve' as const),
+              // Read off the credential the gate issued, never re-derived here.
+              // The gate is the only thing that knows what it asked and what the
+              // user answered; a second classification at this call site could
+              // disagree with the first, and the log would record the wrong one.
+              ...(audit
+                ? {
+                    decision:
+                      audit.approvalMode === 'auto'
+                        ? ('auto_approve' as const)
+                        : audit.sensitivity === 'sensitive'
+                          ? ('double_confirm' as const)
+                          : ('confirm' as const),
+                    approval: {
+                      mode: audit.approvalMode,
+                      permissionLevel: audit.permissionLevel,
+                      sensitivity: audit.sensitivity,
+                      ...(audit.sensitivityReason
+                        ? { sensitivityReason: audit.sensitivityReason }
+                        : {}),
+                    },
+                  }
+                : { decision: 'auto_approve' as const }),
               ...(verdict
                 ? {
                     verification: {

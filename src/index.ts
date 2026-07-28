@@ -35,7 +35,17 @@ async function main(): Promise<void> {
   }
 
   const binary = resolveBrowserBinary();
-  const cli = new Cli(config.ctrlCExitWindowMs, config.session.inputHistoryFile);
+
+  // The gate owns the permission level; the CLI reads and sets it through this
+  // adapter. Assembly order forces the indirection — the CLI is built first
+  // because the gate needs its `ask` — and the indirection is right anyway: the
+  // terminal surface should not hold the object that issues approval credentials.
+  let gate: Gate;
+  const cli = new Cli(config.ctrlCExitWindowMs, config.session.inputHistoryFile, {
+    current: () => gate.getPermissionLevel(),
+    describe: (level) => gate.describeLevel(level),
+    set: (level) => gate.setPermissionLevel(level),
+  });
   const ui = cli.buildUI();
 
   const llm = new OpenAiClient({
@@ -62,11 +72,15 @@ async function main(): Promise<void> {
   // reader on stdin — the CLI holds stdin in raw mode, and a second reader
   // swallows the keystrokes and leaves the terminal unusable afterwards.
   const perception = new Perception(channel);
-  const gate = new Gate({
+  gate = new Gate({
     channel,
     perception,
     ask: cli.ask,
     onBeforeAsk: cli.stopSpinner,
+    // A write that ran without asking still gets said out loud. The user gave up
+    // the question, not the right to know what happened on their account.
+    onAutoApproved: (summary) => ui.onNotice(`${summary}  (auto-approved)`),
+    permissionLevel: config.gate.permissionLevel,
   });
 
   const sessionStore = new JsonlSessionStore(config.session.sessionFile);
