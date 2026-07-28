@@ -10,6 +10,8 @@ logs/
 sessions/
 # CLI 输入行历史（v0.4.1 P1，NF-4.2；只存用户敲的原始指令行，不做内容脱敏，故强制忽略）
 .input_history
+# 默认 Chrome profile（持久登录态：含 cookie 与会话凭据，禁止入库 —— 同 NF-3.1）
+.sellgent/
 
 # 构建产物
 dist/

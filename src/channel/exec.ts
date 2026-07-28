@@ -49,6 +49,11 @@ export interface ChannelExecOptions {
   state?: string;
   /** Show the browser window. Default is headless. */
   headed?: boolean;
+  /**
+   * Launch flags for Chrome itself, not for the CLI. Sent as one
+   * comma-separated `--args` value, which is the form upstream expects.
+   */
+  chromeArgs?: readonly string[];
   /** Injected for tests. */
   spawnFn?: SpawnFunction;
 }
@@ -144,5 +149,6 @@ function globalArgs(options: ChannelExecOptions): string[] {
   if (options.profile) args.push('--profile', options.profile);
   if (options.state) args.push('--state', options.state);
   if (options.headed) args.push('--headed');
+  if (options.chromeArgs?.length) args.push('--args', options.chromeArgs.join(','));
   return args;
 }

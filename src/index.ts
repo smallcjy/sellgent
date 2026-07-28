@@ -6,10 +6,12 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import { join } from 'node:path';
 import { loadConfig, contextBudget } from './config/config.js';
+import { getBaseDir } from './env/baseDir.js';
 import { OpenAiClient } from './llm/client.js';
 import { resolveBrowserBinary } from './channel/binary.js';
-import { Channel } from './channel/channel.js';
+import { Channel, STEALTH_ARGS } from './channel/channel.js';
 import { Gate } from './gate/gate.js';
 import { Perception } from './perception/perception.js';
 import { Kernel } from './kernel/loop.js';
@@ -57,14 +59,21 @@ async function main(): Promise<void> {
   });
 
   // One browser session per run. A fresh name each time keeps two runs from
-  // sharing page state; the user's own login comes from the Chrome profile,
-  // not from the session, so nothing worth keeping is lost.
+  // sharing page state; the login comes from the Chrome profile below, which
+  // outlives the session, so nothing worth keeping is lost.
+  //
+  // The profile defaults to a directory of our own rather than staying unset.
+  // Unset means a throwaway directory, so every run started logged out — and
+  // logging in again each time is the one cost the user notices most. This
+  // profile is separate from the user's day-to-day Chrome: signing in here
+  // touches no cookie or history of theirs.
   const channel = new Channel({
     binaryPath: binary.path,
     sessionName: `sellgent-${randomUUID().slice(0, 8)}`,
     timeoutMs: config.browser?.commandTimeout ?? 30_000,
     maxOutput: 40_000,
-    ...(config.browser?.profilePath ? { profile: config.browser.profilePath } : {}),
+    profile: config.browser?.profilePath ?? join(getBaseDir(), '.sellgent', 'chrome-profile'),
+    chromeArgs: [...STEALTH_ARGS, ...(config.browser?.chromeArgs ?? [])],
     ...(config.browser?.headed ? { headed: true } : {}),
   });
 

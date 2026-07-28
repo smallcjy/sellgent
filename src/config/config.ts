@@ -46,6 +46,11 @@ export interface Config {
     /** Show the browser window. `BROWSER_HEADED=true` env var. */
     headed?: boolean;
     commandTimeout?: number;
+    /**
+     * Extra Chrome launch flags, appended after the built-in stealth defaults.
+     * `BROWSER_CHROME_ARGS` env var, comma-separated.
+     */
+    chromeArgs?: string[];
     chromePath?: string;
     startupTimeoutMs?: number;
     cleanupTimeoutMs?: number;
@@ -242,12 +247,13 @@ function loadBrowserConfig(): Pick<Config, 'browser'> {
   const headlessRaw = process.env.BROWSER_HEADLESS;
   const headedRaw = process.env.BROWSER_HEADED;
   const commandTimeoutRaw = process.env.BROWSER_COMMAND_TIMEOUT;
+  const chromeArgsRaw = process.env.BROWSER_CHROME_ARGS;
   const chromePath = process.env.CHROME_PATH;
   const startupTimeoutRaw = process.env.CHROME_STARTUP_TIMEOUT_MS;
   const cleanupTimeoutRaw = process.env.CHROME_CLEANUP_TIMEOUT_MS;
 
   // Only construct browser object if ANY BROWSER_* env var exists (tech-neutral NF-7.1).
-  const hasBrowserConfig = engine || profilePath || sessionFile || headlessRaw || headedRaw || commandTimeoutRaw || chromePath || startupTimeoutRaw || cleanupTimeoutRaw;
+  const hasBrowserConfig = engine || profilePath || sessionFile || headlessRaw || headedRaw || commandTimeoutRaw || chromeArgsRaw || chromePath || startupTimeoutRaw || cleanupTimeoutRaw;
   if (!hasBrowserConfig) return {};
 
   const browser: NonNullable<Config['browser']> = {};
@@ -272,6 +278,12 @@ function loadBrowserConfig(): Pick<Config, 'browser'> {
   if (commandTimeoutRaw) {
     const parsed = Number.parseInt(commandTimeoutRaw, 10);
     if (Number.isFinite(parsed) && parsed > 0) browser.commandTimeout = parsed;
+  }
+  // chromeArgs: comma-separated, blanks dropped. A flag's own value must not
+  // contain a comma — upstream splits `--args` on it.
+  if (chromeArgsRaw) {
+    const parsed = chromeArgsRaw.split(',').map((arg) => arg.trim()).filter(Boolean);
+    if (parsed.length > 0) browser.chromeArgs = parsed;
   }
   if (chromePath) browser.chromePath = chromePath;
   browser.startupTimeoutMs = positiveTimeout(startupTimeoutRaw, 15_000);

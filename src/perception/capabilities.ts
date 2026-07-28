@@ -24,18 +24,22 @@ snapshot rather than reusing an old ref.
 
 ### Session setup (runs immediately)
 
-Before opening any page, you can configure which Chrome profile or saved auth
-state to use. These are channel meta-commands — they never reach the browser,
-they just tell the session what to load on the next open.
+The session already carries a persistent Chrome profile, so logins the user has
+done before are still in effect. Just \`open\` the page — do not set up a profile
+first.
+
+If a page turns out to require a login that is not there yet, say so and ask the
+user to sign in. Sign-in is theirs to do: the browser window is in front of
+them, and the login persists for later runs. Do not try to enter credentials.
+
+These meta-commands switch to a different profile or auth file, for the rarer
+case where the user asks for one. They never reach the browser; they tell the
+session what to load on the next open, so a window that is already open has to
+be closed first.
 
     ["profiles"]                     list available Chrome profiles
     ["set-profile", "Default"]       use this profile on the next open
     ["set-state", "./auth.json"]     load saved cookies + localStorage on the next open
-
-Typical flow:
-1. Call ["profiles"] to see what is available.
-2. Call ["set-profile", "Work"] to select one.
-3. Call ["open", "https://..."] — the browser opens with that profile's login state.
 
 \`set-state\` is for a JSON file you saved with \`agent-browser state save\`. It
 restores cookies and localStorage from a previous session, without needing the

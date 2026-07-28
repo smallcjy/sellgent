@@ -33,7 +33,25 @@ export interface ChannelConfig {
   profile?: string;
   /** Show the browser window instead of running headless. */
   headed?: boolean;
+  /** Launch flags for Chrome itself. See STEALTH_ARGS. */
+  chromeArgs?: readonly string[];
 }
+
+/**
+ * Chrome launch flags applied to every session.
+ *
+ * Without this, Chrome reports `navigator.webdriver === true` and login-gated
+ * sites restrict or refuse sign-in. That one property is the whole problem:
+ * agent-browser does not pass `--enable-automation`, so the infobar and the
+ * detections keyed on it are already absent, and the user agent it reports is
+ * the same one a hand-opened Chrome reports.
+ *
+ * Assembled by the runtime like every other global flag — the model does not
+ * contribute launch arguments. Extend via BROWSER_CHROME_ARGS rather than here.
+ */
+export const STEALTH_ARGS = [
+  '--disable-blink-features=AutomationControlled',
+] as const;
 
 /**
  * Audit metadata attached to an approved write outcome, used by the kernel for
@@ -235,6 +253,7 @@ export class Channel {
       ...(this.sessionProfile ? { profile: this.sessionProfile } : {}),
       ...(this.sessionState ? { state: this.sessionState } : {}),
       ...(this.config.headed ? { headed: true } : {}),
+      ...(this.config.chromeArgs?.length ? { chromeArgs: this.config.chromeArgs } : {}),
       ...(opts.json ? { json: true } : {}),
       ...(opts.signal ? { signal: opts.signal } : {}),
     });
