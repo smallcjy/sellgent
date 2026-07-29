@@ -27,6 +27,8 @@ export interface Config {
   session: SessionConfig;
   maxRounds: number;
   logFile: string;
+  /** Cross-session memory file (JSONL). Separate from sessions and the audit log. */
+  memoryFile: string;
   /** Ctrl+C 双击退出窗口（毫秒）。空闲态窗口内再次 Ctrl+C 视为安全退出。 */
   ctrlCExitWindowMs: number;
   /** 管控契约层配置。硬门无禁用开关。 */
@@ -213,6 +215,7 @@ export function loadConfig(): Config {
     },
     maxRounds: numberEnv('MAX_ROUNDS', 10),
     logFile: process.env.LOG_FILE ?? join(getBaseDir(), 'logs', 'operations.jsonl'),
+    memoryFile: process.env.MEMORY_FILE ?? join(getBaseDir(), 'memory', 'memories.jsonl'),
     ctrlCExitWindowMs: numberEnv('CTRL_C_EXIT_WINDOW_MS', 1000),
     gate: {
       priceDropHighPct: numberEnv('GATE_PRICE_DROP_HIGH_PCT', 0.5),

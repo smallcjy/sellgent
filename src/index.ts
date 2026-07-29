@@ -18,6 +18,8 @@ import { Kernel } from './kernel/loop.js';
 import { systemPrompt } from './kernel/prompt.js';
 import { Session, dropTrailingIncompleteTurn } from './agent/history.js';
 import { JsonlSessionStore } from './session/jsonlSessionStore.js';
+import { JsonlMemoryStore } from './memory/jsonlMemoryStore.js';
+import { MemoryService } from './memory/memoryPort.js';
 import { OperationLog } from './logging/operationLog.js';
 import { Cli } from './cli/cli.js';
 import { dim } from './cli/style.js';
@@ -67,12 +69,17 @@ async function main(): Promise<void> {
   // logging in again each time is the one cost the user notices most. This
   // profile is separate from the user's day-to-day Chrome: signing in here
   // touches no cookie or history of theirs.
+  // The profile is also the account key for memory: it is what decides which
+  // login the pages are under, so two profiles on one site are two accounts.
+  const profile =
+    config.browser?.profilePath ?? join(getBaseDir(), '.sellgent', 'chrome-profile');
+
   const channel = new Channel({
     binaryPath: binary.path,
     sessionName: `sellgent-${randomUUID().slice(0, 8)}`,
     timeoutMs: config.browser?.commandTimeout ?? 30_000,
     maxOutput: 40_000,
-    profile: config.browser?.profilePath ?? join(getBaseDir(), '.sellgent', 'chrome-profile'),
+    profile,
     chromeArgs: [...STEALTH_ARGS, ...(config.browser?.chromeArgs ?? [])],
     ...(config.browser?.headed ? { headed: true } : {}),
   });
@@ -81,6 +88,18 @@ async function main(): Promise<void> {
   // reader on stdin — the CLI holds stdin in raw mode, and a second reader
   // swallows the keystrokes and leaves the terminal unusable afterwards.
   const perception = new Perception(channel);
+
+  // Memory is assembled before the gate because the gate reports corrections to
+  // it. It only ever adds context and files away corrections — every write still
+  // goes through the same gate, and nothing here can approve anything.
+  const memory = new MemoryService({
+    store: new JsonlMemoryStore(config.memoryFile),
+    perception,
+    llm,
+    account: profile,
+    onNotice: (message) => ui.onNotice(message),
+  });
+
   gate = new Gate({
     channel,
     perception,
@@ -89,6 +108,7 @@ async function main(): Promise<void> {
     // A write that ran without asking still gets said out loud. The user gave up
     // the question, not the right to know what happened on their account.
     onAutoApproved: (summary) => ui.onNotice(`${summary}  (auto-approved)`),
+    onCorrection: (correction, proposed) => memory.observeCorrection(correction, proposed),
     permissionLevel: config.gate.permissionLevel,
   });
 
@@ -105,6 +125,7 @@ async function main(): Promise<void> {
     budget: contextBudget(config.session),
     minKeepTurns: config.session.minKeepTurns,
     charsPerToken: config.session.charsPerToken,
+    memory,
   });
 
   // Continue the last conversation when there is one. Restoring keeps the
@@ -122,6 +143,9 @@ async function main(): Promise<void> {
   try {
     await cli.start(kernel, session, restored && restored.length > 0 ? true : false);
   } finally {
+    // Distillation runs in the background, so a correction typed on the last
+    // turn would be lost if we exited straight away.
+    await memory.drain();
     await channel.close();
   }
 }

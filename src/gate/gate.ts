@@ -39,6 +39,15 @@ export interface GateDeps {
    * user sees what happened.
    */
   onAutoApproved?: (summary: string) => void;
+  /**
+   * Called when the user answers a card by typing a correction instead of
+   * approving. Reported, not acted on: the gate hands over what was said and
+   * what was proposed, and whoever listens decides whether it is worth keeping.
+   *
+   * The gate does not own memory. It issues approval credentials, and giving it
+   * a second responsibility is how that one stops being auditable.
+   */
+  onCorrection?: (correction: string, proposed: string) => void;
   /** Initial permission level. Mutable; switchable at runtime. */
   permissionLevel: PermissionLevel;
 }
@@ -49,6 +58,7 @@ export class Gate {
   private readonly ask: AskFn;
   private readonly onBeforeAsk: () => void;
   private readonly onAutoApproved: (summary: string) => void;
+  private readonly onCorrection: (correction: string, proposed: string) => void;
   /**
    * Mutable permission level, switchable at runtime via `/permission`.
    *
@@ -63,6 +73,7 @@ export class Gate {
     this.ask = deps.ask;
     this.onBeforeAsk = deps.onBeforeAsk ?? (() => {});
     this.onAutoApproved = deps.onAutoApproved ?? (() => {});
+    this.onCorrection = deps.onCorrection ?? (() => {});
     this.permissionLevel = deps.permissionLevel;
   }
 
@@ -125,6 +136,13 @@ export class Gate {
       const result = await askConfirmation(intent, this.ask, decision.strength);
 
       if (result.decision !== 'approved') {
+        // Report the correction before returning. What the user typed here is
+        // the clearest statement of intent the system ever gets — they took the
+        // trouble to override a specific proposal — and until now it was used
+        // once and dropped when the session ended.
+        if (result.correction) {
+          this.onCorrection(result.correction, cardSummary(intent));
+        }
         const correction = result.correction
           ? ` The user typed: "${result.correction}"`
           : '';
@@ -338,4 +356,19 @@ export class Gate {
 function display(value: unknown): string {
   const text = String(value);
   return text.trim() === '' ? '(empty)' : text;
+}
+
+/**
+ * One line describing what the card proposed, for the correction listener.
+ *
+ * A correction is not interpretable on its own — "use the full name" means
+ * nothing without the proposal it rejected — so what was on the card travels
+ * with it. Prefers the model's `purpose`, which is the sentence the user
+ * actually read, and falls back to the mechanics when there is none.
+ */
+function cardSummary(intent: WriteIntent): string {
+  if (intent.purpose?.trim()) return intent.purpose.trim();
+  const target = intent.targetLabel ?? intent.args[1] ?? '?';
+  const after = intent.after !== undefined ? ` → ${display(intent.after)}` : '';
+  return `${intent.verb} ${target}${after}`;
 }

@@ -74,6 +74,24 @@ export interface KernelDeps {
   budget: number;
   minKeepTurns: number;
   charsPerToken: number;
+  /**
+   * Cross-session memory. Optional: without it the loop behaves exactly as
+   * before, which is what the trace fixtures recorded.
+   */
+  memory?: MemoryPort;
+}
+
+/**
+ * What the kernel needs from memory, and nothing more.
+ *
+ * Narrow on purpose. The loop asks "what do you know about this page" and says
+ * "the user corrected me"; it does not know about stores, files, or distillers.
+ */
+export interface MemoryPort {
+  /** Notes that apply to the page the browser is on right now. */
+  recallForCurrentPage(signal?: AbortSignal): Promise<string>;
+  /** Offer a correction for keeping. Implementations decide; failures are theirs to swallow. */
+  observeCorrection(correction: string, proposed: string): void;
 }
 
 export class Kernel {
@@ -86,6 +104,11 @@ export class Kernel {
   ): Promise<TurnResult> {
     session.addUser(instruction);
     let rounds = 0;
+    // Recalled once per turn and reused every round. Recall costs a page read,
+    // so it is not repeated; the notes themselves have to be re-inserted each
+    // round because the view is rebuilt from scratch every time.
+    let memoryInjected = false;
+    let memoryNotes = '';
 
     try {
       while (rounds < this.deps.maxRounds) {
@@ -97,6 +120,36 @@ export class Kernel {
           minKeepTurns: this.deps.minKeepTurns,
           charsPerToken: this.deps.charsPerToken,
         });
+
+        // Recall once the browser is actually somewhere. Before that there is no
+        // origin to key on — the first round is usually the navigation that
+        // creates one — so the notes are fetched from round two onward and then
+        // reused for the rest of the turn.
+        //
+        // They go into the view every round, not just the round they were
+        // fetched: `viewForLlm` builds a fresh array each call, so anything
+        // pushed onto one round's view is gone by the next. Injecting once meant
+        // the notes were present for a single LLM call and absent for the
+        // decision that actually mattered.
+        //
+        // Position is directly after the system prompt, not at the end. What the
+        // user standing instructions are belongs with the other standing
+        // instructions; appended after the whole transcript they read as the
+        // least recent thing in the context.
+        //
+        // Into the view, never into the session: memory is derived state, and
+        // writing it into history would persist it as conversation and feed it
+        // back into itself on the next restore.
+        if (this.deps.memory && rounds > 1) {
+          if (!memoryInjected) {
+            memoryInjected = true;
+            memoryNotes = await this.recall(signal);
+          }
+          if (memoryNotes) {
+            const at = view[0]?.role === 'system' ? 1 : 0;
+            view.splice(at, 0, { role: 'system', content: memoryNotes });
+          }
+        }
 
         const response = await this.deps.llm.chat(view, TOOLS, {
           ...(signal ? { signal } : {}),
@@ -262,6 +315,20 @@ export class Kernel {
         'error',
       );
       return this.stop(session, 'error', rounds);
+    }
+  }
+
+  /**
+   * Notes that apply to the current page, or '' when there are none.
+   *
+   * Never breaks a turn. Memory is an accelerant, not a dependency: if recall
+   * fails the task still runs, exactly as it did before there was memory.
+   */
+  private async recall(signal?: AbortSignal): Promise<string> {
+    try {
+      return await this.deps.memory!.recallForCurrentPage(signal);
+    } catch {
+      return '';
     }
   }
 
