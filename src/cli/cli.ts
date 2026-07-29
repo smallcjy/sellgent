@@ -7,6 +7,7 @@ import type { PermissionLevel } from '../config/config.js';
 import { parsePermissionLevel } from '../config/config.js';
 import { resolveCtrlCAction, type CtrlCState } from '../agent/interrupt.js';
 import { bold, dim, cyan, green, gray, yellow, glyph } from './style.js';
+import { renderBanner } from './banner.js';
 import { Spinner } from './spinner.js';
 import { RawInput } from './rawInput.js';
 import { InputHistory } from './lineEditor.js';
@@ -120,9 +121,12 @@ export class Cli {
     this.spinner.stop();
   };
 
-  async start(kernel: Kernel, session: Session): Promise<void> {
+  async start(kernel: Kernel, session: Session, continuing = false): Promise<void> {
     await this.loadPersistedHistory();
     console.log(this.banner());
+    if (continuing) {
+      console.log(dim(`Continuing the last conversation (${session.turnCount()} turns).\n`));
+    }
 
     const ctrlC: CtrlCState = { running: false, lastCtrlCAt: null };
     this.input.start();
@@ -342,19 +346,8 @@ export class Cli {
         ? [
             `  ${yellow(glyph.bullet)} ${yellow(bold('full-access'))} ${yellow('— ' + description)}`,
           ]
-        : [`  ${gray(glyph.bullet)} ${dim(`${level} — ${description}`)}`];
+        : [`  ${green(glyph.bullet)} ${dim(`${level} — ${description}`)}`];
 
-    return [
-      '',
-      bold(cyan('sellgent')),
-      '',
-      `  ${gray(glyph.bullet)} ${dim('Say what you want in plain language. It will look at the page first.')}`,
-      ...permissionLines,
-      '',
-      dim(`  ${glyph.prompt} Ctrl+C interrupts a running task; press again while idle to exit.`),
-      dim(`  ${glyph.prompt} /permission to change what gets confirmed.`),
-      dim(`  ${glyph.prompt} Type exit / quit to leave.`),
-      '',
-    ].join('\n');
+    return renderBanner(permissionLines);
   }
 }

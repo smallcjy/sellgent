@@ -116,15 +116,11 @@ async function main(): Promise<void> {
       ? Session.restore(systemPrompt(), dropTrailingIncompleteTurn(restored))
       : Session.create(systemPrompt());
 
-  if (restored && restored.length > 0) {
-    console.log(dim(`Continuing the last conversation (${session.turnCount()} turns).`));
-  }
-
   // The browser outlives the process unless we say otherwise: agent-browser
   // keeps a daemon per session, and that daemon holds a Chrome. Nobody closed
   // it, so every run left a daemon and its Chrome behind for good.
   try {
-    await cli.start(kernel, session);
+    await cli.start(kernel, session, restored && restored.length > 0 ? true : false);
   } finally {
     await channel.close();
   }
