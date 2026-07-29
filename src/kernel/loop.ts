@@ -45,7 +45,20 @@ export interface KernelUI {
    * update is skipped (rewriting would clobber unrelated output).
    */
   onProgressDone?(ok: boolean): void;
-  onNotice(message: string): void;
+  /**
+   * Post a notice to the user.
+   *
+   * `kind` shapes the visual weight:
+   * - `'warning'` — intent failure or any unexpected-but-recoverable state.
+   *   Rendered with a yellow ⚠ so it is unmissable; the user needs to act.
+   * - `'error'`   — the turn ended on an unhandled exception. Red ✗.
+   * - `'info'`    — background housekeeping failure (audit log, session save).
+   *   Dim, no icon — worth mentioning, but not worth alarming.
+   *
+   * Default is `'info'` for backward compatibility with callers that have
+   * not yet been updated.
+   */
+  onNotice(message: string, kind?: 'warning' | 'error' | 'info'): void;
 }
 
 export interface KernelDeps {
@@ -160,6 +173,7 @@ export class Kernel {
             if (outcome.verdict.failure === 'intent') {
               this.deps.ui.onNotice(
                 `The page did not end up as approved: ${outcome.verdict.observed}.`,
+                'warning',
               );
             }
           }
@@ -170,6 +184,7 @@ export class Kernel {
       if (isAbortError(error)) return this.stop(session, 'aborted', rounds);
       this.deps.ui.onNotice(
         `This turn stopped on an error: ${error instanceof Error ? error.message : String(error)}`,
+        'error',
       );
       return this.stop(session, 'error', rounds);
     }
@@ -265,7 +280,7 @@ export class Kernel {
             }),
       });
     } catch {
-      this.deps.ui.onNotice('This step could not be written to the audit log.');
+      this.deps.ui.onNotice('This step could not be written to the audit log.', 'info');
     }
   }
 
@@ -281,7 +296,7 @@ export class Kernel {
       try {
         await this.deps.sessionStore.append(pending);
       } catch {
-        this.deps.ui.onNotice('This turn could not be saved to the session file.');
+        this.deps.ui.onNotice('This turn could not be saved to the session file.', 'info');
       }
     }
     return { stopReason, rounds, ...(summary ? { summary } : {}) };

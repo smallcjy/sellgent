@@ -47,6 +47,25 @@ function decodeHistoryLine(line: string): string {
   return line.replace(/\\(n|\\)/g, (_, c: string) => (c === 'n' ? '\n' : '\\'));
 }
 
+/**
+ * Format a notice line with an icon sized to its importance.
+ *
+ * - warning: yellow ⚠  — intent failure; the user needs to act on this
+ * - error:   red ✗     — turn ended on an unhandled exception
+ * - info:    dim text  — background housekeeping (audit log, session save)
+ */
+function renderNotice(message: string, kind: 'warning' | 'error' | 'info'): string {
+  switch (kind) {
+    case 'warning':
+      return `\n${yellow(glyph.warn + '  ' + message)}`;
+    case 'error':
+      return `\n${red('✗  ' + message)}`;
+    case 'info':
+    default:
+      return `\n${dim(message)}`;
+  }
+}
+
 /** Ordered least to most permissive, so "is this a loosening" is a comparison. */
 const LEVEL_ORDER: readonly PermissionLevel[] = [
   'default',
@@ -135,10 +154,11 @@ export class Cli {
         stdout.write(`\x1b[1A\r\x1b[2K${icon} ${text}\n`);
         this.spinner.start('Working');
       },
-      onNotice: (message) => {
+      onNotice: (message, kind = 'info') => {
         this.spinner.stop();
         this.lastProgressText = null;
-        console.log(dim(`\n${message}`));
+        const line = renderNotice(message, kind);
+        console.log(line);
       },
     };
   }
