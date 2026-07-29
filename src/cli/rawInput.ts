@@ -143,13 +143,15 @@ export class RawInput {
         }
         if (k === 'return' || k === 'enter') {
           // Backslash at line-end: universal fallback for inserting a hard newline.
-          // Most terminals can't distinguish Shift+Enter from plain Enter in raw mode;
-          // this gives everyone a reliable path that requires nothing from the terminal.
           if (state.buffer.endsWith('\\')) {
             state = insert(backspace(state), '\n');
             draw();
             return;
           }
+          // Empty Enter: ignore — don't commit the box, don't draw a new one.
+          // Before this guard, each empty Enter would leave a blank box on screen
+          // and immediately draw another one below it.
+          if (state.buffer === '') return;
           finish({ kind: 'line', value: state.buffer });
           return;
         }
