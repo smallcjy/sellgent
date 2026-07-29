@@ -343,7 +343,10 @@ export class Cli {
    * failed, state unknown" is the one thing this must never print.
    */
   private report(stopReason: string, summary?: string): void {
-    if (summary) console.log('\n' + summary);
+    // When the model answered in prose, the kernel hands that same text back as
+    // the summary — but it already reached the screen through onTextDelta. Only
+    // print it here if nothing was streamed (i.e. it came from `finish`).
+    if (summary && !this.streamed) console.log('\n' + summary);
     switch (stopReason) {
       case 'blocked':
         if (!summary) console.log(dim('\nThis stopped before finishing.'));
