@@ -31,6 +31,22 @@ import { InputHistory } from './lineEditor.js';
 /** How many history lines to recall, so the file cannot slow startup forever. */
 const MAX_PERSISTED_HISTORY_LINES = 100;
 
+/**
+ * Encode one history entry for the file: escape `\` then `\n` so that
+ * multi-line inputs survive being stored as a single file line.
+ */
+function encodeHistoryLine(line: string): string {
+  return line.replace(/\\/g, '\\\\').replace(/\n/g, '\\n');
+}
+
+/**
+ * Decode one file line back to the original input, reversing encodeHistoryLine.
+ * Handles `\\n` → literal `\n` (not a newline) and `\\\\` → `\\`.
+ */
+function decodeHistoryLine(line: string): string {
+  return line.replace(/\\(n|\\)/g, (_, c: string) => (c === 'n' ? '\n' : '\\'));
+}
+
 /** Ordered least to most permissive, so "is this a loosening" is a comparison. */
 const LEVEL_ORDER: readonly PermissionLevel[] = [
   'default',
@@ -315,7 +331,7 @@ export class Cli {
     }
     const lines = raw
       .split('\n')
-      .map((l) => l.trim())
+      .map((l) => decodeHistoryLine(l.trim()))
       .filter((l) => l !== '')
       .slice(-MAX_PERSISTED_HISTORY_LINES);
     this.history.load(lines.reverse());
@@ -327,7 +343,7 @@ export class Cli {
       await mkdir(dirname(this.historyFile), { recursive: true });
       await appendFile(
         this.historyFile,
-        this.newInputLines.map((l) => l + '\n').join(''),
+        this.newInputLines.map((l) => encodeHistoryLine(l) + '\n').join(''),
         'utf-8',
       );
     } catch {

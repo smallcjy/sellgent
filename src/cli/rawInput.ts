@@ -29,10 +29,12 @@ import {
   end,
   killToStart,
   setLine,
+  moveUp,
+  moveDown,
   type LineState,
   type InputHistory,
 } from './lineEditor.js';
-import { renderInputBox, renderInline } from './boxInput.js';
+import { renderInputBox, renderInline, boxDims } from './boxInput.js';
 
 /** 一次行读取的结果。 */
 export type ReadResult =
@@ -140,6 +142,14 @@ export class RawInput {
           return finish({ kind: 'interrupt' });
         }
         if (k === 'return' || k === 'enter') {
+          // Backslash at line-end: universal fallback for inserting a hard newline.
+          // Most terminals can't distinguish Shift+Enter from plain Enter in raw mode;
+          // this gives everyone a reliable path that requires nothing from the terminal.
+          if (state.buffer.endsWith('\\')) {
+            state = insert(backspace(state), '\n');
+            draw();
+            return;
+          }
           finish({ kind: 'line', value: state.buffer });
           return;
         }
@@ -152,6 +162,12 @@ export class RawInput {
           state = home(state);
         } else if (key?.ctrl && key.name === 'e') {
           state = end(state);
+        } else if (key?.ctrl && key.name === 'j') {
+          // Ctrl+J — primary newline key: keeps Enter reserved for submit.
+          state = insert(state, '\n');
+        } else if (key?.meta && (k === 'return' || k === 'enter')) {
+          // Alt+Enter — works in most terminals (sends \x1b\r in raw mode).
+          state = insert(state, '\n');
         } else if (k === 'backspace') {
           state = backspace(state);
         } else if (k === 'delete') {
@@ -165,9 +181,15 @@ export class RawInput {
         } else if (k === 'end') {
           state = end(state);
         } else if (k === 'up') {
-          state = setLine(history.prev(state.buffer));
+          // In a multi-row buffer navigate between rows first; fall through to
+          // history only when already on the first row.
+          const tw = Math.max(1, boxDims(stdout.columns ?? 80).innerWidth - 2);
+          const moved = moveUp(state, tw);
+          state = moved !== null ? moved : setLine(history.prev(state.buffer));
         } else if (k === 'down') {
-          state = setLine(history.next(state.buffer));
+          const tw = Math.max(1, boxDims(stdout.columns ?? 80).innerWidth - 2);
+          const moved = moveDown(state, tw);
+          state = moved !== null ? moved : setLine(history.next(state.buffer));
         } else if (isPrintable(str, key)) {
           state = insert(state, str);
         } else {

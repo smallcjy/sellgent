@@ -148,6 +148,48 @@ export function cursorAt(
 }
 
 /**
+ * Buffer index at or before the given visual column within a row range.
+ * Used to re-map "same column, adjacent row" back to a cursor position when
+ * the user presses ↑/↓ inside a multi-row buffer.
+ */
+function colToIndex(buffer: string, rowStart: number, rowEnd: number, targetCol: number): number {
+  let col = 0;
+  let i = rowStart;
+  while (i < rowEnd) {
+    const cp = String.fromCodePoint(buffer.codePointAt(i) ?? 0);
+    const w = charWidth(cp);
+    if (col + w > targetCol) break; // next char overshoots; stay here
+    col += w;
+    i += cp.length;
+  }
+  return i;
+}
+
+/**
+ * Move cursor up one visual row, keeping the same column.
+ * Returns null when already on the first row — caller decides (history nav).
+ */
+export function moveUp(state: LineState, textWidth: number): LineState | null {
+  const rows = layout(state.buffer, textWidth);
+  const { row, col } = cursorAt(state.buffer, state.cursor, rows);
+  if (row === 0) return null;
+  const prev = rows[row - 1];
+  return { ...state, cursor: colToIndex(state.buffer, prev.start, prev.end, col) };
+}
+
+/**
+ * Move cursor down one visual row, keeping the same column.
+ * Returns null when already on the last row — caller decides (history nav).
+ */
+export function moveDown(state: LineState, textWidth: number): LineState | null {
+  const rows = layout(state.buffer, textWidth);
+  const { row, col } = cursorAt(state.buffer, state.cursor, rows);
+  if (row === rows.length - 1) return null;
+  const next = rows[row + 1];
+  return { ...state, cursor: colToIndex(state.buffer, next.start, next.end, col) };
+}
+
+/**
  * 跨重启输入历史 + 上下键导航。约定与 readline 一致：内部数组「index 0 = 最新」。
  * 导航语义：未导航时 navIndex = -1（显示用户当前草稿）；↑ 进入历史更旧方向，↓ 回到草稿。
  * 纯状态机——不做任何 I/O（落盘 / 读文件在 CLI 层）。
