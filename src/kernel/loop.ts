@@ -9,6 +9,7 @@ import type { Gate } from '../gate/gate.js';
 import { isAbortError } from '../agent/interrupt.js';
 import { renderVerdict } from './judge.js';
 import { BROWSER_TOOL_NAME, FINISH_TOOL_NAME, TOOLS } from './tools.js';
+import { classify } from '../channel/verbs.js';
 
 /**
  * The kernel loop: observe → decide → act → observe → judge.
@@ -108,6 +109,80 @@ export class Kernel {
         // already has their answer on screen.
         if (response.toolCalls.length === 0) {
           return this.stop(session, 'done', rounds, response.text ?? undefined);
+        }
+
+        // Concurrent reads — when every call in this response is a browser read,
+        // run them in parallel instead of in sequence. Reads are independent: each
+        // spawns its own subprocess against the same session, and reading does not
+        // change page state, so no ordering contract exists between them.
+        //
+        // The fast path requires all calls to be browser reads; the single-call
+        // common case falls through to the sequential loop below (same semantics,
+        // no overhead). Mixed batches (any write, finish, or error) also fall
+        // through — writes need the gate's sequential card-and-credential flow and
+        // cannot be parallelised.
+        if (response.toolCalls.length > 1) {
+          const reads: {
+            call: (typeof response.toolCalls)[number];
+            command: string[];
+            purpose: string;
+          }[] = [];
+          let allReads = true;
+
+          for (const call of response.toolCalls) {
+            if (call.name !== BROWSER_TOOL_NAME) {
+              allReads = false;
+              break;
+            }
+            const p = parseBrowserCall(call.rawArguments);
+            if (!p.ok) {
+              allReads = false;
+              break;
+            }
+            if (classify(p.command) !== 'read') {
+              allReads = false;
+              break;
+            }
+            reads.push({ call, command: p.command, purpose: p.purpose });
+          }
+
+          if (allReads) {
+            const settled = await Promise.all(
+              reads.map(async ({ call, command, purpose }) => {
+                this.deps.ui.onProgress(purpose, command);
+                const outcome = await this.deps.channel.read(command, signal);
+                const ok =
+                  outcome.kind === 'ran' && (outcome.verdict == null || outcome.verdict.ok);
+                this.deps.ui.onProgressDone?.(ok);
+                return { call, command, purpose, outcome };
+              }),
+            );
+
+            for (const { call, command, purpose, outcome } of settled) {
+              await this.record({ command, purpose }, outcome, instruction);
+              session.addToolResult(
+                call.id,
+                outcome.kind === 'refused'
+                  ? outcome.message
+                  : [
+                      renderResult(outcome.result),
+                      outcome.verdict ? renderVerdict(outcome.verdict) : '',
+                    ]
+                      .filter(Boolean)
+                      .join('\n\n'),
+              );
+              if (outcome.kind === 'ran' && outcome.verdict?.ok === false) {
+                if (outcome.verdict.failure === 'intent') {
+                  this.deps.ui.onNotice(
+                    `The page did not end up as approved: ${outcome.verdict.observed}.`,
+                    'warning',
+                  );
+                }
+              }
+            }
+
+            continue; // All results added; fetch the next LLM response.
+          }
         }
 
         for (const call of response.toolCalls) {
