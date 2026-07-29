@@ -1,6 +1,6 @@
 import type { SensitivityVerdict } from './sensitivity.js';
 import { describeSensitivity } from './sensitivity.js';
-import { visibleWidth } from '../cli/style.js';
+import { visibleWidth, bold, dim, yellow, gray, cyan, glyph } from '../cli/style.js';
 
 /**
  * What the gate knows about the pending write before asking the user.
@@ -83,11 +83,14 @@ export async function askConfirmation(
 ): Promise<ConfirmationResult> {
   process.stdout.write('\n' + renderCard(intent, strength) + '\n');
 
+  const sensitive = strength === 'strong';
+  const promptIcon = sensitive ? yellow(glyph.warn + ' ') : dim(glyph.prompt + ' ');
+
   const answer = (
     await ask(
-      strength === 'strong'
-        ? `  Type "${STRONG_CONFIRM_WORD}" to proceed: `
-        : '  Approve? [y/N] ',
+      sensitive
+        ? `  ${promptIcon}Type "${STRONG_CONFIRM_WORD}" to proceed: `
+        : `  ${promptIcon}Approve? [y/N] `,
     )
   ).trim();
 
@@ -97,14 +100,12 @@ export async function askConfirmation(
       : answer.toLowerCase() === 'y';
 
   if (approved) {
-    process.stdout.write('  Approved.\n');
+    process.stdout.write(dim('  Approved.\n'));
     return { decision: 'approved' };
   }
 
-  process.stdout.write('  Not approved.\n');
+  process.stdout.write(dim('  Not approved.\n'));
 
-  // A bare "n" is a refusal, not a correction. Anything longer is the user
-  // telling the model what to do differently, and that belongs in the transcript.
   const correction = isCorrection(answer, strength) ? answer : undefined;
   return { decision: 'rejected', ...(correction ? { correction } : {}) };
 }
@@ -124,81 +125,87 @@ function isCorrection(answer: string, strength: ConfirmStrength): boolean {
 /**
  * Render the confirmation card as a terminal string.
  *
- * Example:
- *   ┌─ Confirmation required ──────────────────────────────────┐
- *   │  Change the price of the iPhone 15 Pro to 5499           │
- *   │                                                          │
- *   │  Action   fill                                           │
- *   │  Target   Price                                          │
- *   │  Change   5999  →  5499                                  │
- *   └──────────────────────────────────────────────────────────┘
+ * Visual language:
+ * - ordinary write  → gray border, dim label text, cyan "after" value
+ * - sensitive/strong → yellow border throughout, bolded purpose line
+ * - before → after  → dim(before)  →  bold(after)  so the eye goes to what changes
+ * - purpose sentence → bold, above the table, separated by a blank row
  */
 function renderCard(intent: WriteIntent, strength: ConfirmStrength): string {
-  const rows: [string, string][] = [['Action', intent.verb]];
+  const sensitive = strength === 'strong';
+  // Border colorizer: yellow for sensitive ops so the card is unmissable,
+  // gray for ordinary ops so it reads as "routine but requires attention".
+  const border = sensitive ? yellow : gray;
 
+  const rows: [string, string][] = [['Action', intent.verb]];
   rows.push(['Target', intent.targetLabel ?? intent.args[1] ?? '(unspecified)']);
 
-  // An empty string is a real observation — the field is blank — so it is shown
-  // as "(empty)" rather than as a row with nothing after the label, which reads
-  // like the card failed to fill it in.
   const hasBefore = intent.before !== undefined && intent.before !== null;
   const hasAfter = intent.after !== undefined && intent.after !== null;
 
   if (hasBefore && hasAfter) {
-    // One row, because what the user judges is the transition, not two values.
-    rows.push(['Change', `${display(intent.before)}  →  ${display(intent.after)}`]);
+    // dim the current value, highlight the new one — the eye should land on the change.
+    const changeRow = dim(display(intent.before)) + '  ' + glyph.arrow + '  ' + cyan(bold(display(intent.after)));
+    rows.push(['Change', changeRow]);
   } else if (hasAfter) {
-    rows.push(['Sets', display(intent.after)]);
+    rows.push(['Sets', cyan(bold(display(intent.after)))]);
   } else if (hasBefore) {
-    rows.push(['Currently', display(intent.before)]);
+    rows.push(['Currently', dim(display(intent.before))]);
   }
 
   if (!hasAfter) {
-    // No value to set: show any arguments beyond the target, which is already
-    // on its own row. Repeating the target as "Args" told the user nothing.
     const extra = intent.args.slice(2).join(' ');
     if (extra) rows.push(['Args', extra]);
   }
 
-  // Why this one is being asked harder than the others. Without it a strong
-  // confirmation is just a card that suddenly wants more typing.
   if (intent.sensitivity?.level === 'sensitive' && intent.sensitivity.reason) {
-    rows.push(['Why', describeSensitivity(intent.sensitivity.reason)]);
+    rows.push([sensitive ? yellow('Why') : 'Why', describeSensitivity(intent.sensitivity.reason)]);
   }
 
-  const title =
-    strength === 'strong' ? 'Strong confirmation required' : 'Confirmation required';
+  const title = sensitive ? yellow('Strong confirmation required') : 'Confirmation required';
+  const titlePlain = sensitive ? 'Strong confirmation required' : 'Confirmation required';
 
-  // Widths are measured in terminal columns, not characters. A CJK label or a
-  // Chinese purpose line occupies two columns per character, and padding by
-  // `.length` would leave the right border ragged on exactly the pages this
-  // product is aimed at.
   const labelWidth = Math.max(...rows.map(([l]) => visibleWidth(l)));
+  // Labels are dim; values keep their own colouring (set above per row).
   const cells = rows.map(
-    ([label, value]) => label + ' '.repeat(labelWidth - visibleWidth(label)) + '   ' + value,
+    ([label, value]) =>
+      dim(label + ' '.repeat(labelWidth - visibleWidth(label))) + '   ' + value,
   );
-  const purposeLines = intent.purpose ? wrap(intent.purpose.trim(), 64) : [];
 
+  // Purpose sentence: bold and above the table so it reads first.
+  const purposeLines = intent.purpose
+    ? wrap(intent.purpose.trim(), 64).map((l) => bold(l))
+    : [];
+
+  // Content width is computed from visible (uncoloured) strings to avoid
+  // ANSI escape lengths inflating the measurement.
+  const plainCells = rows.map(
+    ([label, value]) => label + ' '.repeat(labelWidth - visibleWidth(label)) + '   ' + visibleWidth(value),
+  );
   const contentWidth = Math.max(
-    ...cells.map(visibleWidth),
-    ...purposeLines.map(visibleWidth),
-    visibleWidth(title) + 2,
+    ...cells.map((c) => visibleWidth(c)),
+    ...(intent.purpose ? wrap(intent.purpose.trim(), 64).map(visibleWidth) : [0]),
+    visibleWidth(titlePlain) + 2,
   );
 
-  const top = `┌─ ${title} ` + '─'.repeat(Math.max(1, contentWidth - visibleWidth(title))) + '┐';
-  const bodyWidth = visibleWidth(top) - 4; // inside the border, minus the two-space pad
-  const bot = '└' + '─'.repeat(visibleWidth(top) - 2) + '┘';
+  const hRule = '─';
+  const top =
+    border('┌─ ') +
+    title +
+    border(' ' + hRule.repeat(Math.max(1, contentWidth - visibleWidth(titlePlain))) + '┐');
+  const bodyWidth = visibleWidth('┌─ ' + titlePlain + ' ' + hRule.repeat(Math.max(1, contentWidth - visibleWidth(titlePlain))) + '┐') - 4;
+  const bot = border('└' + hRule.repeat(visibleWidth('┌─ ' + titlePlain + ' ' + hRule.repeat(Math.max(1, contentWidth - visibleWidth(titlePlain))) + '┐') - 2) + '┘');
 
   const lines: string[] = [];
-  for (const line of purposeLines) lines.push(pad(line, bodyWidth));
-  if (purposeLines.length > 0) lines.push(pad('', bodyWidth));
-  for (const cell of cells) lines.push(pad(cell, bodyWidth));
+  for (const line of purposeLines) lines.push(padBorder(line, bodyWidth, border));
+  if (purposeLines.length > 0) lines.push(padBorder('', bodyWidth, border));
+  for (const cell of cells) lines.push(padBorder(cell, bodyWidth, border));
 
   return [top, ...lines, bot].join('\n');
 }
 
-function pad(cell: string, bodyWidth: number): string {
-  return '│  ' + cell + ' '.repeat(Math.max(0, bodyWidth - visibleWidth(cell))) + '│';
+function padBorder(cell: string, bodyWidth: number, border: (s: string) => string): string {
+  return border('│') + '  ' + cell + ' '.repeat(Math.max(0, bodyWidth - visibleWidth(cell))) + border('│');
 }
 
 /** A blank value is a fact about the field, not a missing row. */
