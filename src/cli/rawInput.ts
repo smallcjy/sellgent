@@ -141,13 +141,17 @@ export class RawInput {
           // 收尾时保留当前已输入内容的框，光标移到框底之下另起一行。
           return finish({ kind: 'interrupt' });
         }
-        if (k === 'return' || k === 'enter') {
-          // Backslash at line-end: universal fallback for inserting a hard newline.
-          if (state.buffer.endsWith('\\')) {
-            state = insert(backspace(state), '\n');
-            draw();
-            return;
-          }
+        // Enter submits; Shift+Enter inserts a newline. The two are separable
+        // because they arrive as different bytes: Enter is CR (\r → 'return'),
+        // Shift+Enter is LF (\n → 'enter'). Ctrl+J sends the same LF, so it
+        // works as a newline too — that is a consequence of the encoding, not a
+        // second binding, and cannot be told apart here.
+        if (k === 'enter') {
+          state = insert(state, '\n');
+          draw();
+          return;
+        }
+        if (k === 'return') {
           // Empty Enter: ignore — don't commit the box, don't draw a new one.
           // Before this guard, each empty Enter would leave a blank box on screen
           // and immediately draw another one below it.
@@ -164,12 +168,6 @@ export class RawInput {
           state = home(state);
         } else if (key?.ctrl && key.name === 'e') {
           state = end(state);
-        } else if (key?.ctrl && key.name === 'j') {
-          // Ctrl+J — primary newline key: keeps Enter reserved for submit.
-          state = insert(state, '\n');
-        } else if (key?.meta && (k === 'return' || k === 'enter')) {
-          // Alt+Enter — works in most terminals (sends \x1b\r in raw mode).
-          state = insert(state, '\n');
         } else if (k === 'backspace') {
           state = backspace(state);
         } else if (k === 'delete') {
