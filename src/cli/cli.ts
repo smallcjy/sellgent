@@ -6,7 +6,7 @@ import type { Kernel, KernelUI } from '../kernel/loop.js';
 import type { PermissionLevel } from '../config/config.js';
 import { parsePermissionLevel } from '../config/config.js';
 import { resolveCtrlCAction, type CtrlCState } from '../agent/interrupt.js';
-import { bold, dim, cyan, green, gray, yellow, glyph } from './style.js';
+import { bold, dim, cyan, green, gray, yellow, red, glyph } from './style.js';
 import { renderBanner } from './banner.js';
 import { Spinner } from './spinner.js';
 import { RawInput } from './rawInput.js';
@@ -76,6 +76,12 @@ export class Cli {
   private controller: AbortController | null = null;
   /** Lines typed this session, appended on exit. */
   private newInputLines: string[] = [];
+  /**
+   * Text of the last progress line, without its leading glyph (stored so
+   * onProgressDone can reprint the whole line with a different icon).
+   * Null when no progress line is pending rewrite.
+   */
+  private lastProgressText: string | null = null;
 
   /**
    * @param exitWindowMs Double-press window for Ctrl-C to exit, in ms.
@@ -98,10 +104,12 @@ export class Cli {
    * watching a task run wants to know it is moving, not to read a snapshot.
    */
   buildUI(): KernelUI {
+    const isTTY = Boolean(stdout.isTTY);
     return {
       onTextDelta: (delta) => {
         if (!this.streamed) {
           this.spinner.stop();
+          this.lastProgressText = null;
           stdout.write('\n' + bold(cyan('Assistant')) + dim(' › '));
           this.streamed = true;
         }
@@ -109,11 +117,27 @@ export class Cli {
       },
       onProgress: (purpose, command) => {
         this.spinner.stop();
-        console.log(`\n${green(glyph.toolCall)} ${purpose}${dim(`  ${command[0]}`)}`);
+        this.lastProgressText = null;
+        const text = `${purpose}${dim(`  ${command[0]}`)}`;
+        // console.log adds a trailing \n, so the spinner starts on the line below.
+        console.log(`\n${green(glyph.toolCall)} ${text}`);
+        this.lastProgressText = text;
+        this.spinner.start('Working');
+      },
+      onProgressDone: (ok: boolean) => {
+        const text = this.lastProgressText;
+        this.lastProgressText = null;
+        if (!isTTY || text === null) return;
+        this.spinner.stop();
+        // spinner.stop() cleared its line and parked the cursor at col 0
+        // of the line below the progress line. Move up, rewrite, come back.
+        const icon = ok ? green('✓') : red('✗');
+        stdout.write(`\x1b[1A\r\x1b[2K${icon} ${text}\n`);
         this.spinner.start('Working');
       },
       onNotice: (message) => {
         this.spinner.stop();
+        this.lastProgressText = null;
         console.log(dim(`\n${message}`));
       },
     };

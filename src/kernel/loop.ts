@@ -38,6 +38,13 @@ export interface KernelUI {
   onTextDelta(delta: string): void;
   /** One line of progress. The detail stays in the audit log. */
   onProgress(purpose: string, command: readonly string[]): void;
+  /**
+   * Optional: called after a tool completes, so the progress line can update
+   * from ⏺ to ✓ (success) or ✗ (failure). Only fires when the line is still
+   * the last thing printed — if a confirmation card or notice interrupted, the
+   * update is skipped (rewriting would clobber unrelated output).
+   */
+  onProgressDone?(ok: boolean): void;
   onNotice(message: string): void;
 }
 
@@ -113,12 +120,6 @@ export class Kernel {
 
           this.deps.ui.onProgress(parsed.purpose, parsed.command);
 
-          // Route through channel.read first. Reads and meta-commands resolve
-          // there. Writes come back as 'write_needs_approval' and are handed
-          // to the gate, which asks the user when the permission level says to.
-          //
-          // `purpose` goes with it: the card is the only place the user is asked,
-          // so the model's own sentence about what it is doing has to reach it.
           let outcome = await this.deps.channel.read(parsed.command, signal);
           if (outcome.kind === 'refused' && outcome.reason === 'write_needs_approval') {
             outcome = await this.deps.gate.requestWrite(
@@ -127,6 +128,10 @@ export class Kernel {
               signal,
             );
           }
+
+          // Signal completion so the progress line can update its glyph.
+          const ok = outcome.kind === 'ran' && (outcome.verdict == null || outcome.verdict.ok);
+          this.deps.ui.onProgressDone?.(ok);
 
           await this.record(parsed, outcome, instruction);
 
