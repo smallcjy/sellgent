@@ -9,6 +9,8 @@
  * 约束：纯呈现层——不触 store、不改确认强度、不参与写通路控制流。
  */
 
+import { charWidth, visibleWidth } from './style.js';
+
 /** 单行编辑状态：缓冲区文本 + 光标在文本中的下标（0..buffer.length）。 */
 export interface LineState {
   readonly buffer: string;
@@ -60,24 +62,89 @@ export const setLine = (text: string): LineState => ({
   cursor: text.length,
 });
 
+// ── 折行布局（纵向）─────────────────────────────────────────────────────────
+// 取代了原先的横向滚动窗口。横向滚动把长指令的开头滚出左边界，用户看不见自己
+// 打过的字；而 buffer 里的 `\n`（粘贴多行文本时必然出现）在单行渲染下会把闭合
+// 框的右边框顶到下一行去。两件事的解法是同一个：把 buffer 铺成若干可视行。
+
 /**
- * 可视窗口计算（横向滚动）：文本超出可视宽 `width` 时，取一个含光标的窗口切片，
- * 使光标始终可见。返回窗口内可视文本与光标在窗口内的列偏移（纯函数，供渲染定位）。
- * 约定 width >= 1。短文本（<= width）不滚动，start=0。
+ * 一个可视行（buffer 的一段）。
+ *
+ * `hardBreak` 区分「这行是被 `\n` 结束的」和「这行是按列折断的」。光标定位要靠它：
+ * 软折断的行尾和下一行行首是**同一个 buffer 下标**，光标该落在下一行行首（否则
+ * 打满一行后光标会停在右边框上，看着像卡住了）；硬折断的行尾则是它自己的位置。
  */
-export function windowView(
+export interface VisualRow {
+  /** 本行文本在 buffer 中的起始下标（含）。 */
+  readonly start: number;
+  /** 本行文本在 buffer 中的结束下标（不含）。不含结尾的 `\n`。 */
+  readonly end: number;
+  /** 本行是否由一个 `\n` 结束（该 `\n` 位于 end 处，不计入本行文本）。 */
+  readonly hardBreak: boolean;
+}
+
+/**
+ * 把 buffer 按可视宽 `width` 铺成若干可视行：`\n` 硬折断，超宽按列硬折断。
+ *
+ * 按列断而非按词断：输入框是动态编辑的，按词断会让光标在打到词中间时来回跳。
+ * 宽字符（CJK 占 2 列）不会被劈开 —— 放不下就整个挪到下一行。
+ * 恒返回至少一行（空 buffer → 一个空行），渲染方不必特判。
+ */
+export function layout(buffer: string, width: number): VisualRow[] {
+  const w = Math.max(1, width);
+  const rows: VisualRow[] = [];
+  let start = 0;
+  let col = 0;
+
+  for (let i = 0; i < buffer.length; ) {
+    const ch = buffer[i];
+    if (ch === '\n') {
+      rows.push({ start, end: i, hardBreak: true });
+      i += 1;
+      start = i;
+      col = 0;
+      continue;
+    }
+    // 码点可能是代理对（emoji 等）：按码点推进，避免把一个字符劈成两半。
+    const cp = String.fromCodePoint(buffer.codePointAt(i) ?? 0);
+    const cw = charWidth(cp);
+    if (col + cw > w && i > start) {
+      // 放不下且本行非空 → 软折断，本字符留给下一行。
+      rows.push({ start, end: i, hardBreak: false });
+      start = i;
+      col = 0;
+      continue;
+    }
+    col += cw;
+    i += cp.length;
+  }
+
+  rows.push({ start, end: buffer.length, hardBreak: false });
+  return rows;
+}
+
+/**
+ * 光标的二维位置：它在第几个可视行、该行内偏移几列。
+ *
+ * 列是**可见列**（宽字符计 2），不是字符数 —— 否则含中文时光标会错位。
+ */
+export function cursorAt(
   buffer: string,
   cursor: number,
-  width: number,
-): { text: string; cursorCol: number; start: number } {
-  const w = Math.max(1, width);
-  if (buffer.length <= w) {
-    return { text: buffer, cursorCol: cursor, start: 0 };
+  rows: readonly VisualRow[],
+): { row: number; col: number } {
+  const pos = Math.max(0, Math.min(cursor, buffer.length));
+  for (let r = 0; r < rows.length; r++) {
+    const row = rows[r];
+    const last = r === rows.length - 1;
+    // 软折断行的 end 归下一行行首（见 VisualRow.hardBreak）。
+    const ownsEnd = last || row.hardBreak;
+    if (pos < row.end || (pos === row.end && ownsEnd)) {
+      return { row: r, col: visibleWidth(buffer.slice(row.start, pos)) };
+    }
   }
-  // 光标居中式滚动：把光标尽量放窗口中部，两端夹紧到合法范围。
-  let start = cursor - Math.floor(w / 2);
-  start = Math.max(0, Math.min(start, buffer.length - w));
-  return { text: buffer.slice(start, start + w), cursorCol: cursor - start, start };
+  const last = rows[rows.length - 1];
+  return { row: rows.length - 1, col: visibleWidth(buffer.slice(last.start, last.end)) };
 }
 
 /**

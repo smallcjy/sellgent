@@ -47,6 +47,7 @@ export const glyph = {
   warn: '⚠',
   bullet: '•',
   arrow: '→',
+  more: '⋯', // 内容被截断（还有看不见的行）
 } as const;
 
 /** 一条水平分隔线（默认宽度贴合确认预览的既有 50 宽约定）。 */
@@ -89,6 +90,14 @@ export function visibleWidth(s: string): number {
     w += isWide(cp) ? 2 : 1;
   }
   return w;
+}
+
+/**
+ * 单个字符的终端列宽（1 或 2）。布局引擎按列折行时逐字符累加，需要这个粒度 ——
+ * `visibleWidth` 只给整串的和，用它做折行会退化成「先切再量」的试错。
+ */
+export function charWidth(ch: string): number {
+  return isWide(ch.codePointAt(0) ?? 0) ? 2 : 1;
 }
 
 /** 是否为占 2 列的宽字符（CJK 统一表意 / 全角 / 假名 / 韩文 / CJK 标点等常见区间）。 */

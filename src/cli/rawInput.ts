@@ -112,18 +112,20 @@ export class RawInput {
     if (!this.tty) return this.readFallback(`› `);
     return new Promise<ReadResult>((resolve) => {
       let state = emptyLine();
-      let lineCount = 0; // 上次绘制占用的物理行数（用于重绘时上移清除）
+      let lineCount = 0; // 上次绘制占用的物理行数（用于重绘时清除旧块）
+      let cursorLine = 0; // 上次绘制后光标停在块内第几行（0 基）
 
       const draw = (): void => {
         const r = renderInputBox(state, stdout.columns ?? 80);
-        stdout.write(composeRedraw(r.lines, r.cursorLine, r.cursorCol, lineCount));
+        stdout.write(composeRedraw(r.lines, r.cursorLine, r.cursorCol, cursorLine, lineCount));
         lineCount = r.lines.length;
+        cursorLine = r.cursorLine;
       };
 
       const finish = (result: ReadResult): void => {
         this.active = null;
         // 光标移到框底之下另起一行，保留已绘制的框（连同已提交文字）。
-        stdout.write(moveBelow(lineCount, /*fromLine*/ 1) + '\n');
+        stdout.write(moveBelow(lineCount, cursorLine) + '\n');
         resolve(result);
       };
 
@@ -283,36 +285,42 @@ function isPrintable(str: string, key: KeyInfo): boolean {
 }
 
 /**
- * 组装一次「整块重绘」的输出串（display-only）：先把光标从上次内容行移回块顶并清屏向下，
- * 再打印新行，最后把光标定位到目标行/列。首次绘制（prevLineCount=0）不做上移。
+ * 组装一次「整块重绘」的输出串（display-only）：先把光标从上次停留的行移回块顶并清屏
+ * 向下，再打印新行，最后把光标定位到目标行/列。首次绘制（prevLineCount=0）不做上移。
+ *
+ * `prevCursorLine` 必须由调用方记账，不能假设。框的高度随内容变化（折行 / `\n`），
+ * 光标也不再恒在第 1 行；写死 `\x1b[1A` 会在框长高后把上一块的残影留在屏幕上。
+ *
  * @param lines 待打印的可视行。
  * @param cursorLine 目标光标所在行下标（0 基）。
  * @param cursorCol 目标光标列（0 基可见列）。
- * @param prevLineCount 上次绘制的行数；>0 表示重绘（需先回到块顶）。约定上次光标停在第 1 行（内容行）。
+ * @param prevCursorLine 上次绘制后光标停在块内的行下标（0 基）。
+ * @param prevLineCount 上次绘制的行数；>0 表示重绘（需先回到块顶）。
  */
 function composeRedraw(
   lines: string[],
   cursorLine: number,
   cursorCol: number,
+  prevCursorLine: number,
   prevLineCount: number,
 ): string {
   let out = '';
-  if (prevLineCount > 0) {
-    // 上次光标停在内容行（renderInputBox 恒返回 cursorLine=1）；上移到块顶（第 0 行）回首列。
-    out += `\x1b[1A\r`;
+  if (prevLineCount > 0 && prevCursorLine > 0) {
+    // 回到块顶（第 0 行）首列。上移的是「相对行数」，终端即使滚动过也仍然成立。
+    out += `\x1b[${prevCursorLine}A`;
   }
-  out += `\x1b[0J`; // 清除光标及其下方，去掉旧块残影
+  out += `\r`;
+  out += `\x1b[0J`; // 清除光标及其下方，去掉旧块残影（框变矮时靠这一句擦净）
   out += lines.join('\n');
   // 打印后光标在末行行尾；上移到目标行、回首列、右移到目标列。
-  const lastLine = lines.length - 1;
-  const up = lastLine - cursorLine;
+  const up = lines.length - 1 - cursorLine;
   if (up > 0) out += `\x1b[${up}A`;
   out += `\r`;
   if (cursorCol > 0) out += `\x1b[${cursorCol}C`;
   return out;
 }
 
-/** 提交时把光标从内容行(fromLine)移到块底之下（供另起新行）。 */
+/** 提交时把光标从 `fromLine` 移到块底之下（供另起新行）。 */
 function moveBelow(lineCount: number, fromLine: number): string {
   const down = lineCount - 1 - fromLine;
   return down > 0 ? `\x1b[${down}B\r` : `\r`;
