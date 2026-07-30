@@ -11,6 +11,7 @@ import { renderBanner } from './banner.js';
 import { Spinner } from './spinner.js';
 import { RawInput } from './rawInput.js';
 import { InputHistory } from './lineEditor.js';
+import type { MemoryStore } from '../memory/memoryStore.js';
 
 /**
  * The terminal surface: one conversation, nothing else.
@@ -109,11 +110,14 @@ export class Cli {
    *   must be gitignored.
    * @param permissions Permission level controller. Required for the
    *   `/permission` command and the banner.
+   * @param memory Memory store for cross-session recall. Required for the
+   *   `/memory` command.
    */
   constructor(
     private readonly exitWindowMs: number = 1000,
     private readonly historyFile?: string,
     private readonly permissions?: PermissionControl,
+    private readonly memory?: MemoryStore,
   ) {}
 
   /**
@@ -224,11 +228,15 @@ export class Cli {
         }
         ctrlC.lastCtrlCAt = null;
 
-        // The one command: /permission. It cannot be a conversational request
-        // because the agent is what it constrains — asking the model to widen
-        // its own permissions is not safe to honour.
+        // Slash commands: /permission and /memory. These cannot be conversational
+        // requests: /permission because the agent is what it constrains, /memory
+        // because the user must be able to see and delete what was stored.
         if (instruction.startsWith('/permission')) {
           await this.handlePermission(instruction);
+          continue;
+        }
+        if (instruction.startsWith('/memory')) {
+          await this.handleMemory(instruction);
           continue;
         }
 
@@ -334,6 +342,76 @@ export class Cli {
     }
     lines.push('', dim('  Change it with /permission <level>.'), '');
     return lines.join('\n');
+  }
+
+  /**
+   * `/memory` — list or delete stored memories.
+   *
+   * Subcommands:
+   * - `/memory list` (default) — show all memories, newest first
+   * - `/memory forget <id>` — delete one memory by id
+   */
+  private async handleMemory(instruction: string): Promise<void> {
+    const memory = this.memory;
+    if (!memory) {
+      console.log(dim('\nMemory is not available in this build.'));
+      return;
+    }
+
+    const arg = instruction.slice('/memory'.length).trim();
+
+    // `/memory forget <id>`
+    if (arg.startsWith('forget ')) {
+      const id = arg.slice('forget '.length).trim();
+      if (!id) {
+        console.log(dim('\nUsage: /memory forget <id>'));
+        return;
+      }
+      const deleted = await memory.forget(id);
+      if (deleted) {
+        console.log(dim(`\nForgot memory ${id}.`));
+      } else {
+        console.log(dim(`\nMemory ${id} not found.`));
+      }
+      return;
+    }
+
+    // `/memory list` or just `/memory`
+    if (arg === '' || arg === 'list') {
+      const entries = await memory.all();
+      if (entries.length === 0) {
+        console.log(dim('\nNo memories stored yet.'));
+        return;
+      }
+
+      console.log('');
+      for (const entry of entries) {
+        const kindLabel =
+          entry.kind === 'site_knowledge'
+            ? cyan('site')
+            : entry.account
+              ? gray('strategy')
+              : gray('strategy');
+        const origin = new URL(entry.origin).hostname;
+        const accountSuffix = entry.account ? dim(` · ${entry.account.split(/[/\\]/).pop()}`) : '';
+        const timesSuffix = entry.timesSeen > 1 ? dim(` ×${entry.timesSeen}`) : '';
+
+        console.log(
+          `  ${green(glyph.bullet)} ${dim(entry.id.slice(0, 8))}  ${kindLabel}  ${dim(origin)}${accountSuffix}${timesSuffix}`,
+        );
+        console.log(`    ${entry.text}`);
+        if (entry.trigger) {
+          console.log(dim(`    ← ${entry.trigger}`));
+        }
+        console.log('');
+      }
+      console.log(dim(`  ${entries.length} ${entries.length === 1 ? 'memory' : 'memories'}.`));
+      console.log(dim('  Delete one with /memory forget <id>.\n'));
+      return;
+    }
+
+    // Unknown subcommand
+    console.log(dim('\nUsage: /memory [list] or /memory forget <id>\n'));
   }
 
   /**

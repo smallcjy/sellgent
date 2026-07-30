@@ -45,11 +45,17 @@ async function main(): Promise<void> {
   // because the gate needs its `ask` — and the indirection is right anyway: the
   // terminal surface should not hold the object that issues approval credentials.
   let gate: Gate;
-  const cli = new Cli(config.ctrlCExitWindowMs, config.session.inputHistoryFile, {
-    current: () => gate.getPermissionLevel(),
-    describe: (level) => gate.describeLevel(level),
-    set: (level) => gate.setPermissionLevel(level),
-  });
+  const memoryStore = new JsonlMemoryStore(config.memoryFile);
+  const cli = new Cli(
+    config.ctrlCExitWindowMs,
+    config.session.inputHistoryFile,
+    {
+      current: () => gate.getPermissionLevel(),
+      describe: (level) => gate.describeLevel(level),
+      set: (level) => gate.setPermissionLevel(level),
+    },
+    memoryStore,
+  );
   const ui = cli.buildUI();
 
   const llm = new OpenAiClient({
@@ -93,7 +99,7 @@ async function main(): Promise<void> {
   // it. It only ever adds context and files away corrections — every write still
   // goes through the same gate, and nothing here can approve anything.
   const memory = new MemoryService({
-    store: new JsonlMemoryStore(config.memoryFile),
+    store: memoryStore,
     perception,
     llm,
     account: profile,
