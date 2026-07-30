@@ -23,6 +23,7 @@ import { MemoryService } from './memory/memoryPort.js';
 import { OperationLog } from './logging/operationLog.js';
 import { Cli } from './cli/cli.js';
 import { dim } from './cli/style.js';
+import { setEnv } from './env/writter.js';
 
 async function main(): Promise<void> {
   let config;
@@ -45,6 +46,7 @@ async function main(): Promise<void> {
   // because the gate needs its `ask` — and the indirection is right anyway: the
   // terminal surface should not hold the object that issues approval credentials.
   let gate: Gate;
+  let channel: Channel;
   const memoryStore = new JsonlMemoryStore(config.memoryFile);
   const cli = new Cli(
     config.ctrlCExitWindowMs,
@@ -55,6 +57,21 @@ async function main(): Promise<void> {
       set: (level) => gate.setPermissionLevel(level),
     },
     memoryStore,
+    {
+      current: () => profile,
+      set: (path) => {
+        // Resolve "default" to the actual default path
+        const resolvedPath = path === 'default'
+          ? join(getBaseDir(), '.sellgent', 'chrome-profile')
+          : path;
+
+        profile = resolvedPath;
+        // Update the channel's session profile so it takes effect immediately
+        channel['sessionProfile'] = resolvedPath;
+        // Persist to .env for next startup
+        setEnv('BROWSER_PROFILE_PATH', resolvedPath);
+      },
+    },
   );
   const ui = cli.buildUI();
 
@@ -77,10 +94,10 @@ async function main(): Promise<void> {
   // touches no cookie or history of theirs.
   // The profile is also the account key for memory: it is what decides which
   // login the pages are under, so two profiles on one site are two accounts.
-  const profile =
+  let profile =
     config.browser?.profilePath ?? join(getBaseDir(), '.sellgent', 'chrome-profile');
 
-  const channel = new Channel({
+  channel = new Channel({
     binaryPath: binary.path,
     sessionName: `sellgent-${randomUUID().slice(0, 8)}`,
     timeoutMs: config.browser?.commandTimeout ?? 30_000,

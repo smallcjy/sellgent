@@ -12,6 +12,7 @@ import { Spinner } from './spinner.js';
 import { RawInput } from './rawInput.js';
 import { InputHistory } from './lineEditor.js';
 import type { MemoryStore } from '../memory/memoryStore.js';
+import { setEnv } from '../env/writter.js';
 
 /**
  * The terminal surface: one conversation, nothing else.
@@ -100,6 +101,14 @@ export interface PermissionControl {
   set(level: PermissionLevel): void;
 }
 
+/**
+ * How the CLI reads and changes the browser profile path.
+ */
+export interface ProfileControl {
+  current(): string;
+  set(path: string): void;
+}
+
 export class Cli {
   private readonly input = new RawInput();
   private readonly history = new InputHistory();
@@ -126,12 +135,14 @@ export class Cli {
    *   `/permission` command and the banner.
    * @param memory Memory store for cross-session recall. Required for the
    *   `/memory` command.
+   * @param profile Profile controller. Required for the `/profile` command.
    */
   constructor(
     private readonly exitWindowMs: number = 1000,
     private readonly historyFile?: string,
     private readonly permissions?: PermissionControl,
     private readonly memory?: MemoryStore,
+    private readonly profile?: ProfileControl,
   ) {}
 
   /**
@@ -242,15 +253,20 @@ export class Cli {
         }
         ctrlC.lastCtrlCAt = null;
 
-        // Slash commands: /permission and /memory. These cannot be conversational
+        // Slash commands: /permission, /memory, and /profile. These cannot be conversational
         // requests: /permission because the agent is what it constrains, /memory
-        // because the user must be able to see and delete what was stored.
+        // because the user must be able to see and delete what was stored, /profile
+        // because it persists to .env and affects the next session.
         if (instruction.startsWith('/permission')) {
           await this.handlePermission(instruction);
           continue;
         }
         if (instruction.startsWith('/memory')) {
           await this.handleMemory(instruction);
+          continue;
+        }
+        if (instruction.startsWith('/profile')) {
+          await this.handleProfile(instruction);
           continue;
         }
 
@@ -442,6 +458,50 @@ export class Cli {
 
     // Unknown subcommand
     console.log(dim('\nUsage: /memory [list] or /memory forget <id>\n'));
+  }
+
+  /**
+   * `/profile` — show or change the browser profile path.
+   *
+   * Shows the current profile, or sets a new one and persists it to .env.
+   * The new profile takes effect on the next browser open (close any open
+   * browser window first).
+   */
+  private async handleProfile(instruction: string): Promise<void> {
+    const profile = this.profile;
+    if (!profile) {
+      console.log(dim('\nProfile management is not available in this build.'));
+      return;
+    }
+
+    const arg = instruction.slice('/profile'.length).trim();
+    const current = profile.current();
+
+    if (arg === '') {
+      console.log(`\n${bold('Current profile:')}`);
+      console.log(`  ${cyan(current)}`);
+      console.log(dim('\nThis is where Chrome stores your login session and cookies.'));
+      console.log(dim('Change it with /profile <path>, or use "default" for the built-in profile.\n'));
+      return;
+    }
+
+    const requested = arg.trim();
+    if (requested === current) {
+      console.log(dim(`\nAlready using profile: ${current}`));
+      return;
+    }
+
+    // Set the profile (this updates the channel session and persists to .env)
+    try {
+      profile.set(requested);
+      console.log(`\n${green('✓')} Profile updated: ${dim(current)} → ${bold(cyan(requested))}`);
+      console.log(dim('  Saved to .env — this will apply automatically on next startup.'));
+      console.log(dim('  Close any open browser window to use the new profile immediately.\n'));
+    } catch (error) {
+      console.log(
+        red(`\n✗ Failed to save profile: ${error instanceof Error ? error.message : String(error)}\n`),
+      );
+    }
   }
 
   /**
