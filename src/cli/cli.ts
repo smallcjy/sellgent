@@ -67,6 +67,20 @@ function renderNotice(message: string, kind: 'warning' | 'error' | 'info'): stri
   }
 }
 
+/**
+ * Hostname of an origin, or the origin unchanged when it will not parse.
+ *
+ * The memory file can be hand-edited, and one unparseable line must not take
+ * down the listing that would let the user find and delete it.
+ */
+function safeHostname(origin: string): string {
+  try {
+    return new URL(origin).hostname;
+  } catch {
+    return origin;
+  }
+}
+
 /** Ordered least to most permissive, so "is this a loosening" is a comparison. */
 const LEVEL_ORDER: readonly PermissionLevel[] = [
   'default',
@@ -389,19 +403,35 @@ export class Cli {
         const kindLabel =
           entry.kind === 'site_knowledge'
             ? cyan('site')
-            : entry.account
-              ? gray('strategy')
+            : entry.kind === 'route'
+              ? yellow('route')
               : gray('strategy');
-        const origin = new URL(entry.origin).hostname;
+        const origin = safeHostname(entry.origin);
         const accountSuffix = entry.account ? dim(` · ${entry.account.split(/[/\\]/).pop()}`) : '';
         const timesSuffix = entry.timesSeen > 1 ? dim(` ×${entry.timesSeen}`) : '';
 
         console.log(
           `  ${green(glyph.bullet)} ${dim(entry.id.slice(0, 8))}  ${kindLabel}  ${dim(origin)}${accountSuffix}${timesSuffix}`,
         );
-        console.log(`    ${entry.text}`);
-        if (entry.trigger) {
-          console.log(dim(`    ← ${entry.trigger}`));
+
+        // A route's goal is how it will be recalled, so it leads; the landmarks
+        // are shown because they are the reason a route may stop applying, and
+        // "why did my route stop working" is otherwise unanswerable.
+        if (entry.route) {
+          console.log(`    ${bold(entry.route.goal)}`);
+          console.log(`    ${entry.route.path}`);
+          console.log(
+            dim(
+              `    landmarks: ${entry.route.landmarks
+                .map((l) => `${l.role} "${l.name}"`)
+                .join(', ')}`,
+            ),
+          );
+        } else {
+          console.log(`    ${entry.text}`);
+          if (entry.trigger) {
+            console.log(dim(`    ← ${entry.trigger}`));
+          }
         }
         console.log('');
       }

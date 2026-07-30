@@ -104,6 +104,11 @@ async function main(): Promise<void> {
     llm,
     account: profile,
     onNotice: (message) => ui.onNotice(message),
+    // Routes are kept only when the user says so, and the question goes through
+    // the CLI's own reader for the same reason the gate's does: a second reader
+    // on stdin swallows the keystrokes.
+    ask: cli.ask,
+    onBeforeAsk: cli.stopSpinner,
   });
 
   gate = new Gate({

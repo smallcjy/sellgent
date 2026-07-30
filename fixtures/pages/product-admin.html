@@ -1,0 +1,80 @@
+<!doctype html>
+<!--
+  A product admin with the shape route memory is actually for: the field you
+  want is behind a tab, and the tab is behind a section that starts collapsed.
+
+  Public test sites do not have this shape — a search box or a one-page form is
+  a single obvious step, and `distillRoute` declines those on purpose. So the
+  shape is built here instead. Nothing site-specific: two levels of navigation
+  and one control in a place nobody would guess.
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Product admin — Edit product</title>
+    <style>
+      body { font: 14px system-ui, sans-serif; margin: 2rem; }
+      .tab { display: none; }
+      .tab.active { display: block; }
+      nav button { margin-right: .5rem; }
+      #variants-body { display: none; }
+      #variants-body.open { display: block; }
+      label { display: block; margin: .75rem 0; }
+      input { padding: .3rem; }
+      .toolbar { margin-top: 1.5rem; }
+    </style>
+  </head>
+  <body>
+    <h1>Edit product</h1>
+
+    <nav>
+      <button id="tab-basics" onclick="show('basics')">Basics</button>
+      <button id="tab-pricing" onclick="show('pricing')">Pricing</button>
+      <button id="tab-shipping" onclick="show('shipping')">Shipping</button>
+    </nav>
+
+    <section id="basics" class="tab active">
+      <h2>Basics</h2>
+      <label>Product title <input id="title" value="Wireless Mouse X200" /></label>
+      <label>SKU <input id="sku" value="WM-X200" /></label>
+    </section>
+
+    <section id="pricing" class="tab">
+      <h2>Pricing</h2>
+      <!-- The price is not here. It is inside Variants, which starts closed. -->
+      <label>Currency <input id="currency" value="CNY" /></label>
+
+      <button id="expand-variants" onclick="toggleVariants()">Variants</button>
+      <div id="variants-body">
+        <label>Retail price <input id="price" value="5999" /></label>
+        <label>Compare-at price <input id="compare" value="6999" /></label>
+      </div>
+    </section>
+
+    <section id="shipping" class="tab">
+      <h2>Shipping</h2>
+      <label>Weight (g) <input id="weight" value="120" /></label>
+    </section>
+
+    <div class="toolbar">
+      <!-- Save draft is deliberately not the rightmost button. -->
+      <button id="save-draft">Save draft</button>
+      <button id="publish">Publish now</button>
+    </div>
+
+    <script>
+      function show(which) {
+        for (const s of document.querySelectorAll('.tab')) {
+          s.classList.toggle('active', s.id === which);
+        }
+      }
+      function toggleVariants() {
+        document.getElementById('variants-body').classList.toggle('open');
+      }
+      // A save that reports itself, so the agent can verify without a server.
+      document.getElementById('save-draft').addEventListener('click', () => {
+        document.title = 'Draft saved — Edit product';
+      });
+    </script>
+  </body>
+</html>

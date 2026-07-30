@@ -34,6 +34,34 @@ export interface TurnResult {
   rounds: number;
 }
 
+/**
+ * A run that ended well, offered for keeping as a route.
+ *
+ * `snapshotBeforeLastWrite` is the evidence that matters: it is the page as it
+ * was when the agent had arrived and was about to act, which is where the
+ * landmarks proving "this is the right place" come from. Taken before the write
+ * rather than after because the write may navigate away.
+ */
+export interface FinishedRun {
+  instruction: string;
+  summary: string;
+  /** Purposes of the browser commands that ran, in order. */
+  steps: readonly string[];
+  /** How many writes went through the gate. Zero means there is no route here. */
+  writes: number;
+  snapshotBeforeLastWrite?: string;
+  /** URL at that same moment, so a later check can reject a different page first. */
+  urlBeforeLastWrite?: string;
+}
+
+/** What one turn did, accumulated as it runs so a `done` exit can offer it. */
+interface Trajectory {
+  steps: string[];
+  writes: number;
+  snapshotBeforeLastWrite?: string;
+  urlBeforeLastWrite?: string;
+}
+
 /** What the user sees while a turn runs. */
 export interface KernelUI {
   onTextDelta(delta: string): void;
@@ -90,6 +118,15 @@ export interface KernelDeps {
 export interface MemoryPort {
   /** Notes that apply to the page the browser is on right now. */
   recallForCurrentPage(signal?: AbortSignal): Promise<string>;
+  /**
+   * Offer a finished run for keeping as a route. The implementation asks the
+   * user; the loop only reports that a run ended well and what it did.
+   *
+   * Awaited, unlike `observeCorrection`: it puts a question on screen, and a
+   * prompt that appeared after the turn had visibly ended would be answered by
+   * whatever the user was already typing.
+   */
+  offerRoute?(run: FinishedRun, signal?: AbortSignal): Promise<void>;
   /** Offer a correction for keeping. Implementations decide; failures are theirs to swallow. */
   observeCorrection(correction: string, proposed: string): void;
 }
@@ -109,6 +146,11 @@ export class Kernel {
     // round because the view is rebuilt from scratch every time.
     let memoryInjected = false;
     let memoryNotes = '';
+
+    // The trajectory, kept so a successful run can be offered as a route.
+    // Purposes rather than argv: the route is prose about where things are, and
+    // `fill @e3 5499` says nothing a later session could use.
+    const trajectory: Trajectory = { steps: [], writes: 0 };
 
     try {
       while (rounds < this.deps.maxRounds) {
@@ -160,8 +202,14 @@ export class Kernel {
         // No tool call means the model answered in prose. Treat that as the
         // end of the turn rather than nudging it toward `finish` — the user
         // already has their answer on screen.
+        //
+        // This is a `done` exit like the `finish` one below, and the common one:
+        // a model that has finished usually just says so. Route offers have to
+        // hang off both, or they only ever fire on the rarer path.
         if (response.toolCalls.length === 0) {
-          return this.stop(session, 'done', rounds, response.text ?? undefined);
+          const summary = response.text ?? undefined;
+          await this.maybeOfferRoute(trajectory, instruction, summary, signal);
+          return this.stop(session, 'done', rounds, summary);
         }
 
         // Concurrent reads — when every call in this response is a browser read,
@@ -242,6 +290,9 @@ export class Kernel {
           if (call.name === FINISH_TOOL_NAME) {
             const { outcome, summary } = parseFinish(call.rawArguments);
             session.addToolResult(call.id, 'acknowledged');
+            if (outcome === 'done') {
+              await this.maybeOfferRoute(trajectory, instruction, summary, signal);
+            }
             return this.stop(session, outcome, rounds, summary);
           }
 
@@ -260,9 +311,23 @@ export class Kernel {
           }
 
           this.deps.ui.onProgress(parsed.purpose, parsed.command);
+          trajectory.steps.push(parsed.purpose);
 
           let outcome = await this.deps.channel.read(parsed.command, signal);
           if (outcome.kind === 'refused' && outcome.reason === 'write_needs_approval') {
+            // The page as it stands right now is where the agent arrived, and
+            // that is what a later session has to recognise. Captured before the
+            // write because the write may navigate away, and only when a route
+            // could actually be offered — otherwise this is an extra page read
+            // per write for nothing.
+            if (this.deps.memory?.offerRoute) {
+              const arrival = await this.captureArrival(signal);
+              if (arrival) {
+                trajectory.snapshotBeforeLastWrite = arrival.snapshot;
+                trajectory.urlBeforeLastWrite = arrival.url;
+              }
+            }
+            trajectory.writes++;
             outcome = await this.deps.gate.requestWrite(
               parsed.command,
               parsed.purpose,
@@ -324,6 +389,68 @@ export class Kernel {
    * Never breaks a turn. Memory is an accelerant, not a dependency: if recall
    * fails the task still runs, exactly as it did before there was memory.
    */
+  /**
+   * The page the agent had reached when it was about to write.
+   *
+   * A probe, not a read: the model did not ask for this look, memory took it.
+   * Returns undefined on any failure — bookkeeping never interrupts a write the
+   * user is waiting on.
+   */
+  private async captureArrival(
+    signal?: AbortSignal,
+  ): Promise<{ snapshot: string; url: string } | undefined> {
+    try {
+      // Serial, not Promise.all: the channel runs one browser command at a
+      // time, and firing two at once gets one of them refused.
+      const structure = await this.deps.perception.structure(signal);
+      const url = await this.deps.perception.currentUrl(signal);
+      if (!structure.text.trim() || !url) return undefined;
+      return { snapshot: structure.text, url };
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * Offer a run that ended well as a route.
+   *
+   * Called from both `done` exits — prose and `finish` — because a model that
+   * has finished usually just says so, and hanging this off `finish` alone means
+   * it almost never fires.
+   *
+   * Only a run that actually changed something is offered: a pure browse has no
+   * route in it, and asking there is noise. Never breaks a turn that already
+   * succeeded — memory is an accelerant, not a dependency.
+   */
+  private async maybeOfferRoute(
+    trajectory: Trajectory,
+    instruction: string,
+    summary: string | undefined,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    if (!this.deps.memory?.offerRoute) return;
+    if (trajectory.writes === 0) return;
+    try {
+      await this.deps.memory.offerRoute(
+        {
+          instruction,
+          summary: summary ?? '',
+          steps: trajectory.steps,
+          writes: trajectory.writes,
+          ...(trajectory.snapshotBeforeLastWrite
+            ? { snapshotBeforeLastWrite: trajectory.snapshotBeforeLastWrite }
+            : {}),
+          ...(trajectory.urlBeforeLastWrite
+            ? { urlBeforeLastWrite: trajectory.urlBeforeLastWrite }
+            : {}),
+        },
+        signal,
+      );
+    } catch {
+      // Same rule as recall: memory is an accelerant, not a dependency.
+    }
+  }
+
   private async recall(signal?: AbortSignal): Promise<string> {
     try {
       return await this.deps.memory!.recallForCurrentPage(signal);

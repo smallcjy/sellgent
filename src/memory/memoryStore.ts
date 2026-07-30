@@ -29,8 +29,17 @@
  * Default to `working_strategy` when unsure. A strategy wrongly filed as site
  * knowledge leaks to another account, where it may be exactly wrong; site
  * knowledge wrongly filed as strategy merely fails to be shared.
+ *
+ * - `route` — the path to a goal on this site, plus landmarks proving the page
+ *   is still the page it was learned on. Scoped like a strategy (origin +
+ *   account), because a route often depends on what the account may see.
+ *
+ * `route` is the only kind that can go stale in a way that hurts: a stale fact
+ * costs one extra look, a stale route makes the model act on a wrong map with
+ * confidence. That is why it is the only kind carrying landmarks, and why those
+ * landmarks are checked by code before it may be injected (see `landmark.ts`).
  */
-export type MemoryKind = 'site_knowledge' | 'working_strategy';
+export type MemoryKind = 'site_knowledge' | 'working_strategy' | 'route';
 
 /** One remembered thing. Never holds credentials or runtime secret values. */
 export interface MemoryEntry {
@@ -60,6 +69,39 @@ export interface MemoryEntry {
    * scope once it recurs under a second account, per the scope rule above.
    */
   timesSeen: number;
+  /** Present only on `kind === 'route'`. */
+  route?: RouteDetail;
+}
+
+/**
+ * A remembered path to a goal, and the evidence needed to trust it later.
+ *
+ * No selectors and no action sequence. Replaying stored actions means skipping
+ * perception, and a page can look the same while meaning something different —
+ * that is how the retired `legacy/skill` died. What is stored is a hint; the
+ * model still reads the live page, still chooses each action, and every write
+ * still goes through the gate.
+ */
+export interface RouteDetail {
+  /**
+   * What the user asked for, in their words. This is the retrieval key: one
+   * site holds several routes, and "list a new product" must not recall the
+   * refund route.
+   */
+  goal: string;
+  /** The path, natural language, no selectors. */
+  path: string;
+  /**
+   * Landmarks proving the destination is still the page this was learned on.
+   * Every one must resolve or the route is dropped — see `checkLandmarks`.
+   */
+  landmarks: readonly { role: string; name: string }[];
+  /**
+   * URL the landmarks were captured on. Checked before the snapshot scan: a
+   * different page is rejected without paying for a snapshot, and it keeps a
+   * landmark that happens to also exist elsewhere from passing.
+   */
+  capturedAt: string;
 }
 
 /** A memory to be written. `id` / `learnedAt` / `timesSeen` are assigned by the store. */
@@ -82,8 +124,21 @@ export interface MemoryStore {
    * Ordered most-recent-first and capped by `limit`. The cap is deliberate:
    * accuracy against corpus size climbs, plateaus, then degrades as weaker
    * matches crowd the context.
+   *
+   * Routes are deliberately excluded. They are retrieved by goal and gated on
+   * landmark checks, so returning them here would inject a route hint without
+   * its expiry check — the one thing route memory must never do.
    */
   recall(origin: string, account: string | undefined, limit?: number): Promise<MemoryEntry[]>;
+
+  /**
+   * Routes stored for this origin + account, most recent first.
+   *
+   * Returns candidates only. Goal matching and the landmark gate are the
+   * caller's job: this is storage, and the decision to trust a route belongs
+   * with the code that can see the live page.
+   */
+  routes(origin: string, account: string | undefined): Promise<MemoryEntry[]>;
 
   /** Everything stored, newest first. Backs the user-facing list. */
   all(): Promise<MemoryEntry[]>;
