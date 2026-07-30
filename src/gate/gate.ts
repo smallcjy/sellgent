@@ -12,6 +12,7 @@ import {
 import { judge, type Verdict } from '../kernel/judge.js';
 import { readbackTarget } from './readback.js';
 import { classifySensitivity } from './sensitivity.js';
+import { validateElementType, findNearbyTextboxes } from './elementTypeValidation.js';
 
 /**
  * The gate: intercepts write operations, shows confirmation cards, issues
@@ -110,6 +111,30 @@ export class Gate {
     }
 
     const verb = command[0];
+
+    // Validate element type matches the operation
+    const validation = await validateElementType(command, this.perception, signal);
+    if (!validation.valid) {
+      // Find nearby textboxes to suggest
+      const nearbyTextboxes = await findNearbyTextboxes(this.perception, signal);
+
+      let message = validation.reason;
+
+      if (validation.suggestions && validation.suggestions.length > 0) {
+        message += '\n\nSuggestions:\n' + validation.suggestions.map(s => `  - ${s}`).join('\n');
+      }
+
+      if (nearbyTextboxes.length > 0) {
+        message += '\n\nNearby textboxes you might have meant:\n' +
+                   nearbyTextboxes.map(t => `  - ${t}`).join('\n');
+      }
+
+      return {
+        kind: 'refused',
+        reason: 'element_type_mismatch',
+        message,
+      };
+    }
 
     // Probe the page to get current state. probe() is read-only, no credential needed.
     const probeResult = await this.probeForIntent(command, purpose, signal);
