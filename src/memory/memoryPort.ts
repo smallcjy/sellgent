@@ -4,8 +4,9 @@ import type { FinishedRun, MemoryPort } from '../kernel/loop.js';
 import type { MemoryStore } from './memoryStore.js';
 import { distillCorrection } from './distill.js';
 import { distillRoute } from './distillRoute.js';
-import { pickLandmarks } from './landmark.js';
-import { renderMemories } from './inject.js';
+import { bestRoute } from './goalMatch.js';
+import { checkLandmarks, pickLandmarks } from './landmark.js';
+import { renderMemories, renderRoute } from './inject.js';
 
 export interface MemoryServiceDeps {
   store: MemoryStore;
@@ -48,6 +49,15 @@ export interface MemoryServiceDeps {
 export class MemoryService implements MemoryPort {
   /** In-flight distillations, so shutdown can wait for them. */
   private pending: Promise<unknown>[] = [];
+  /**
+   * The url whose landmark check most recently failed.
+   *
+   * The check is retried as the agent navigates, because landmarks sit at the
+   * destination and "not there yet" is the normal early answer. But retrying on
+   * a page that already said no costs one snapshot per round for an answer that
+   * cannot have changed.
+   */
+  private lastRejectedAt: string | undefined;
 
   constructor(private readonly deps: MemoryServiceDeps) {}
 
@@ -58,6 +68,64 @@ export class MemoryService implements MemoryPort {
 
     const entries = await this.deps.store.recall(origin, this.deps.account);
     return renderMemories(entries);
+  }
+
+  /**
+   * The route for this request, if one is stored and the page still matches it.
+   *
+   * Three gates, all decided by code. The model is never asked whether its own
+   * memory still holds; STALE (2605.06527) measures that at 55.2%, and 45% wrong
+   * on a real account is not a rate worth having.
+   *
+   *   1. a stored route whose goal the request covers   (`bestRoute`)
+   *   2. same origin as where the landmarks were taken
+   *   3. every landmark resolves on the live page       (`checkLandmarks`)
+   *
+   * Returns '' at every failure, and silently: a dropped hint leaves the agent
+   * exploring exactly as it did before there was route memory, which is the
+   * behaviour to fall back to. Telling the user their route did not apply turns
+   * our bookkeeping into their problem.
+   *
+   * Called every round rather than once, because gate 3 is a question about
+   * *now*. Landmarks are recorded at the destination, so on the round that opens
+   * the site they legitimately do not resolve yet — that is "not there yet", not
+   * "expired", and the two are indistinguishable from a single look.
+   */
+  async recallRoute(request: string, signal?: AbortSignal): Promise<string> {
+    if (!this.deps.account) return '';
+
+    const url = await this.deps.perception.currentUrl(signal);
+    const origin = originOf(url);
+    if (!origin) return '';
+
+    const candidates = await this.deps.store.routes(origin, this.deps.account);
+    if (candidates.length === 0) return '';
+
+    const match = bestRoute(request, candidates);
+    if (!match) return '';
+
+    const route = match.entry.route!;
+    // Gate 2 before gate 3: comparing two strings is free, and a different
+    // origin is rejected without paying for a snapshot.
+    if (originOf(route.capturedAt) !== origin) {
+      this.deps.onDebug?.(`route "${route.goal}" skipped: captured on another origin`);
+      return '';
+    }
+
+    // Re-checking the same url every round costs a snapshot and can only give
+    // the same answer. Retrying is still right — the page changes under us as
+    // the agent navigates — but only once per page.
+    if (this.lastRejectedAt === url) return '';
+
+    const structure = await this.deps.perception.structure(signal);
+    if (!checkLandmarks(structure.text, route.landmarks)) {
+      this.lastRejectedAt = url;
+      this.deps.onDebug?.(`route "${route.goal}" not applied: landmarks do not resolve here`);
+      return '';
+    }
+
+    this.deps.onDebug?.(`route "${route.goal}" applied (score ${match.score.toFixed(2)})`);
+    return renderRoute(match.entry);
   }
 
   observeCorrection(correction: string, proposed: string): void {

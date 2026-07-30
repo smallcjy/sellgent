@@ -119,6 +119,12 @@ export interface MemoryPort {
   /** Notes that apply to the page the browser is on right now. */
   recallForCurrentPage(signal?: AbortSignal): Promise<string>;
   /**
+   * A route for this request, if one is stored and code confirms the live page
+   * still matches the one it was recorded on. Returns '' when there is none —
+   * including when the page has moved on, which is not an error.
+   */
+  recallRoute?(request: string, signal?: AbortSignal): Promise<string>;
+  /**
    * Offer a finished run for keeping as a route. The implementation asks the
    * user; the loop only reports that a run ended well and what it did.
    *
@@ -146,6 +152,10 @@ export class Kernel {
     // round because the view is rebuilt from scratch every time.
     let memoryInjected = false;
     let memoryNotes = '';
+    // The route, once one has passed its landmark gate. Kept from then on so the
+    // model is not handed directions again on the round after it followed them.
+    let routeNotes = '';
+    let routeApplied = false;
 
     // The trajectory, kept so a successful run can be offered as a route.
     // Purposes rather than argv: the route is prose about where things are, and
@@ -187,9 +197,31 @@ export class Kernel {
             memoryInjected = true;
             memoryNotes = await this.recall(signal);
           }
-          if (memoryNotes) {
+
+          // The route is re-asked every round, unlike the notes, because its
+          // last gate is a question about the page as it stands now. Landmarks
+          // are recorded at the destination, so on the round that merely opens
+          // the site they do not resolve yet — "not there yet" and "expired"
+          // look identical from one look, and only the first is worth retrying.
+          //
+          // Stops once applied: the route is directions to a place, and repeating
+          // them after arrival is telling the model to start over.
+          if (!routeApplied) {
+            const hint = await this.recallRoute(instruction, signal);
+            if (hint) {
+              routeNotes = hint;
+              routeApplied = true;
+            }
+          }
+
+          const extra = [routeNotes, memoryNotes].filter(Boolean);
+          if (extra.length > 0) {
             const at = view[0]?.role === 'system' ? 1 : 0;
-            view.splice(at, 0, { role: 'system', content: memoryNotes });
+            view.splice(
+              at,
+              0,
+              ...extra.map((content) => ({ role: 'system' as const, content })),
+            );
           }
         }
 
@@ -448,6 +480,20 @@ export class Kernel {
       );
     } catch {
       // Same rule as recall: memory is an accelerant, not a dependency.
+    }
+  }
+
+  /**
+   * The route hint for this instruction, or '' — including on failure.
+   *
+   * Same rule as `recall`: memory is an accelerant. A route that cannot be
+   * fetched leaves the turn running exactly as it would have without one.
+   */
+  private async recallRoute(instruction: string, signal?: AbortSignal): Promise<string> {
+    try {
+      return (await this.deps.memory?.recallRoute?.(instruction, signal)) ?? '';
+    } catch {
+      return '';
     }
   }
 

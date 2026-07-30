@@ -14,6 +14,39 @@ import type { MemoryEntry } from './memoryStore.js';
  * things the user said, to be checked against the page, not as instructions
  * that override what the model can see.
  */
+/**
+ * Render one route as prompt context.
+ *
+ * Separate from `renderMemories` because a route earns a stronger framing than a
+ * note does, and it earns it structurally: by the time this is called, code has
+ * confirmed the origin matches and every stored landmark resolves on the live
+ * page (`checkLandmarks`). The model is never asked whether the route is still
+ * valid — STALE (2605.06527) puts that judgement at 55.2%, so it is not a
+ * question worth asking.
+ *
+ * What is still not claimed: that the route is complete, or that the page beyond
+ * the landmarks is unchanged. So it reads as directions, and the last line is
+ * the one that has to survive every future edit to this function.
+ */
+export function renderRoute(entry: MemoryEntry): string {
+  const route = entry.route;
+  if (!route) return '';
+
+  return [
+    '## How this was done here before',
+    '',
+    `Goal: ${route.goal}`,
+    '',
+    route.path,
+    '',
+    'This is a route recorded on an earlier visit, and the landmarks it was stored with have just been checked against the page you are on — so the starting point is confirmed to be the right one. Follow it instead of searching for the way yourself.',
+    '',
+    'It describes where things are, not what to do to them. If the page disagrees with it anywhere past the start, believe the page: it is a shortcut through the search, not a script, and a step that no longer exists is a step to work around rather than to force.',
+    '',
+    'Following a route is never a reason to skip a confirmation. Every change it leads to is still shown before it runs.',
+  ].join('\n');
+}
+
 export function renderMemories(entries: readonly MemoryEntry[]): string {
   if (entries.length === 0) return '';
 
