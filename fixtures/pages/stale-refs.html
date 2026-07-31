@@ -1,0 +1,29 @@
+<!doctype html><html><body>
+<h1>Stale refs</h1>
+<div id="rows">
+  <div class="row">
+    <select class="c" onchange="grow(this)">
+      <option>选择主色系</option><option>黄蓝</option><option>白色</option>
+    </select>
+    <input type="text" aria-label="自定义名称">
+  </div>
+</div>
+<script>
+// Mimics AliExpress: choosing a colour inserts controls *before* the next row,
+// so anything numbered positionally shifts underneath.
+let grown = false;
+function grow(sel) {
+  if (grown || sel.selectedIndex === 0) return;
+  grown = true;
+  const row = sel.closest('.row');
+  const btn = document.createElement('button');
+  btn.textContent = '图片上传';
+  row.appendChild(btn);
+  const next = document.createElement('div');
+  next.className = 'row';
+  next.innerHTML = '<select class="c"><option>选择主色系</option><option>黄蓝</option></select>'
+                 + '<input type="text" aria-label="自定义名称">';
+  document.getElementById('rows').appendChild(next);
+}
+</script>
+</body></html>

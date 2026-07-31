@@ -20,6 +20,13 @@ import type { Channel, ChannelResult } from '../channel/channel.js';
  * its content is large and mostly irrelevant to the current decision.
  */
 
+/** What one ref resolved to: the browser's own answer, not our reading of it. */
+export interface RefIdentity {
+  role: string;
+  /** Accessible name. Empty for elements that have none — an unnamed `<select>`. */
+  name: string;
+}
+
 /** One observation. `text` is verbatim browser output. */
 export interface Observation {
   /** The command that produced this, for the audit trail. */
@@ -138,9 +145,30 @@ export class Perception {
     try {
       const outcome = await this.channel.probe(['snapshot', '-i'], signal);
       if (outcome.kind === 'refused') return undefined;
-      return findRef(outcome.result.stdout, ref[1]!);
+      return describeRef(outcome.result.stdout, ref[1]!);
     } catch {
       return undefined;
+    }
+  }
+
+  /**
+   * The whole ref → identity map, as the browser reports it right now.
+   *
+   * A probe: taken to check something, never because the model asked. `describe`
+   * answers "what is this one ref"; this answers "what does the page say about
+   * all of them", which is what a freshness check needs — the interesting case
+   * is a ref that still resolves but resolves to something *else*.
+   *
+   * Empty map when the page cannot be read. Callers must treat that as "we do
+   * not know" rather than "nothing is there".
+   */
+  async refMap(signal?: AbortSignal): Promise<Map<string, RefIdentity>> {
+    try {
+      const outcome = await this.channel.probe(['snapshot', '-i'], signal);
+      if (outcome.kind === 'refused') return new Map();
+      return parseRefMap(outcome.result.stdout);
+    } catch {
+      return new Map();
     }
   }
 
@@ -215,39 +243,126 @@ function extractValue(stdout: string): string {
 }
 
 /**
- * Find one ref's line in an interactive snapshot and pull out its name.
+ * Find one ref's role and label.
  *
- * Snapshot lines look like:
+ * `describe` asks through `probe`, which requests `--json`, so what arrives is
+ * an envelope carrying an authoritative `data.refs` map:
+ *
+ *   {"data":{"refs":{"e5":{"name":"","role":"combobox"},
+ *                    "e6":{"name":"自定义名称","role":"textbox"}}, ...}}
+ *
+ * That map is read first, because it is the browser's own answer rather than
+ * our reading of a rendered line. This function used to parse only plain text
+ * and so returned `undefined` for every ref under `--json` — silently, which
+ * made every caller that guards on the role fall through to its permissive
+ * branch. Samples for both forms live in `refResolution.samples.ts`.
+ *
+ * The text fallback stays for the non-JSON form. Two shapes it has to survive:
+ *
  *   - textbox "Price" [ref=e2]: 5999
- *   - button "Delete product" [ref=e5]
- *   - link "Orders" [ref=e9]
+ *   - heading "Element types" [level=1, ref=e1]      ← attributes before the ref
+ *   - combobox [expanded=false, ref=e5]: 选择主色系   ← no accessible name at all
  *
- * Only the quoted accessible name and the role are taken. Whatever else the line
- * carries stays where it is — this is for a label on a card, not a parser for
- * the snapshot format, and a loose reading survives upstream adding a field.
- *
- * A ref with no quoted name (some containers have none) yields the role alone,
- * which is still more use than `@e7`.
+ * The last one is why `label` and `role` are returned separately. An unnamed
+ * combobox whose only human-readable text is its current value would otherwise
+ * be indistinguishable from a text field — for a card, and for anything else
+ * asking what this element is.
  */
-function findRef(
+export function describeRef(
   snapshot: string,
   ref: string,
 ): { label: string; role?: string } | undefined {
-  const marker = `[ref=${ref}]`;
-  const line = snapshot
-    .split('\n')
-    .find((l) => l.includes(marker) || l.includes(`[ref=${ref},`) || l.includes(`ref=${ref} `));
-  if (!line) return undefined;
+  const entry = parseRefMap(snapshot).get(ref);
+  if (!entry) return undefined;
+  const { role, name } = entry;
+  if (!role && !name) return undefined;
 
-  const named = /^\s*-?\s*([a-zA-Z]+)\s+"((?:[^"\\]|\\.)*)"/.exec(line);
-  if (named) {
-    const role = named[1]!;
-    const label = named[2]!.replace(/\\(.)/g, '$1').trim();
-    return label ? { label, role } : { label: role, role };
+  // A label is for a human reading a card, so an unnamed element falls back to
+  // whatever text it does show — its current value in the text form, else its
+  // role. Identity does not: see the note in `parseRefMap` on why the value is
+  // kept out of `name`.
+  const label = name || valueOf(snapshot, ref) || role;
+  return { label, ...(role ? { role } : {}) };
+}
+
+/** The text after `]:` on a ref's line — an element's rendered value, if any. */
+function valueOf(snapshot: string, ref: string): string {
+  if (snapshot.trimStart().startsWith('{')) return '';
+  const marker = new RegExp(`\\bref=${ref}\\b`);
+  const line = snapshot.split('\n').find((l) => marker.test(l));
+  return line ? (/\]\s*:\s*(.+)$/.exec(line)?.[1]?.trim() ?? '') : '';
+}
+
+/**
+ * Parse a snapshot into ref → identity, from either form it arrives in.
+ *
+ * `structure()` goes through `read` (plain text); `describe()` and `refMap()`
+ * go through `probe` (`--json`). One parser handles both so callers never have
+ * to know which they were handed — that mistake is exactly what produced the
+ * dead code path this replaced, twice, in two different files.
+ *
+ * JSON first, because `data.refs` is the browser's own role map rather than our
+ * reading of a rendered line:
+ *
+ *   {"data":{"refs":{"e5":{"name":"","role":"combobox"},
+ *                    "e6":{"name":"自定义名称","role":"textbox"}}, ...}}
+ *
+ * Text fallback has to survive three observed shapes:
+ *
+ *   - textbox "Price" [ref=e2]: 5999
+ *   - heading "Element types" [level=1, ref=e1]      ← attributes before the ref
+ *   - combobox [expanded=false, ref=e5]: 选择主色系   ← no accessible name at all
+ *
+ * The last is why `name` may be empty: an unnamed `<select>` whose only readable
+ * text is its current value. Reporting that value as if it were a name is how a
+ * dropdown comes to look like a text field.
+ */
+export function parseRefMap(text: string): Map<string, RefIdentity> {
+  const out = new Map<string, RefIdentity>();
+  if (!text) return out;
+
+  const start = text.indexOf('{');
+  if (start !== -1) {
+    try {
+      const parsed = JSON.parse(text.slice(start)) as {
+        data?: { refs?: Record<string, { name?: unknown; role?: unknown }> };
+      };
+      const refs = parsed?.data?.refs;
+      if (refs) {
+        for (const [ref, entry] of Object.entries(refs)) {
+          out.set(ref, {
+            role: typeof entry.role === 'string' ? entry.role.trim() : '',
+            name: typeof entry.name === 'string' ? entry.name.trim() : '',
+          });
+        }
+        return out;
+      }
+    } catch {
+      // Not an envelope. Fall through to the text form.
+    }
   }
 
-  const roleOnly = /^\s*-?\s*([a-zA-Z]+)\b/.exec(line);
-  return roleOnly ? { label: roleOnly[1]!, role: roleOnly[1]! } : undefined;
+  for (const line of text.split('\n')) {
+    // `\b` keeps `ref=e1` from matching `ref=e10`; `[^\[]*` lets other
+    // attributes sit between the name and the bracket holding the ref.
+    const m = /^\s*-?\s*([a-zA-Z]+)\s*(?:"((?:[^"\\]|\\.)*)")?[^[]*\[[^\]]*\bref=(e\d+)\b/.exec(
+      line,
+    );
+    if (!m) continue;
+    const [, role, quoted, ref] = m;
+
+    // Only a quoted accessible name becomes `name`. The text after `]:` is the
+    // element's *current value*, and the JSON form reports `name: ""` for the
+    // same element — promoting the value here would make the two forms disagree
+    // about an element that never changed, which reads as an identity change to
+    // anything comparing them. It is also how a valueless dropdown comes to look
+    // like a labelled text field.
+    out.set(ref!, {
+      role: role ?? '',
+      name: quoted?.replace(/\\(.)/g, '$1').trim() ?? '',
+    });
+  }
+  return out;
 }
 
 function toObservation(

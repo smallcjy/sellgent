@@ -1,0 +1,151 @@
+/**
+ * Ref freshness: refuse a write whose target has changed identity since the
+ * model last looked.
+ *
+ * **The invariant, in one line:** a write executes only if its target still is
+ * what the model saw when it chose it.
+ *
+ * The failure this exists for is not a stale ref that fails to resolve — that
+ * one is loud and already classified as `location`. It is a stale ref that
+ * resolves *to something else*. Measured on `fixtures/pages/stale-refs.html`
+ * with agent-browser 0.33.0, selecting a colour inserts controls and the page
+ * renumbers underneath:
+ *
+ *     ref    the model saw          what it became
+ *     @e4    option "选择主色系"     button "图片上传"
+ *     @e5    option "黄蓝"           combobox      ← row 2's colour dropdown
+ *     @e6    option "白色"           textbox       ← row 2's name field
+ *
+ * So a model that snapshots once, selects a colour, then fills "the next field"
+ * writes into row 2's dropdown. Every downstream step then builds on a field
+ * that was never set. `fill` returns exit 0, `get value` reads back the text it
+ * just wrote, and the judge sees a write that landed — because it *did* land,
+ * on the wrong element. Nothing in the four failure classes catches it, which
+ * is why this cannot be left to the loop to notice.
+ *
+ * Why identity and not a page hash: page-level digests fire on every keystroke
+ * and every async re-render, so a check built on them refuses constantly and
+ * gets switched off. What matters is narrower — did *this* ref change what it
+ * points at. Two writes into two untouched fields on a page that mutated
+ * elsewhere are both fine, and this lets them through.
+ *
+ * Fail-open on an unreadable page, deliberately: "we could not look" is not
+ * evidence that the target moved, and refusing on it would block writes
+ * whenever a probe hiccups. Fail-closed applies to what we *saw*, not to what
+ * we failed to see. See `refFreshness.samples.ts` for the rows that pin this.
+ */
+
+import type { Perception, RefIdentity } from '../perception/perception.js';
+import { debugLog } from '../logging/debug.js';
+
+export type FreshnessResult =
+  | { fresh: true }
+  | { fresh: false; reason: string };
+
+/** A ref as the model writes it: `@e4`, or `e4`. */
+const REF_PATTERN = /^@?(e\d+)$/;
+
+/**
+ * What the model was looking at when it chose a target.
+ *
+ * Recorded per snapshot the model reads, and consulted when it writes. The
+ * store is the loop's, not the gate's: the gate judges one write, and it cannot
+ * know what the model saw three rounds ago.
+ */
+export class RefWitness {
+  private seen = new Map<string, RefIdentity>();
+  private observed = false;
+
+  /**
+   * Record what a snapshot said. Replaces the previous record wholesale —
+   * a ref absent from the new snapshot is gone, not remembered from before.
+   */
+  record(refs: Map<string, RefIdentity>): void {
+    if (refs.size === 0) return; // An unreadable page tells us nothing.
+    this.seen = new Map(refs);
+    this.observed = true;
+  }
+
+  /** What the model last saw at this ref, if it ever saw it. */
+  get(ref: string): RefIdentity | undefined {
+    return this.seen.get(ref);
+  }
+
+  /** False until a snapshot has been recorded. */
+  get hasObserved(): boolean {
+    return this.observed;
+  }
+}
+
+/**
+ * Check one write's target against what the model last saw there.
+ *
+ * Returns fresh when the ref is not a ref, was never observed, or the page
+ * cannot be read — none of those are evidence the target moved.
+ */
+export async function checkRefFreshness(
+  command: readonly string[],
+  witness: RefWitness,
+  perception: Perception,
+  signal?: AbortSignal,
+): Promise<FreshnessResult> {
+  const target = command[1];
+  const match = target ? REF_PATTERN.exec(target.trim()) : null;
+  if (!match) return { fresh: true };
+
+  const ref = match[1]!;
+  const remembered = witness.get(ref);
+
+  // Never observed: the model is acting on a ref it did not read from a
+  // snapshot in this session. Not this check's business — it has no "before"
+  // to compare against, and inventing one would refuse legitimate first writes.
+  if (!remembered) return { fresh: true };
+
+  const current = (await perception.refMap(signal)).get(ref);
+
+  if (!current) {
+    // The ref is gone. This is the loud case and it needs no help from us: the
+    // command will fail and the judge classifies it `location`.
+    return { fresh: true };
+  }
+
+  if (sameIdentity(remembered, current)) return { fresh: true };
+
+  debugLog(
+    `[refFreshness] @${ref} moved: ${describe(remembered)} -> ${describe(current)}`,
+  );
+
+  return {
+    fresh: false,
+    reason:
+      `@${ref} is no longer the element you selected. When you last looked it was ` +
+      `${describe(remembered)}; the page has since changed and @${ref} is now ` +
+      `${describe(current)}. The page renumbers its references when it adds or removes ` +
+      `elements, so a reference taken before a change can point at a different element ` +
+      `afterwards — writing to it would silently edit the wrong thing. ` +
+      `Take ["snapshot", "-i"] and use the references it returns.`,
+  };
+}
+
+/**
+ * Do these describe the same element?
+ *
+ * Role and name together. Name alone is too weak — a form row repeats
+ * `自定义名称` on every row, so matching on it would call row 2's field the
+ * same element as row 1's. Role alone is weaker still.
+ *
+ * A value change is not an identity change: filling a field updates the text
+ * after `]:` in the text form, and refusing on that would refuse every second
+ * write to the same input.
+ */
+function sameIdentity(a: RefIdentity, b: RefIdentity): boolean {
+  return a.role === b.role && a.name === b.name;
+}
+
+/** How a ref is named in the refusal the model reads. */
+function describe(id: RefIdentity): string {
+  if (!id.role && !id.name) return 'an element the page did not describe';
+  if (!id.name) return `an unnamed ${id.role}`;
+  if (!id.role) return `"${id.name}"`;
+  return `${id.role} "${id.name}"`;
+}

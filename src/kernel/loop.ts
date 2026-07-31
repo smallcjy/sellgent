@@ -346,6 +346,16 @@ export class Kernel {
           trajectory.steps.push(parsed.purpose);
 
           let outcome = await this.deps.channel.read(parsed.command, signal);
+
+          // A snapshot is where the model gets its refs, so it is also the only
+          // record of what it believed each ref was. Handed to the gate, which
+          // checks a later write against it — the page renumbers refs when it
+          // adds or removes elements, and a ref that survives renumbering onto
+          // a *different* element is a silent wrong write.
+          if (outcome.kind === 'ran' && isSnapshot(parsed.command)) {
+            this.deps.gate.witnessSnapshot(outcome.result.stdout);
+          }
+
           if (outcome.kind === 'refused' && outcome.reason === 'write_needs_approval') {
             // The page as it stands right now is where the agent arrived, and
             // that is what a later session has to recognise. Captured before the
@@ -624,6 +634,17 @@ export class Kernel {
  * Empty stdout is reported as such rather than as an empty string: "the command
  * produced no output" is a fact, and a blank tool result reads like a bug.
  */
+/**
+ * Is this the command that hands the model a fresh set of refs?
+ *
+ * Only `snapshot` renumbers what `@eN` means. `get text` and the rest return
+ * content against refs that already exist, so treating them as a new sighting
+ * would record a ref map the model never saw.
+ */
+function isSnapshot(command: readonly string[]): boolean {
+  return command[0] === 'snapshot';
+}
+
 function renderResult(result: {
   stdout: string;
   stderr: string;

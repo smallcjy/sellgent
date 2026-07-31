@@ -1,41 +1,79 @@
 /**
- * Element type validation: prevent mismatched operations.
+ * Element type validation: refuse a write whose verb does not fit the element.
  *
- * The model sometimes chooses the wrong element — filling a combobox when it
- * should fill a textbox, for example. This module catches those mistakes before
- * they reach the browser, providing clear feedback about what went wrong and
- * what alternatives exist.
+ * The failure this exists for: the model sends `fill` at a combobox and the text
+ * lands nowhere useful, so every later step in the task builds on a field that
+ * was never set. On the page that motivated this, the two controls sit in the
+ * same row and the dropdown carries no accessible name at all —
  *
- * Validation runs in the gate, after the target is resolved but before approval
- * is requested. This is the right place for three reasons:
+ *   - combobox [expanded=false, ref=e5]: 选择主色系
+ *   - textbox "自定义名称" [ref=e6]
  *
- * 1. We can probe the element's role without the model having asked for it.
- * 2. We catch the error before showing a card the user would have to decline.
- * 3. The refusal message goes back to the model, which can correct itself.
+ * — so the only text distinguishing them is the dropdown's *current value*,
+ * which reads exactly like a placeholder. Prose in the prompt did not fix it
+ * (measured: no change), because the model is not disobeying an instruction, it
+ * is misreading the page.
+ *
+ * The check runs in the gate, before the card. Three reasons it belongs there:
+ * the role can be probed without the model asking, the user is never shown a
+ * card they would have to decline, and the refusal text goes back to the model
+ * as an observation it can act on.
+ *
+ * **A refusal must never rest on a failed lookup.** An unreadable role means we
+ * do not know, and "we do not know" is not evidence of a mismatch — so it
+ * passes. That branch is also how this module failed silently once already:
+ * `describe()` returned undefined for every ref, every call took the permissive
+ * branch, and nothing appeared in any log. Hence `refResolution.samples.ts`
+ * next to the resolver, and hence the debug line below.
  */
 
 import type { Perception } from '../perception/perception.js';
+import { debugLog } from '../logging/debug.js';
 
-/**
- * Validation result: either valid, or invalid with a reason and suggestions.
- */
 export type ValidationResult =
   | { valid: true }
-  | {
-      valid: false;
-      reason: string;
-      suggestions?: string[];
-    };
+  | { valid: false; reason: string; suggestions?: string[] };
+
+/** Verbs that type free text into an element. */
+const TEXT_ENTRY_VERBS = new Set(['fill', 'type']);
 
 /**
- * Validate that a command's target element is compatible with the operation.
+ * Roles that accept typed text.
  *
- * Currently checks:
- * - `fill` and `type` require textbox, textarea, or searchbox (not combobox/select)
+ * `combobox` is deliberately absent even though some are editable: agent-browser
+ * reports the ARIA role, which does not say whether this one has a text input
+ * behind it. Refusing an editable combobox costs one retry through `select`;
+ * allowing a plain `<select>` costs the whole task.
+ */
+const TEXT_ENTRY_ROLES = new Set(['textbox', 'searchbox', 'textarea', 'input', 'spinbutton']);
+
+/** Roles that pick from a fixed set. Typing at these is the bug. */
+const SELECTION_ROLES = new Set([
+  'combobox',
+  'select',
+  'listbox',
+  'option',
+  'menu',
+  'menuitem',
+  'menuitemcheckbox',
+  'menuitemradio',
+  'radio',
+  'radiogroup',
+  'checkbox',
+  'switch',
+  'slider',
+  'tab',
+]);
+
+/** A ref as the model writes it: `@e4`, or `e4`. */
+const REF_PATTERN = /^@?e\d+$/;
+
+/**
+ * Check that a command's verb fits its target element.
  *
- * Returns immediately if the command has no target or the target cannot be probed.
- * This is best-effort validation, not a hard gate: an unverifiable element is not
- * a reason to refuse a write the user might still want.
+ * Only text-entry verbs are checked; everything else passes. Returns valid when
+ * the target is not a ref or its role cannot be read — see the note above on why
+ * an unknown role must not produce a refusal.
  */
 export async function validateElementType(
   command: readonly string[],
@@ -45,106 +83,141 @@ export async function validateElementType(
   const verb = command[0];
   const target = command[1];
 
-  // Only validate commands that set text values
-  if (verb !== 'fill' && verb !== 'type') {
-    return { valid: true };
-  }
+  if (!verb || !TEXT_ENTRY_VERBS.has(verb)) return { valid: true };
+  if (!target?.trim() || !REF_PATTERN.test(target.trim())) return { valid: true };
 
-  // No target, or target doesn't look like a ref — pass through
-  if (!target?.trim() || !/^@?e\d+$/.test(target.trim())) {
-    return { valid: true };
-  }
-
-  // Probe the target's role
   const description = await perception.describe(target, signal);
-  if (!description?.role) {
-    // Cannot determine role — pass through rather than block
+  const role = description?.role?.toLowerCase();
+
+  if (!role) {
+    // Not a mismatch — a lookup that did not answer. Logged because this exact
+    // branch silently swallowed every call once, and a validator that never
+    // fires looks identical to one that finds nothing wrong.
+    debugLog(`[elementType] role unresolved for ${target}; ${verb} passed unchecked`);
     return { valid: true };
   }
 
-  const role = description.role.toLowerCase();
+  if (SELECTION_ROLES.has(role)) {
+    // The label is often the dropdown's *current value* rather than a name, so
+    // it is quoted as "reads" instead of presented as what the element is
+    // called. When resolution fell back to the role itself there is no label to
+    // report, and repeating the role back ("a combobox (reads \"combobox\")")
+    // would be noise in text the model has to act on.
+    const label = description?.label;
+    const reads = label && label.toLowerCase() !== role ? ` (reads "${label}")` : '';
+    return {
+      valid: false,
+      reason:
+        `${target} is ${article(role)} ${role}${reads}, not a text field, so "${verb}" cannot ` +
+        `enter text there. ${capitalize(article(role))} ${role} only accepts one of its ` +
+        `existing options.`,
+      suggestions: [
+        `To choose an option: ["select", "${target}", "<option text>"] — or ["click", "${target}"], ` +
+          `then snapshot and click the option you want.`,
+        `To enter free text: it belongs in a different element. Take ["snapshot", "-i"] and look for ` +
+          `a textbox — on a form row these sit side by side, and the text field is usually the ` +
+          `one after the dropdown.`,
+      ],
+    };
+  }
 
-  // Check: fill/type should target text-entry fields, not selection widgets
-  if (verb === 'fill' || verb === 'type') {
-    // Valid roles for text entry
-    const validTextRoles = new Set([
-      'textbox',
-      'textarea',
-      'searchbox',
-      'input', // Generic input, likely text
-    ]);
-
-    // Invalid roles (selection widgets)
-    const invalidRoles = new Set([
-      'combobox',
-      'select',
-      'listbox',
-      'menu',
-      'menuitem',
-    ]);
-
-    if (invalidRoles.has(role)) {
-      const label = description.label || target;
-      return {
-        valid: false,
-        reason:
-          `Cannot ${verb} "${label}" (${target}): it is a ${role}, not a text input field. ` +
-          `Use "select" or "click" to choose from a ${role}, not "${verb}" to enter free text.`,
-        suggestions: [
-          `If you need to choose from preset options, use: ["select", "${target}", "option-text"]`,
-          `If you need to enter custom text, look for a nearby textbox instead of this ${role}.`,
-        ],
-      };
-    }
-
-    // Also check: some roles are ambiguous or wrong
-    if (!validTextRoles.has(role)) {
-      // Unknown or unexpected role for text entry — warn but don't block
-      // This lets through edge cases while logging suspicious attempts
-      console.warn(
-        `[validation] ${verb} on unusual role "${role}" for ${target} (${description.label})`,
-      );
-    }
+  if (!TEXT_ENTRY_ROLES.has(role)) {
+    debugLog(`[elementType] ${verb} at unlisted role "${role}" for ${target}; allowed`);
   }
 
   return { valid: true };
 }
 
 /**
- * Find nearby textbox elements that might be what the model meant.
+ * List the text fields on the page, so a refusal can name the alternatives.
  *
- * When validation fails, this helps the model find the right target. Looks at
- * the last snapshot for textbox elements near the failed target.
+ * Reads `data.refs` from the `--json` envelope — the browser's own role map,
+ * rather than a regex over rendered lines. The earlier version of this parsed
+ * text that `--json` never produces, so it always returned nothing and the
+ * refusal carried no alternatives at all.
  *
- * Best-effort: if the snapshot is unavailable or contains no textboxes, returns
- * an empty array. The model still gets the refusal message and can take a new
- * snapshot itself.
+ * Best-effort throughout: an empty list still leaves the caller with a refusal
+ * that explains itself.
  */
 export async function findNearbyTextboxes(
   perception: Perception,
   signal?: AbortSignal,
+  limit = 6,
 ): Promise<string[]> {
   try {
-    // Get the interactive snapshot
-    const snapshot = await perception.structure(signal);
-    if (!snapshot.text) return [];
+    const observation = await perception.structure(signal);
+    const refs = parseRefs(observation.text);
 
-    // Parse for textbox lines
-    const lines = snapshot.text.split('\n');
-    const textboxRefs: string[] = [];
-
-    for (const line of lines) {
-      // Match lines like: - textbox "Custom name" [ref=e6]
-      const match = /^\s*-\s*textbox\s+"([^"]*)"\s+\[ref=(@?e\d+)\]/.exec(line);
-      if (match) {
-        const label = match[1];
-        const ref = match[2];
-        textboxRefs.push(`${ref} ("${label}")`);
-      }
+    const found: string[] = [];
+    for (const [ref, entry] of refs) {
+      const role = entry.role?.toLowerCase();
+      if (!role || !TEXT_ENTRY_ROLES.has(role)) continue;
+      found.push(entry.name ? `@${ref} — ${role} "${entry.name}"` : `@${ref} — ${role}`);
+      if (found.length >= limit) break;
     }
-
-    return textboxRefs.slice(0, 5); // Limit to 5 suggestions
+    return found;
   } catch {
     return [];
   }
+}
+
+/** "an option", "a combobox". The refusal is prose the model reads. */
+function article(word: string): string {
+  return /^[aeiou]/i.test(word) ? 'an' : 'a';
+}
+
+function capitalize(word: string): string {
+  return word.charAt(0).toUpperCase() + word.slice(1);
+}
+
+/**
+ * Pull the ref map out of a snapshot, from either form it arrives in.
+ *
+ * `structure()` goes through `read` (plain text) while `describe()` goes through
+ * `probe` (`--json`). Handling both here means callers do not have to know which
+ * one they were handed — the mistake that produced the dead regex.
+ */
+function parseRefs(
+  text: string,
+): Map<string, { role?: string; name?: string }> {
+  const out = new Map<string, { role?: string; name?: string }>();
+  if (!text) return out;
+
+  const start = text.indexOf('{');
+  if (start !== -1) {
+    try {
+      const parsed = JSON.parse(text.slice(start)) as {
+        data?: { refs?: Record<string, { name?: unknown; role?: unknown }> };
+      };
+      const refs = parsed?.data?.refs;
+      if (refs) {
+        for (const [ref, entry] of Object.entries(refs)) {
+          out.set(ref, {
+            ...(typeof entry.role === 'string' ? { role: entry.role } : {}),
+            ...(typeof entry.name === 'string' && entry.name.trim()
+              ? { name: entry.name.trim() }
+              : {}),
+          });
+        }
+        return out;
+      }
+    } catch {
+      // Not an envelope. Fall through to the text form.
+    }
+  }
+
+  // Plain text. `[ref=eN]` may be preceded by other attributes, and the name may
+  // be absent — both observed on the page this module was written for.
+  for (const line of text.split('\n')) {
+    const match = /^\s*-?\s*([a-zA-Z]+)\s*(?:"((?:[^"\\]|\\.)*)")?[^\[]*\[[^\]]*\bref=(e\d+)\b/.exec(
+      line,
+    );
+    if (!match) continue;
+    const [, role, name, ref] = match;
+    out.set(ref!, {
+      ...(role ? { role } : {}),
+      ...(name?.trim() ? { name: name.replace(/\\(.)/g, '$1').trim() } : {}),
+    });
+  }
+  return out;
 }

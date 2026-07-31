@@ -1,5 +1,5 @@
 import type { Channel, ChannelOutcome } from '../channel/channel.js';
-import type { Perception } from '../perception/perception.js';
+import { parseRefMap, type Perception } from '../perception/perception.js';
 import type { RiskLevel } from '../logging/operationLog.js';
 import type { PermissionLevel } from '../config/config.js';
 import { createCredential, type ApprovalMode } from './credential.js';
@@ -13,6 +13,7 @@ import { judge, type Verdict } from '../kernel/judge.js';
 import { readbackTarget } from './readback.js';
 import { classifySensitivity } from './sensitivity.js';
 import { validateElementType, findNearbyTextboxes } from './elementTypeValidation.js';
+import { RefWitness, checkRefFreshness } from './refFreshness.js';
 
 /**
  * The gate: intercepts write operations, shows confirmation cards, issues
@@ -67,6 +68,15 @@ export class Gate {
    * other dependency is fixed at startup; this one is explicitly user-controlled.
    */
   private permissionLevel: PermissionLevel;
+  /**
+   * What the model last saw at each ref.
+   *
+   * Owned here because the gate is what has to refuse on it, and fed by the
+   * loop through `witnessSnapshot` on every snapshot the model reads. Splitting
+   * ownership from the refusal would put the two halves of one invariant in two
+   * files, which is how they drift apart.
+   */
+  private readonly witness = new RefWitness();
 
   constructor(deps: GateDeps) {
     this.channel = deps.channel;
@@ -86,6 +96,17 @@ export class Gate {
   /** Switch permission level. Called by the `/permission` command. */
   setPermissionLevel(level: PermissionLevel): void {
     this.permissionLevel = level;
+  }
+
+  /**
+   * Record what the model just saw, so a later write can be checked against it.
+   *
+   * Called by the loop with the raw text of every snapshot the model reads. The
+   * gate cannot take this look itself: what matters is the page as the *model*
+   * saw it when it chose a ref, not the page at the moment it writes.
+   */
+  witnessSnapshot(snapshotText: string): void {
+    this.witness.record(parseRefMap(snapshotText));
   }
 
   /**
@@ -111,6 +132,15 @@ export class Gate {
     }
 
     const verb = command[0];
+
+    // Is the target still the element the model chose? This runs first: if the
+    // ref now points somewhere else, everything downstream — the type check,
+    // the before-value, the card, the readback — is describing the wrong
+    // element, and each one would confirm the write against it.
+    const freshness = await checkRefFreshness(command, this.witness, this.perception, signal);
+    if (!freshness.fresh) {
+      return { kind: 'refused', reason: 'stale_ref', message: freshness.reason };
+    }
 
     // Validate element type matches the operation
     const validation = await validateElementType(command, this.perception, signal);

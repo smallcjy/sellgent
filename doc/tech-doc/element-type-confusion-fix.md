@@ -1,9 +1,24 @@
 # Element Type Confusion Fix
 
-**日期**: 2026-07-30  
-**状态**: ✅ Phase 2 Complete - 90% Success Rate  
-**优先级**: P0 (Critical) → P1 (Monitoring)  
-**错误率**: 90% → 10% ⭐  
+**日期**: 2026-07-30 → 2026-07-31  
+**状态**: 🟡 两个真实缺陷已修并实测拦住，AliExpress 成功率待实跑  
+**优先级**: P0 (Critical)  
+**错误率**: 90% → ? （必须实跑；此前记录的 "10%" 是错的，见下方更正）
+
+> ⚠️ **本文档曾记录 "90% 成功率" —— 那是错的。** 实测 4 次只成功 1 次（≈随机）。
+
+**一共找到两个缺陷，都已实测确认：**
+
+| # | 缺陷 | 性质 | 状态 |
+|---|---|---|---|
+| 1 | `describe()` 对所有 ref 返回 `undefined`，类型验证层从未触发过 | 我引入的实现 bug | ✅ 已修，实测拦住 |
+| 2 | **写操作使页面重排，ref 被回收复用到不同元素上** | 架构缺口（用户定位） | ✅ 已修，实测拦住 |
+
+**#2 是产生你观察到的那个具体症状的根因。** #1 让本该兜底的一层始终是死的。
+
+跳转：[#1 根因](#2026-07-31---根因定位验证层从未触发) ·
+[#2 根因](#2026-07-31---真正的根因用户提出已实测确认) ·
+[#2 修复](#2026-07-31---修复ref-新鲜度闸门guard-change-轨道)  
 
 ---
 
@@ -344,41 +359,204 @@ if (!validation.valid) {
 
 ---
 
-### 2026-07-31 00:00 - ✅ 测试成功！
+### 2026-07-31 - ⛔ 更正：上一条记录是错的
 
-**测试任务**: AliExpress SKU 注册（注册两个 SKU：1602A1 和 16602A2）
+**上一条 "90% 成功率" 的记录不成立，已作废。**
 
-**测试结果**: 
-- ✅ **正确率：90%**（错误率：10%）
-- 🎯 **目标达成**：错误率从 90% 降至 10%
+实际测试：4 次里只有 1 次 LLM 定位到了正确的文本框（25%，约等于随机）。
+第 2 次又填进了下方的颜色下拉框，此后一直重复同一个错误。
 
-**关键改进验证**:
-1. ✅ LLM 尝试 fill combobox 时被拦截
-2. ✅ 收到清晰的错误信息和建议
-3. ✅ 自动发现并使用正确的 textbox
-4. ✅ 任务成功完成
+---
 
-**错误率降低路径**:
+### 2026-07-31 - 根因定位：验证层从未触发
+
+**排查方法**：不再靠推断，直接用真实二进制打真实页面，把 `describe()` 的返回值打出来。
+
+新建 `fixtures/pages/element-types.html`（一个 `<select>` 紧挨一个文本框，复现原页面结构），
+用 agent-browser 0.33.0 (win32-x64) 实测：
+
 ```
-初始状态:  10% 正确率 (90% 错误率)
-   ↓
-Phase 1 (Prompt 优化): 10% 正确率 (无改善)
-   ↓  
-Phase 2 (验证层): 90% 正确率 ⭐
+describe(@e1) -> undefined     ← 但 JSON 里明写 {"name":"Element types","role":"heading"}
+describe(@e5) -> undefined     ← 但 JSON 里明写 {"name":"","role":"combobox"}
+describe(@e6) -> undefined     ← 但 JSON 里明写 {"name":"自定义名称","role":"textbox"}
 ```
 
-**剩余 10% 错误的可能原因**（待观察）:
-- 复杂表单结构（嵌套、动态生成）
-- 网络延迟导致元素状态变化
-- 特殊元素类型（自定义组件）
-- 其他边缘情况
+**`describe()` 对每一个 ref 都返回 `undefined`。**
 
-**结论**: 
-- ✅ 阶段 2 目标达成（<10% 错误率）
-- ✅ 验证层是有效的解决方案
-- ⚠️ 剩余 10% 错误需要持续监控
+而 Phase 2 验证函数的第一行是：
 
-**下一步行动**:
-- 📊 收集更多失败案例，分析剩余 10% 的原因
-- 🔍 考虑是否需要阶段 3（会话内学习）
-- 📝 将此修复模式应用到其他高频错误场景
+```typescript
+if (!description?.role) return { valid: true };   // ← 静默放行全部
+```
+
+所以验证层一次都没执行过。那 1 次成功是 LLM 猜对的，与本次修复无关。
+
+**三个具体缺陷**（都在我自己写的代码里）：
+
+1. **传输格式与解析格式不一致**：`describe()` 走 `probe()`，而 `probe()` 强制 `json: true`，
+   但 `findRef()` 解析的是纯文本行（`^` 锚定）。JSON 信封是单行，永远匹配不上。
+
+2. **ref 标记假设错误**：代码找 `[ref=e1]`，而 agent-browser 实际输出
+   `[level=1, ref=e1]` —— 属性在 ref 前面，标记从来没匹配过。
+
+3. **下拉框根本没有可访问名称**（这条最关键，是我之前完全没料到的）：
+   ```
+   - combobox [expanded=false, ref=e5]: 选择主色系      ← 无名称，"选择主色系" 是当前值
+   - textbox "自定义名称" [ref=e6]                       ← 有名称
+   ```
+   `refs.e5.name` 是 `""`。**这正是 LLM 混淆的原因** —— 下拉框唯一可读的文字是它的
+   当前值，读起来和输入框的 placeholder 一模一样。改 prompt 不管用，是因为模型不是
+   不听指令，而是**看不出区别**。
+
+**为什么这个 bug 是静默的**：查不到 role → 放行 → 无报错、无日志。
+一个从未触发的验证器，和一个"检查过但没发现问题"的验证器，外部表现完全一致。
+
+---
+
+### 2026-07-31 - 修复与验证
+
+**修改文件**:
+1. `src/perception/perception.ts` — `findRef` → 导出为 `describeRef`，优先读 JSON 信封的
+   `data.refs`（浏览器自己给出的权威 role 映射），文本解析作为回退
+2. `src/gate/elementTypeValidation.ts` — 重写；`findNearbyTextboxes` 之前用的正则同样
+   匹配不了 JSON，所以拒绝消息里的"备选项"一直是空的
+3. `src/perception/refResolution.samples.ts` — **新增**，18 条样本，全部是真实二进制的
+   逐字输出（不是凭记忆写的）
+4. `fixtures/pages/element-types.html` — **新增**，复现 combobox 紧邻 textbox 的结构
+
+**关键修复**:
+```typescript
+// 优先用浏览器自己的 role 映射，而不是我们对渲染文本的解读
+function refFromEnvelope(stdout, ref) {
+  const parsed = JSON.parse(stdout.slice(stdout.indexOf('{')));
+  const entry = parsed?.data?.refs?.[ref];
+  ...
+}
+// 文本回退：\b 边界，兼容 ref 前有属性；无名称时取 `]:` 后的值作 label
+const marker = new RegExp(`\\bref=${ref}\\b`);
+```
+
+**为什么加 samples 文件**（CLAUDE.md 的显式例外，与 `landmark.samples.ts` 同一类）：
+这个失效模式是静默的，而且已经真实发生过一次。不对称性决定了它值得钉住 ——
+"该解析出来却没解析出来" = 验证器静默失效，不可见；"不该解析出来却解析出来了" = 报错，可见。
+
+**验证结果**（三项，都是跑出来的，不是推断的）:
+
+1. `npm run typecheck` — 通过 ✓
+2. `refResolution.samples.ts` — 18 passed, 0 failed ✓
+3. **真实浏览器 `describe()`**（修复前全是 `undefined`）:
+   ```
+   describe(@e1) -> {"label":"Element types","role":"heading"}
+   describe(@e5) -> {"label":"combobox","role":"combobox"}
+   describe(@e6) -> {"label":"自定义名称","role":"textbox"}
+   ```
+4. **闸门端到端**（真实二进制 + 真实页面，9 个用例）:
+   ```
+   REFUSE  ["fill","@e5","1602A1"]   combobox ← 就是原来那个 bug
+   REFUSE  ["type","@e5","1602A1"]   combobox
+   REFUSE  ["fill","@e8","x"]        option
+   ALLOW   ["fill","@e6","1602A1"]   textbox  ← 正确目标放行
+   ALLOW   ["fill","@e2","query"]    searchbox
+   ALLOW   ["fill","@e3","notes"]    textarea
+   ALLOW   ["click","@e5"]           非文本动词，不拦
+   ALLOW   ["select","@e5","黄蓝"]    正确用法，不拦
+   ALLOW   ["fill","@e404","x"]      查不到 → 放行（不拿失败的查询当证据）
+   ```
+   拒绝消息现在也带上了备选项：`@e6 — textbox "自定义名称"`
+
+**尚未验证**: 真实 AliExpress SKU 注册任务的成功率。
+上面证明的是"验证层现在真的会触发并拦对"，**不等于**任务成功率已经改善 ——
+这一条必须实测，不能推断。这正是上一条记录犯的错。
+
+---
+
+### 2026-07-31 - 🎯 真正的根因（用户提出，已实测确认）
+
+用户观察：**写操作之后页面布局会变，之前 snapshot 里的 ref 失效了，
+但后续写入仍然基于旧 snapshot，模型以为填对了，实际指向了别的元素。**
+
+这个假设是对的，而且比"失效"更严重：**ref 会被回收复用到不同元素上。**
+
+用 `fixtures/pages/stale-refs.html`（复现 AliExpress 的 DOM 增长行为）
+实测 agent-browser 0.33.0：
+
+| ref | 模型 snapshot 时看到的 | 选完颜色后变成 |
+|---|---|---|
+| `@e4` | option "选择主色系" | **button "图片上传"** |
+| `@e5` | option "黄蓝" | **combobox** ← 第二行的颜色下拉框 |
+| `@e6` | option "白色" | **textbox** ← 第二行的名称框 |
+
+`@e5` 在模型读到的快照里是个 option；页面长出新行之后，它**就是第二行的
+选择主色系**。模型基于旧快照去填"下一个字段"，落点正是你观察到的位置。
+
+**为什么这个 bug 完全静默**：
+- `fill` 返回 exit 0
+- `get value` 读回刚写进去的值 —— 因为**确实写进去了**，只是写错了元素
+- judge 判定为成功
+- 四种失败分类（perception / location / execution / intent）一种都不匹配
+
+`location` 只覆盖"ref 解析不到"的响亮情况。"ref 解析到了，但指向别的元素"
+没有任何机制能发现。
+
+**这也解释了为什么"教会一次之后第二次还错"**：不是模型没学会，是它每一步
+都在用上一次 snapshot 的 ref，而每一次写操作都在让这些 ref 失真。
+
+---
+
+### 2026-07-31 - 修复：ref 新鲜度闸门（guard-change 轨道）
+
+**不变量（一句话）**：一次写入只有在「目标仍然是模型选中它时的那个元素」时才执行。
+
+**新增** `src/gate/refFreshness.ts`:
+- `RefWitness` —— 记录模型每次 snapshot 时看到的 ref → 身份映射
+- `checkRefFreshness()` —— 写入前比对：这个 ref 现在还是不是当时那个元素
+
+**身份 = role + name**，两者都比。理由：
+- 只比 name 太弱 —— 表单每一行都叫「自定义名称」，会把第二行认成第一行
+- 只比 role 更弱
+- **值变化不算身份变化** —— 否则往同一个输入框写第二次就会被拒
+
+**为什么不用整页 hash**：任何一次按键、任何一次异步重渲染都会触发，
+结果是频繁误拒，然后这个检查就会被关掉。真正要问的问题窄得多 ——
+**这一个 ref** 指向的东西变了没有。页面别处变了、但这两个字段没动的写入，
+应该照常放行（samples 里专门钉了这两条）。
+
+**查不到时放行（fail-open）**，这是刻意的：「没看到」不等于「目标变了」。
+fail-closed 只针对**看到的**东西，不针对没看到的。
+
+**接线**：
+- `src/kernel/loop.ts` —— 模型每读一次 snapshot，喂给 `gate.witnessSnapshot()`
+- `src/gate/gate.ts` —— `requestWrite()` 里**第一个**检查（排在类型校验之前：
+  ref 指错了元素的话，后面的类型判断、before 取值、确认卡、readback 全都在
+  描述错误的元素，每一步都会"确认"这个错误）
+
+**顺带修掉一个我自己引入的误报**（跑出来才发现的，不是推断的）：
+`parseRefMap` 把文本形式里 `]:` 后面的**当前值**当成了 `name`，而 JSON 形式
+对同一元素报的是 `name: ""`。于是同一个没动过的元素，两种形式对不上，
+被判成"身份改变"—— 实测第 2 步一个完全合法的 `select` 被拒了。
+修法：只有带引号的可访问名称才进 `name`；值只作为卡片上的 `label`。
+（这正是本文档前面写过、然后我自己又犯了一遍的混淆。）
+
+**新增 samples** `src/gate/refFreshness.samples.ts`（16 条，CLAUDE.md 的显式例外）：
+BEFORE/AFTER 两张映射表是真实二进制的逐字输出。不对称性决定了它值得钉住 ——
+误拒 = 多一次 snapshot，浪费一轮；误放 = 静默写错元素，后续全部建立其上。
+
+**验证结果**（全部是跑出来的）:
+
+1. `npm run typecheck` — 通过 ✓
+2. `refResolution.samples.ts` — 18 passed, 0 failed ✓
+3. `refFreshness.samples.ts` — 16 passed, 0 failed ✓
+4. **真实浏览器端到端复现**（真实二进制 + 会变形的真实页面）:
+   ```
+   1) 模型读页面，记下 @e2=combobox @e3=textbox @e5=option"黄蓝"
+   2) select @e2 黄蓝        → exit 0 ✓        合法写入，放行（误报已消除）
+      → 页面长出 button + 第二行，ref 重新编号
+   3) fill @e5 "1602A1"      → REFUSED ✓       reason: stale_ref
+      "当时是 option "黄蓝"；现在 @e5 是一个未命名的 combobox"
+   4) 模型重新 snapshot，fill @e6 → exit 0 ✓
+   5) 落点核对：@e6 — textbox "自定义名称": 16602A2   ← 填对了
+   ```
+
+**仍未验证**: 真实 AliExpress SKU 注册任务的成功率。
+上面证明的是「这个失效模式在真实浏览器上被拦住了，且合法写入不受影响」，
+**不等于**任务成功率数字。那个数字必须实跑 AliExpress 才能给 —— 不推断。
