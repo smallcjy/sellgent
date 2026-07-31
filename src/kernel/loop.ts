@@ -272,6 +272,7 @@ export class Kernel {
         if (response.toolCalls.length === 0) {
           const summary = response.text ?? undefined;
           await this.maybeOfferRoute(trajectory, instruction, summary, signal);
+          await this.maybeOfferTemplate(trajectory, instruction, summary, signal);
           return this.stop(session, 'done', rounds, summary);
         }
 
@@ -355,6 +356,7 @@ export class Kernel {
             session.addToolResult(call.id, 'acknowledged');
             if (outcome === 'done') {
               await this.maybeOfferRoute(trajectory, instruction, summary, signal);
+              await this.maybeOfferTemplate(trajectory, instruction, summary, signal);
             }
             return this.stop(session, outcome, rounds, summary);
           }
@@ -521,6 +523,44 @@ export class Kernel {
       );
     } catch {
       // Same rule as recall: memory is an accelerant, not a dependency.
+    }
+  }
+
+  /**
+   * Offer a finished run as a task template.
+   *
+   * Same conditions as offerRoute: only when writes happened, and failures are
+   * swallowed so memory never breaks a turn that succeeded.
+   *
+   * Called after offerRoute — templates are richer (route + field mappings +
+   * pitfalls), so if both are offered, route comes first (lighter question).
+   */
+  private async maybeOfferTemplate(
+    trajectory: Trajectory,
+    instruction: string,
+    summary: string | undefined,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    if (!this.deps.memory?.offerTemplate) return;
+    if (trajectory.writes === 0) return;
+    try {
+      await this.deps.memory.offerTemplate(
+        {
+          instruction,
+          summary: summary ?? '',
+          steps: trajectory.steps,
+          writes: trajectory.writes,
+          ...(trajectory.snapshotBeforeLastWrite
+            ? { snapshotBeforeLastWrite: trajectory.snapshotBeforeLastWrite }
+            : {}),
+          ...(trajectory.urlBeforeLastWrite
+            ? { urlBeforeLastWrite: trajectory.urlBeforeLastWrite }
+            : {}),
+        },
+        signal,
+      );
+    } catch {
+      // Same rule as recall and offerRoute: memory is optional.
     }
   }
 
