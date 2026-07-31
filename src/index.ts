@@ -75,7 +75,19 @@ async function main(): Promise<void> {
     {
       current: () => gate.getPermissionLevel(),
       describe: (level) => gate.describeLevel(level),
-      set: (level) => gate.setPermissionLevel(level),
+      set: (level) => {
+        gate.setPermissionLevel(level);
+        // Persist for the next startup, the same way /profile does. Without this
+        // the level lived only in this process: the gate was switched, the .env
+        // was not, and the next loadConfig read PERMISSION_LEVEL back as absent
+        // — so the level silently reverted to `default` on every restart.
+        // A failed write must not take the session down, but it must not pass
+        // for success either: the user is owed the knowledge that the level
+        // they just set is not the one they will get next time.
+        void setEnv('PERMISSION_LEVEL', level).catch(() => {
+          ui.onNotice('Could not save the permission level — it will reset to default on restart.');
+        });
+      },
     },
     memoryStore,
     {
