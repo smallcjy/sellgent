@@ -46,6 +46,26 @@ export type FreshnessResult =
 const REF_PATTERN = /^@?(e\d+)$/;
 
 /**
+ * Verbs this check applies to: the ones that write a value at a target.
+ *
+ * `click` is deliberately excluded, and that exclusion is the difference
+ * between a check that helps and one that gets switched off.
+ *
+ * The failure being prevented is a *silent* one — a value written into the
+ * wrong field, where the command exits 0 and reading it back returns the value
+ * just written, so nothing downstream can tell. A misdirected click is not
+ * that: the page either visibly does the wrong thing or nothing at all, the
+ * model sees it in the next snapshot, and the loop recovers.
+ *
+ * Against that small gain, clicking is how a page is *explored* — opening a
+ * dropdown, revealing a menu, expanding a row — and exploration is exactly when
+ * refs churn most. Gating clicks on freshness therefore refuses hardest during
+ * the normal operation of a page, which is what happened on the first version
+ * of this: opening a colour dropdown became unreachable.
+ */
+const VALUE_WRITING_VERBS = new Set(['fill', 'type', 'select', 'clear', 'upload']);
+
+/**
  * What the model was looking at when it chose a target.
  *
  * Recorded per snapshot the model reads, and consulted when it writes. The
@@ -89,6 +109,9 @@ export async function checkRefFreshness(
   perception: Perception,
   signal?: AbortSignal,
 ): Promise<FreshnessResult> {
+  const verb = command[0];
+  if (!verb || !VALUE_WRITING_VERBS.has(verb)) return { fresh: true };
+
   const target = command[1];
   const match = target ? REF_PATTERN.exec(target.trim()) : null;
   if (!match) return { fresh: true };
@@ -110,6 +133,16 @@ export async function checkRefFreshness(
   }
 
   if (sameIdentity(remembered, current)) return { fresh: true };
+
+  // A mismatch between two anonymous elements is not evidence worth refusing
+  // on — most of a real page's refs are unnamed layout wrappers.
+  if (!isIdentifiable(remembered) || !isIdentifiable(current)) {
+    debugLog(
+      `[refFreshness] @${ref} differs but is not identifiable ` +
+        `(${describe(remembered)} -> ${describe(current)}); allowed`,
+    );
+    return { fresh: true };
+  }
 
   debugLog(
     `[refFreshness] @${ref} moved: ${describe(remembered)} -> ${describe(current)}`,
@@ -137,9 +170,32 @@ export async function checkRefFreshness(
  * A value change is not an identity change: filling a field updates the text
  * after `]:` in the text form, and refusing on that would refuse every second
  * write to the same input.
+ *
+ * Both sides must come from the same snapshot form. The two forms disagree
+ * about unnamed containers — text renders their inner content where JSON
+ * reports an empty accessible name — so mixing them makes an untouched element
+ * compare unequal to itself. `Gate.witnessPage` is what guarantees this.
  */
 function sameIdentity(a: RefIdentity, b: RefIdentity): boolean {
   return a.role === b.role && a.name === b.name;
+}
+
+/**
+ * Is this identity specific enough to accuse a ref of having moved?
+ *
+ * On the real page 6 of 15 refs were `generic ""` — no role distinction worth
+ * anything and no name at all. A mismatch involving one of those says almost
+ * nothing about whether the element moved, and acting on it costs the model a
+ * refusal it cannot act on either.
+ *
+ * So an anonymous target is not judged. This narrows the check to exactly the
+ * elements a value gets written into — those have a role that means something
+ * (`textbox`, `combobox`) — and keeps it away from the layout wrappers that
+ * make up most of a real page's snapshot.
+ */
+function isIdentifiable(id: RefIdentity): boolean {
+  if (id.name) return true;
+  return id.role !== '' && id.role !== 'generic';
 }
 
 /** How a ref is named in the refusal the model reads. */

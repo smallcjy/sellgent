@@ -347,13 +347,13 @@ export class Kernel {
 
           let outcome = await this.deps.channel.read(parsed.command, signal);
 
-          // A snapshot is where the model gets its refs, so it is also the only
-          // record of what it believed each ref was. Handed to the gate, which
-          // checks a later write against it — the page renumbers refs when it
-          // adds or removes elements, and a ref that survives renumbering onto
-          // a *different* element is a silent wrong write.
+          // A snapshot is where the model gets its refs, so it marks what it
+          // believed each ref was. The gate re-reads the page itself rather
+          // than taking this output: both sides of its later comparison have
+          // to come from one snapshot form, or an untouched element compares
+          // unequal to itself. See Gate.witnessPage.
           if (outcome.kind === 'ran' && isSnapshot(parsed.command)) {
-            this.deps.gate.witnessSnapshot(outcome.result.stdout);
+            await this.deps.gate.witnessPage(signal);
           }
 
           if (outcome.kind === 'refused' && outcome.reason === 'write_needs_approval') {

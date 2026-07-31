@@ -99,14 +99,28 @@ export class Gate {
   }
 
   /**
-   * Record what the model just saw, so a later write can be checked against it.
+   * Record the page as it stands at the moment the model reads it, so a later
+   * write can be checked against it.
    *
-   * Called by the loop with the raw text of every snapshot the model reads. The
-   * gate cannot take this look itself: what matters is the page as the *model*
-   * saw it when it chose a ref, not the page at the moment it writes.
+   * Called by the loop whenever the model takes a snapshot. It deliberately
+   * does **not** accept the model's snapshot text, even though the loop has it
+   * in hand and passing it would save a probe.
+   *
+   * The reason is a regression this caused: the two snapshot forms disagree
+   * about the same untouched element. Text renders a container's inner content
+   * where JSON reports its accessible name —
+   *
+   *   text  @e5  {role:"generic", name:"使用LazGlobal账号登录"}
+   *   json  @e5  {role:"generic", name:""}
+   *
+   * — so recording from text and checking against JSON made every such element
+   * compare unequal to itself, and ordinary clicks were refused as "the element
+   * changed". Both sides of a comparison must come from one source; this is it.
+   *
+   * Cost: one probe per model snapshot. Paid deliberately.
    */
-  witnessSnapshot(snapshotText: string): void {
-    this.witness.record(parseRefMap(snapshotText));
+  async witnessPage(signal?: AbortSignal): Promise<void> {
+    this.witness.record(await this.perception.refMap(signal));
   }
 
   /**

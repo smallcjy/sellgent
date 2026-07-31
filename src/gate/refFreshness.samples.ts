@@ -105,9 +105,11 @@ await check(
   false,
 );
 
+// The same recycling via `click` is deliberately NOT refused — see the
+// regression rows below for why clicking is left alone.
 await check(
-  'ref recycled from option to button',
-  ['click', '@e4'],
+  'ref recycled from option to button, reached by fill',
+  ['fill', '@e4', 'x'],
   witnessOf(BEFORE),
   pageShowing(AFTER),
   false,
@@ -195,6 +197,88 @@ await check(
   pageShowing(BEFORE), // BEFORE has no e9 at all
   true,
 );
+
+// ── Regressions from the first version, both observed on the real page ────
+//
+// 1. `click` was gated. Clicking is how a page is explored — opening the
+//    colour dropdown churns refs — so gating it refused hardest during normal
+//    operation and made the dropdown unreachable. A misdirected click is also
+//    not the silent failure this exists for: the page visibly does the wrong
+//    thing and the next snapshot shows it.
+
+await check(
+  'click is not gated, even on a ref that moved',
+  ['click', '@e5'],
+  witnessOf(BEFORE),
+  pageShowing(AFTER),
+  true,
+);
+
+await check(
+  'hover and other reads are untouched',
+  ['hover', '@e5'],
+  witnessOf(BEFORE),
+  pageShowing(AFTER),
+  true,
+);
+
+await check(
+  'press has no ref target at all',
+  ['press', 'Enter'],
+  witnessOf(BEFORE),
+  pageShowing(AFTER),
+  true,
+);
+
+// The verbs that ARE gated — the silent ones.
+await check(
+  'select is gated',
+  ['select', '@e5', '黄蓝'],
+  witnessOf(BEFORE),
+  pageShowing(AFTER),
+  false,
+);
+
+await check(
+  'clear is gated',
+  ['clear', '@e6'],
+  witnessOf(BEFORE),
+  pageShowing(AFTER),
+  false,
+);
+
+// 2. Anonymous layout wrappers. Measured on the real page: 6 of 15 refs were
+//    `generic ""`. A mismatch between two of those is not evidence, and the
+//    model cannot act on the refusal either.
+
+const ANON_BEFORE = { e7: { role: 'generic', name: '' } };
+const ANON_AFTER = { e7: { role: 'generic', name: '' } };
+
+await check(
+  'two anonymous generics are not judged',
+  ['fill', '@e7', 'x'],
+  witnessOf({ ...BEFORE, ...ANON_BEFORE }),
+  pageShowing({ ...AFTER, e7: { role: 'group', name: '' } }),
+  true,
+);
+
+await check(
+  'unnamed but meaningfully-roled elements are still judged',
+  ['fill', '@e2', 'x'],
+  witnessOf(BEFORE), // e2 = combobox ""
+  pageShowing({ ...AFTER, e2: { role: 'textbox', name: '' } }),
+  false,
+);
+
+await check(
+  'a named element that becomes anonymous is not judged',
+  ['fill', '@e3', 'x'],
+  witnessOf(BEFORE), // e3 = textbox "自定义名称"
+  pageShowing({ ...AFTER, e3: { role: 'generic', name: '' } }),
+  true,
+);
+
+void ANON_AFTER;
 
 // ── Non-ref targets are not this check's business ─────────────────────────
 
