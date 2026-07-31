@@ -150,6 +150,21 @@ export interface MemoryPort {
   offerTemplate?(run: FinishedRun, signal?: AbortSignal): Promise<void>;
   /** Offer a correction for keeping. Implementations decide; failures are theirs to swallow. */
   observeCorrection(correction: string, proposed: string): void;
+  /**
+   * Mark the outcome of memories that were recalled this turn.
+   *
+   * Called when a turn ends, with the IDs of memories that were injected and
+   * whether the turn succeeded or failed. This tracks which memories help and
+   * which hurt.
+   */
+  markMemoryOutcomes?(memoryIds: string[], success: boolean): Promise<void>;
+  /**
+   * IDs of the memories (corrections, strategies, route) that were recalled and
+   * injected so far this turn. Called just before `markMemoryOutcomes` so the
+   * loop does not have to track injection state itself — the memory service
+   * already knows what it handed back.
+   */
+  getRecalledMemoryIds?(): string[];
 }
 
 export class Kernel {
@@ -183,7 +198,7 @@ export class Kernel {
 
     try {
       while (rounds < this.deps.maxRounds) {
-        if (signal?.aborted) return this.stop(session, 'aborted', rounds);
+        if (signal?.aborted) return this.stop(session, 'aborted', rounds, undefined, trajectory);
         rounds++;
 
         const { view } = session.viewForLlm({
@@ -273,7 +288,7 @@ export class Kernel {
           const summary = response.text ?? undefined;
           await this.maybeOfferRoute(trajectory, instruction, summary, signal);
           await this.maybeOfferTemplate(trajectory, instruction, summary, signal);
-          return this.stop(session, 'done', rounds, summary);
+          return this.stop(session, 'done', rounds, summary, trajectory);
         }
 
         // Concurrent reads — when every call in this response is a browser read,
@@ -358,7 +373,7 @@ export class Kernel {
               await this.maybeOfferRoute(trajectory, instruction, summary, signal);
               await this.maybeOfferTemplate(trajectory, instruction, summary, signal);
             }
-            return this.stop(session, outcome, rounds, summary);
+            return this.stop(session, outcome, rounds, summary, trajectory);
           }
 
           if (call.name !== BROWSER_TOOL_NAME) {
@@ -447,14 +462,14 @@ export class Kernel {
           }
         }
       }
-      return this.stop(session, 'max_rounds', rounds);
+      return this.stop(session, 'max_rounds', rounds, undefined, trajectory);
     } catch (error) {
-      if (isAbortError(error)) return this.stop(session, 'aborted', rounds);
+      if (isAbortError(error)) return this.stop(session, 'aborted', rounds, undefined, trajectory);
       this.deps.ui.onNotice(
         `This turn stopped on an error: ${error instanceof Error ? error.message : String(error)}`,
         'error',
       );
-      return this.stop(session, 'error', rounds);
+      return this.stop(session, 'error', rounds, undefined, trajectory);
     }
   }
 
@@ -686,7 +701,21 @@ export class Kernel {
     stopReason: StopReason,
     rounds: number,
     summary?: string,
+    trajectory?: Trajectory,
   ): Promise<TurnResult> {
+    // Mark memory outcomes before persisting the session
+    if (this.deps.memory?.markMemoryOutcomes && trajectory) {
+      const success = stopReason === 'done';
+      const memoryIds = this.collectRecalledMemoryIds(trajectory);
+      if (memoryIds.length > 0) {
+        try {
+          await this.deps.memory.markMemoryOutcomes(memoryIds, success);
+        } catch {
+          // Failing to mark outcomes is our problem, not the user's
+        }
+      }
+    }
+
     const pending = session.pendingAppend();
     if (pending.length > 0) {
       try {
@@ -696,6 +725,20 @@ export class Kernel {
       }
     }
     return { stopReason, rounds, ...(summary ? { summary } : {}) };
+  }
+
+  /**
+   * Collect all memory IDs that were recalled this turn.
+   *
+   * Delegates to the memory service, which tracks what it injected. Falls back
+   * to an empty list when the service does not implement tracking (older
+   * implementations or test doubles).
+   */
+  private collectRecalledMemoryIds(_trajectory: Trajectory): string[] {
+    if (!this.deps.memory?.getRecalledMemoryIds) {
+      return [];
+    }
+    return this.deps.memory.getRecalledMemoryIds();
   }
 }
 

@@ -88,6 +88,8 @@ export class JsonlMemoryStore implements MemoryStore {
       ...entry,
       learnedAt: new Date().toISOString(),
       timesSeen: 1,
+      successCount: 0,
+      failureCount: 0,
     };
     await mkdir(dirname(this.filePath), { recursive: true });
     await appendFile(this.filePath, `${JSON.stringify(record)}\n`, 'utf8');
@@ -112,21 +114,24 @@ export class JsonlMemoryStore implements MemoryStore {
         if (e.kind === 'site_knowledge') return true;
         return account !== undefined && e.account === account;
       })
+      .filter((e) => shouldRecall(e))
       .slice(0, limit);
   }
 
   async routes(origin: string, account: string | undefined): Promise<MemoryEntry[]> {
     const all = await this.all();
-    return all.filter(
-      (e) =>
-        e.kind === 'route' &&
-        e.origin === origin &&
-        e.route !== undefined &&
-        // Scoped like a strategy: a route often depends on what this account is
-        // allowed to see, so it does not cross accounts.
-        account !== undefined &&
-        e.account === account,
-    );
+    return all
+      .filter(
+        (e) =>
+          e.kind === 'route' &&
+          e.origin === origin &&
+          e.route !== undefined &&
+          // Scoped like a strategy: a route often depends on what this account is
+          // allowed to see, so it does not cross accounts.
+          account !== undefined &&
+          e.account === account,
+      )
+      .filter((e) => shouldRecall(e));
   }
 
   /** Newest first. Corrupt lines are skipped; a bad line never hides the rest. */
@@ -161,6 +166,20 @@ export class JsonlMemoryStore implements MemoryStore {
     return true;
   }
 
+  async markOutcome(id: string, success: boolean): Promise<void> {
+    const all = await this.all();
+    const entry = all.find((e) => e.id === id);
+    if (!entry) return;
+
+    if (success) {
+      entry.successCount = (entry.successCount ?? 0) + 1;
+    } else {
+      entry.failureCount = (entry.failureCount ?? 0) + 1;
+    }
+
+    await this.rewrite(all);
+  }
+
   /** Replace the file wholesale. Used by deletion and by in-place updates. */
   private async rewrite(entries: MemoryEntry[]): Promise<void> {
     await mkdir(dirname(this.filePath), { recursive: true });
@@ -172,6 +191,23 @@ export class JsonlMemoryStore implements MemoryStore {
 /** Compare texts ignoring case and surrounding whitespace. */
 function normalize(text: string): string {
   return text.trim().toLowerCase();
+}
+
+/**
+ * Should this memory be recalled, based on its success/failure history?
+ *
+ * New memories (fewer than 3 uses) are always recalled — they need chances to
+ * prove themselves. Established memories with a failure rate over 50% are
+ * filtered out: they hurt more than they help.
+ */
+function shouldRecall(entry: MemoryEntry): boolean {
+  const success = entry.successCount ?? 0;
+  const failure = entry.failureCount ?? 0;
+  const total = success + failure;
+
+  if (total < 3) return true; // New memory, give it chances
+  const failureRate = failure / total;
+  return failureRate < 0.5; // Stop recalling if it fails more than it succeeds
 }
 
 /** A line has to carry the fields recall depends on, or it is not usable. */

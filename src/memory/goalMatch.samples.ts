@@ -93,6 +93,8 @@ function route(goal: string, learnedAt: string): MemoryEntry {
     text: goal,
     learnedAt,
     timesSeen: 1,
+    successCount: 0,
+    failureCount: 0,
     route: { goal, path: 'p', landmarks: [{ role: 'heading', name: 'X' }], capturedAt: 'https://shop.example.com/x' },
   };
 }

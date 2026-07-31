@@ -69,6 +69,17 @@ export interface MemoryEntry {
    * scope once it recurs under a second account, per the scope rule above.
    */
   timesSeen: number;
+  /**
+   * How many times a task succeeded after recalling this memory. Incremented
+   * when the turn ends with `outcome === 'done'` and this memory was injected.
+   */
+  successCount: number;
+  /**
+   * How many times a task failed after recalling this memory. Incremented when
+   * the turn ends with a failure stopReason ('blocked', 'max_rounds', 'error')
+   * and this memory was injected.
+   */
+  failureCount: number;
   /** Present only on `kind === 'route'`. */
   route?: RouteDetail;
 }
@@ -104,8 +115,11 @@ export interface RouteDetail {
   capturedAt: string;
 }
 
-/** A memory to be written. `id` / `learnedAt` / `timesSeen` are assigned by the store. */
-export type NewMemoryEntry = Omit<MemoryEntry, 'id' | 'learnedAt' | 'timesSeen'>;
+/** A memory to be written. `id` / `learnedAt` / `timesSeen` / `successCount` / `failureCount` are assigned by the store. */
+export type NewMemoryEntry = Omit<
+  MemoryEntry,
+  'id' | 'learnedAt' | 'timesSeen' | 'successCount' | 'failureCount'
+>;
 
 export interface MemoryStore {
   /**
@@ -145,4 +159,14 @@ export interface MemoryStore {
 
   /** Delete one entry by id. Returns false when the id was not found. */
   forget(id: string): Promise<boolean>;
+
+  /**
+   * Mark a memory as having contributed to a successful or failed task.
+   *
+   * Called when a turn ends: if the memory was recalled and injected, its
+   * success or failure count is incremented. This tracks which memories help
+   * and which hurt, so low-success memories can be filtered out of future
+   * recalls.
+   */
+  markOutcome(id: string, success: boolean): Promise<void>;
 }

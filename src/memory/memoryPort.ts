@@ -61,6 +61,12 @@ export class MemoryService implements MemoryPort {
    * cannot have changed.
    */
   private lastRejectedAt: string | undefined;
+  /** IDs of memories recalled in the current turn. */
+  private lastRecalledIds: string[] = [];
+  /** ID of the route recalled in the current turn. */
+  private lastRecalledRouteId: string | undefined;
+  /** Name of the template invoked in the current turn. */
+  private lastInvokedTemplate: string | undefined;
 
   constructor(private readonly deps: MemoryServiceDeps) {}
 
@@ -70,7 +76,12 @@ export class MemoryService implements MemoryPort {
     if (!origin) return '';
 
     const entries = await this.deps.store.recall(origin, this.deps.account);
-    return renderMemories(entries);
+    const rendered = renderMemories(entries);
+
+    // Track which memories were recalled so we can mark their outcome later
+    this.lastRecalledIds = rendered.ids;
+
+    return rendered.text;
   }
 
   /**
@@ -128,7 +139,12 @@ export class MemoryService implements MemoryPort {
     }
 
     this.deps.onDebug?.(`route "${route.goal}" applied (score ${match.score.toFixed(2)})`);
-    return renderRoute(match.entry);
+    const rendered = renderRoute(match.entry);
+
+    // Track which route was recalled
+    this.lastRecalledRouteId = rendered.id;
+
+    return rendered.text;
   }
 
   observeCorrection(correction: string, proposed: string): void {
@@ -236,6 +252,9 @@ export class MemoryService implements MemoryPort {
       return '';
     }
 
+    // Track which template was invoked
+    this.lastInvokedTemplate = templateName;
+
     this.deps.onDebug?.(`template "${templateName}" loaded`);
     return renderTemplate(template, data);
   }
@@ -304,6 +323,42 @@ export class MemoryService implements MemoryPort {
     const inFlight = this.pending;
     this.pending = [];
     await Promise.allSettled(inFlight);
+  }
+
+  /**
+   * Mark the outcome of memories that were recalled this turn.
+   *
+   * Called by the loop when a turn ends, with whether it succeeded or failed.
+   * Increments success or failure counts for the memories that were injected,
+   * so low-success memories can be filtered out of future recalls.
+   */
+  async markMemoryOutcomes(memoryIds: string[], success: boolean): Promise<void> {
+    for (const id of memoryIds) {
+      await this.deps.store.markOutcome(id, success);
+    }
+
+    // Clear tracked state for the next turn
+    this.lastRecalledIds = [];
+    this.lastRecalledRouteId = undefined;
+    this.lastInvokedTemplate = undefined;
+  }
+
+  /**
+   * Collect all memory IDs that were recalled this turn.
+   *
+   * Called by the loop to gather what should be marked when the turn ends.
+   * Includes corrections/strategies, the route if one was applied, and the
+   * template if one was invoked.
+   */
+  getRecalledMemoryIds(): string[] {
+    const ids = [...this.lastRecalledIds];
+    if (this.lastRecalledRouteId) {
+      ids.push(this.lastRecalledRouteId);
+    }
+    // Templates are stored separately (not in MemoryStore), so they're not
+    // marked via this path. If template success/failure tracking is needed,
+    // it will go through TemplateStore.
+    return ids;
   }
 
   private async learn(correction: string, proposed: string): Promise<void> {

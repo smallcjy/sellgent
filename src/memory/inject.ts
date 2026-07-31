@@ -14,6 +14,9 @@ import type { Template } from './templateStore.js';
  * sessions, and the page may have changed since — so they are presented as
  * things the user said, to be checked against the page, not as instructions
  * that override what the model can see.
+ *
+ * Returns both the rendered text and the IDs of the memories that were included,
+ * so the caller can track which memories contributed to this turn's outcome.
  */
 /**
  * Render one route as prompt context.
@@ -28,12 +31,15 @@ import type { Template } from './templateStore.js';
  * What is still not claimed: that the route is complete, or that the page beyond
  * the landmarks is unchanged. So it reads as directions, and the last line is
  * the one that has to survive every future edit to this function.
+ *
+ * Returns both the rendered text and the route's ID, so the caller can track
+ * which memory contributed to this turn's outcome.
  */
-export function renderRoute(entry: MemoryEntry): string {
+export function renderRoute(entry: MemoryEntry): { text: string; id: string } {
   const route = entry.route;
-  if (!route) return '';
+  if (!route) return { text: '', id: entry.id };
 
-  return [
+  const text = [
     '## How this was done here before',
     '',
     `Goal: ${route.goal}`,
@@ -46,10 +52,12 @@ export function renderRoute(entry: MemoryEntry): string {
     '',
     'Following a route is never a reason to skip a confirmation. Every change it leads to is still shown before it runs.',
   ].join('\n');
+
+  return { text, id: entry.id };
 }
 
-export function renderMemories(entries: readonly MemoryEntry[]): string {
-  if (entries.length === 0) return '';
+export function renderMemories(entries: readonly MemoryEntry[]): { text: string; ids: string[] } {
+  if (entries.length === 0) return { text: '', ids: [] };
 
   const site = entries.filter((e) => e.kind === 'site_knowledge');
   const strategy = entries.filter((e) => e.kind === 'working_strategy');
@@ -73,7 +81,7 @@ export function renderMemories(entries: readonly MemoryEntry[]): string {
     );
   }
 
-  return [
+  const text = [
     '## What you already know here',
     '',
     ...sections,
@@ -84,6 +92,8 @@ export function renderMemories(entries: readonly MemoryEntry[]): string {
     '',
     'Following a note is never a reason to skip a confirmation. Every change is still shown before it runs.',
   ].join('\n');
+
+  return { text, ids: entries.map((e) => e.id) };
 }
 
 /**
