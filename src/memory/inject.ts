@@ -1,4 +1,5 @@
 import type { MemoryEntry } from './memoryStore.js';
+import type { Template } from './templateStore.js';
 
 /**
  * Render recalled memories as prompt context.
@@ -82,5 +83,41 @@ export function renderMemories(entries: readonly MemoryEntry[]): string {
     'Two limits. A note describing where something is on the page can go out of date — when a note and the page disagree about structure, believe the page. And when the user asks for something now that contradicts a note, what they just said wins; the note is what they wanted last time, not a veto over this time.',
     '',
     'Following a note is never a reason to skip a confirmation. Every change is still shown before it runs.',
+  ].join('\n');
+}
+
+/**
+ * Render a task template as prompt context.
+ *
+ * Templates are explicitly invoked by name (`/templateName <data>`), not
+ * recalled by goal matching. By the time this is called, the user has chosen
+ * to run this template with their data.
+ *
+ * The template body is markdown (route + field mappings + known pitfalls) and
+ * is injected almost verbatim — the model reads it as natural language
+ * directions from the user. Stronger framing than a recalled note, because the
+ * user explicitly invoked it this session.
+ */
+export function renderTemplate(template: Template, data: Record<string, unknown>): string {
+  // Extract the body (everything after frontmatter)
+  const frontmatterEnd = template.content.indexOf('---', 3);
+  const body = frontmatterEnd === -1 ? template.content : template.content.slice(frontmatterEnd + 3).trim();
+
+  return [
+    `## Task template: ${template.meta.name}`,
+    '',
+    `Goal: ${template.meta.goal}`,
+    '',
+    '**Your data for this run:**',
+    '',
+    '```json',
+    JSON.stringify(data, null, 2),
+    '```',
+    '',
+    '**How to complete it (from the template):**',
+    '',
+    body,
+    '',
+    'This template was explicitly invoked for this session. Follow it to complete the task, mapping the data above to the platform fields as described. Every write operation still requires confirmation — the template shortens navigation and explains field mappings, it does not bypass the gate.',
   ].join('\n');
 }

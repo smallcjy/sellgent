@@ -2,14 +2,17 @@ import type { LlmClient } from '../llm/client.js';
 import type { Perception } from '../perception/perception.js';
 import type { FinishedRun, MemoryPort } from '../kernel/loop.js';
 import type { MemoryStore } from './memoryStore.js';
+import type { TemplateStore } from './templateStore.js';
 import { distillCorrection } from './distill.js';
 import { distillRoute } from './distillRoute.js';
+import { distillTemplate } from './distillTemplate.js';
 import { bestRoute } from './goalMatch.js';
 import { checkLandmarks, pickLandmarks } from './landmark.js';
-import { renderMemories, renderRoute } from './inject.js';
+import { renderMemories, renderRoute, renderTemplate } from './inject.js';
 
 export interface MemoryServiceDeps {
   store: MemoryStore;
+  templateStore?: TemplateStore;
   perception: Perception;
   /** Used only to distill a correction into a durable lesson. */
   llm: LlmClient;
@@ -212,6 +215,88 @@ export class MemoryService implements MemoryPort {
       },
     });
     this.deps.onNotice?.(`Route remembered: ${induced.goal}`);
+  }
+
+  /**
+   * Recall a task template by name and render it with user data.
+   *
+   * Templates are explicitly invoked (`/templateName <data>`), not fuzzy-matched
+   * by goal. By the time this is called, the user has chosen to run this template.
+   */
+  async recallTemplate(
+    templateName: string,
+    data: Record<string, unknown>,
+    signal?: AbortSignal,
+  ): Promise<string> {
+    if (!this.deps.templateStore || !this.deps.account) return '';
+
+    const template = await this.deps.templateStore.read(this.deps.account, templateName);
+    if (!template) {
+      this.deps.onDebug?.(`template "${templateName}" not found`);
+      return '';
+    }
+
+    this.deps.onDebug?.(`template "${templateName}" loaded`);
+    return renderTemplate(template, data);
+  }
+
+  /**
+   * Offer a finished run as a task template.
+   *
+   * Similar to offerRoute, but produces a richer artifact: route + field
+   * mappings + known pitfalls. The user can edit the generated markdown and
+   * invoke it by name in future sessions.
+   *
+   * Order: ask first, distill second (same as offerRoute).
+   */
+  async offerTemplate(run: FinishedRun, signal?: AbortSignal): Promise<void> {
+    const ask = this.deps.ask;
+    if (!ask || !this.deps.templateStore || !this.deps.account) return;
+
+    // Same prerequisites as route: need a page snapshot before the write
+    if (!run.snapshotBeforeLastWrite || !run.urlBeforeLastWrite) {
+      this.deps.onDebug?.('template not offered: no page was captured before the write');
+      return;
+    }
+
+    const origin = originOf(run.urlBeforeLastWrite);
+    if (!origin) {
+      this.deps.onDebug?.(`template not offered: unparseable url ${run.urlBeforeLastWrite}`);
+      return;
+    }
+
+    this.deps.onBeforeAsk?.();
+    const answer = await ask('Save this as a reusable template? [y/N] ');
+    if (answer.trim().toLowerCase() !== 'y') return;
+
+    const induced = await distillTemplate(
+      {
+        instruction: run.instruction,
+        summary: run.summary,
+        steps: run.steps,
+        account: this.deps.account,
+        origin,
+        // TODO: pass corrections if we track them in FinishedRun
+      },
+      this.deps.llm,
+      signal,
+    );
+
+    if (!induced.keep) {
+      this.deps.onNotice?.(`Not stored as a template: ${induced.reason}`);
+      return;
+    }
+
+    // Write the template markdown file
+    await this.deps.templateStore.write(
+      this.deps.account,
+      induced.suggestedName,
+      induced.markdown,
+    );
+
+    this.deps.onNotice?.(
+      `Template saved: ${induced.suggestedName} (edit it in memory/templates/${this.deps.account}/)`,
+    );
   }
 
   /** Wait for in-flight distillations. Called at shutdown so nothing is lost. */

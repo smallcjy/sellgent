@@ -270,9 +270,22 @@ export class Cli {
           continue;
         }
 
-        this.history.add(instruction);
-        this.newInputLines.push(instruction);
-        if (instruction === 'exit' || instruction === 'quit') break;
+        // Template invocation: /templateName <JSON data>
+        // Any other slash command that isn't a built-in is treated as a template lookup.
+        let templateContext: { name: string; data: Record<string, unknown> } | undefined;
+        let actualInstruction = instruction;
+        if (instruction.startsWith('/') && instruction.length > 1) {
+          const parsed = this.parseTemplateInvocation(instruction);
+          if (parsed) {
+            templateContext = parsed;
+            // The instruction becomes the template goal, with data provided separately
+            actualInstruction = `Use the template "${parsed.name}" with the provided data`;
+          }
+        }
+
+        this.history.add(actualInstruction);
+        this.newInputLines.push(actualInstruction);
+        if (actualInstruction === 'exit' || actualInstruction === 'quit') break;
 
         ctrlC.running = true;
         this.controller = new AbortController();
@@ -281,8 +294,9 @@ export class Cli {
         try {
           const result = await kernel.runTurn(
             session,
-            instruction,
+            actualInstruction,
             this.controller.signal,
+            templateContext,
           );
           this.spinner.stop();
           if (this.streamed) stdout.write('\n');
@@ -501,6 +515,41 @@ export class Cli {
       console.log(
         red(`\n✗ Failed to save profile: ${error instanceof Error ? error.message : String(error)}\n`),
       );
+    }
+  }
+
+  /**
+   * Parse a template invocation: `/templateName <JSON data>`.
+   *
+   * Returns the template name and parsed data, or undefined if the format is
+   * invalid (not recognized as a template invocation).
+   */
+  private parseTemplateInvocation(
+    instruction: string,
+  ): { name: string; data: Record<string, unknown> } | undefined {
+    // Extract template name (everything between / and first whitespace or {)
+    const match = /^\/([^\s{]+)\s*(.*)$/.exec(instruction);
+    if (!match) return undefined;
+
+    const name = match[1]!.trim();
+    const rest = match[2]!.trim();
+
+    // If there's no data part, treat it as empty data object
+    if (!rest) {
+      return { name, data: {} };
+    }
+
+    // Try to parse the rest as JSON
+    try {
+      const data = JSON.parse(rest);
+      if (typeof data !== 'object' || data === null || Array.isArray(data)) {
+        console.log(dim('\nTemplate data must be a JSON object, got: ' + typeof data));
+        return undefined;
+      }
+      return { name, data };
+    } catch {
+      console.log(dim('\nCould not parse template data as JSON. Expected: /templateName {"key": "value"}'));
+      return undefined;
     }
   }
 

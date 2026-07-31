@@ -125,6 +125,14 @@ export interface MemoryPort {
    */
   recallRoute?(request: string, signal?: AbortSignal): Promise<string>;
   /**
+   * A task template invoked by name with user data.
+   *
+   * Templates are explicitly called (`/templateName <data>`), not recalled by
+   * goal matching. Returns the rendered template context, or '' when the
+   * template is not found.
+   */
+  recallTemplate?(templateName: string, data: Record<string, unknown>, signal?: AbortSignal): Promise<string>;
+  /**
    * Offer a finished run for keeping as a route. The implementation asks the
    * user; the loop only reports that a run ended well and what it did.
    *
@@ -133,6 +141,13 @@ export interface MemoryPort {
    * whatever the user was already typing.
    */
   offerRoute?(run: FinishedRun, signal?: AbortSignal): Promise<void>;
+  /**
+   * Offer a finished run for keeping as a task template.
+   *
+   * Similar to offerRoute, but produces a richer artifact (route + field
+   * mappings + pitfalls) that the user can edit and invoke by name.
+   */
+  offerTemplate?(run: FinishedRun, signal?: AbortSignal): Promise<void>;
   /** Offer a correction for keeping. Implementations decide; failures are theirs to swallow. */
   observeCorrection(correction: string, proposed: string): void;
 }
@@ -144,6 +159,7 @@ export class Kernel {
     session: Session,
     instruction: string,
     signal?: AbortSignal,
+    templateContext?: { name: string; data: Record<string, unknown> },
   ): Promise<TurnResult> {
     session.addUser(instruction);
     let rounds = 0;
@@ -156,6 +172,9 @@ export class Kernel {
     // model is not handed directions again on the round after it followed them.
     let routeNotes = '';
     let routeApplied = false;
+    // Template context, if invoked by /templateName. Retrieved once and reused.
+    let templateNotes = '';
+    let templateInjected = false;
 
     // The trajectory, kept so a successful run can be offered as a route.
     // Purposes rather than argv: the route is prose about where things are, and
@@ -193,6 +212,18 @@ export class Kernel {
         // writing it into history would persist it as conversation and feed it
         // back into itself on the next restore.
         if (this.deps.memory && rounds > 1) {
+          // Template context is retrieved once (if provided) and reused
+          if (templateContext && !templateInjected) {
+            templateInjected = true;
+            if (this.deps.memory.recallTemplate) {
+              templateNotes = await this.deps.memory.recallTemplate(
+                templateContext.name,
+                templateContext.data,
+                signal,
+              );
+            }
+          }
+
           if (!memoryInjected) {
             memoryInjected = true;
             memoryNotes = await this.recall(signal);
@@ -214,7 +245,7 @@ export class Kernel {
             }
           }
 
-          const extra = [routeNotes, memoryNotes].filter(Boolean);
+          const extra = [templateNotes, routeNotes, memoryNotes].filter(Boolean);
           if (extra.length > 0) {
             const at = view[0]?.role === 'system' ? 1 : 0;
             view.splice(
