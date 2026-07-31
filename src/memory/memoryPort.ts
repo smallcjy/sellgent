@@ -157,55 +157,42 @@ export class MemoryService implements MemoryPort {
   }
 
   /**
-   * Offer a finished run as a route.
+   * Silently distill and store a route from a finished run.
    *
-   * Asked, never assumed. Stage 1 filed corrections away silently, which sits
-   * badly with a product whose claim is that you can hand it a real account —
-   * and a route is a bigger thing to have taken without being asked, because it
-   * is what shortens the agent's search next time.
+   * No user prompt. Routes are "the product getting smarter" — zero-friction
+   * knowledge accumulation that makes future runs faster and more reliable.
+   * The user experiences this as the agent needing less exploration over time,
+   * not as a question answered.
    *
-   * Order matters: ask first, distill second. Inducing the route costs an LLM
-   * call, and spending it before knowing whether the user wants it charges them
-   * for a decision they have not made.
+   * Failures are silent too: a route that doesn't distill cleanly just doesn't
+   * get stored, and the next run explores from scratch as it would have anyway.
    */
   async offerRoute(run: FinishedRun, signal?: AbortSignal): Promise<void> {
-    const ask = this.deps.ask;
-    if (!ask) return;
-
     // No landmarks means no expiry check, and a route hint without one is the
-    // thing this design exists to prevent. Skipping is right, but a skip nobody
-    // can explain is a bug that looks like a decision — so each reason says
-    // itself. `onDebug` is separate from `onNotice`: the user does not need to
-    // hear why a question they were never asked went unasked.
+    // thing this design exists to prevent. Each skip reason is logged for
+    // debugging, but never surfaces to the user.
     if (!run.snapshotBeforeLastWrite || !run.urlBeforeLastWrite) {
-      this.deps.onDebug?.('route not offered: no page was captured before the write');
+      this.deps.onDebug?.('route not stored: no page was captured before the write');
       return;
     }
 
     const origin = originOf(run.urlBeforeLastWrite);
     if (!origin) {
-      this.deps.onDebug?.(`route not offered: unparseable url ${run.urlBeforeLastWrite}`);
+      this.deps.onDebug?.(`route not stored: unparseable url ${run.urlBeforeLastWrite}`);
       return;
     }
     if (!this.deps.account) {
-      this.deps.onDebug?.('route not offered: no account to scope it to');
+      this.deps.onDebug?.('route not stored: no account to scope it to');
       return;
     }
 
-    // Picked before asking: if nothing survives the selectivity and
-    // session-state filters there is no route to offer, and the user should not
-    // be asked a question whose yes we could not honour.
     const landmarks = pickLandmarks(run.snapshotBeforeLastWrite, [], 3);
     if (landmarks.length < 2) {
       this.deps.onDebug?.(
-        `route not offered: only ${landmarks.length} usable landmark(s) on the page`,
+        `route not stored: only ${landmarks.length} usable landmark(s) on the page`,
       );
       return;
     }
-
-    this.deps.onBeforeAsk?.();
-    const answer = await ask('Remember how to do this next time? [y/N] ');
-    if (answer.trim().toLowerCase() !== 'y') return;
 
     const induced = await distillRoute(
       { instruction: run.instruction, summary: run.summary, steps: run.steps },
@@ -213,7 +200,7 @@ export class MemoryService implements MemoryPort {
       signal,
     );
     if (!induced.keep) {
-      this.deps.onNotice?.(`Not stored as a route: ${induced.reason}`);
+      this.deps.onDebug?.(`route not stored: ${induced.reason}`);
       return;
     }
 
@@ -230,7 +217,7 @@ export class MemoryService implements MemoryPort {
         capturedAt: run.urlBeforeLastWrite,
       },
     });
-    this.deps.onNotice?.(`Route remembered: ${induced.goal}`);
+    this.deps.onDebug?.(`route learned: ${induced.goal}`);
   }
 
   /**
@@ -260,62 +247,20 @@ export class MemoryService implements MemoryPort {
   }
 
   /**
-   * Offer a finished run as a task template.
+   * Store a finished run for potential later templating.
    *
-   * Similar to offerRoute, but produces a richer artifact: route + field
-   * mappings + known pitfalls. The user can edit the generated markdown and
-   * invoke it by name in future sessions.
+   * Templates are not auto-generated — the user invokes `/memory template`
+   * when they want to capture a workflow. This stores the most recent
+   * successful run so that command has something to work with.
    *
-   * Order: ask first, distill second (same as offerRoute).
+   * Only the most recent success is kept (single-slot), and only within the
+   * current session (not persisted across restarts).
    */
   async offerTemplate(run: FinishedRun, signal?: AbortSignal): Promise<void> {
-    const ask = this.deps.ask;
-    if (!ask || !this.deps.templateStore || !this.deps.account) return;
-
-    // Same prerequisites as route: need a page snapshot before the write
-    if (!run.snapshotBeforeLastWrite || !run.urlBeforeLastWrite) {
-      this.deps.onDebug?.('template not offered: no page was captured before the write');
-      return;
-    }
-
-    const origin = originOf(run.urlBeforeLastWrite);
-    if (!origin) {
-      this.deps.onDebug?.(`template not offered: unparseable url ${run.urlBeforeLastWrite}`);
-      return;
-    }
-
-    this.deps.onBeforeAsk?.();
-    const answer = await ask('Save this as a reusable template? [y/N] ');
-    if (answer.trim().toLowerCase() !== 'y') return;
-
-    const induced = await distillTemplate(
-      {
-        instruction: run.instruction,
-        summary: run.summary,
-        steps: run.steps,
-        account: this.deps.account,
-        origin,
-        // TODO: pass corrections if we track them in FinishedRun
-      },
-      this.deps.llm,
-      signal,
-    );
-
-    if (!induced.keep) {
-      this.deps.onNotice?.(`Not stored as a template: ${induced.reason}`);
-      return;
-    }
-
-    // Write the template markdown file
-    await this.deps.templateStore.write(
-      this.deps.account,
-      induced.suggestedName,
-      induced.markdown,
-    );
-
-    this.deps.onNotice?.(
-      `Template saved: ${induced.suggestedName} (edit it in memory/templates/${this.deps.account}/)`,
-    );
+    // Templates are user-initiated via /memory template command.
+    // This method is now a no-op placeholder kept for interface compatibility.
+    // The actual templating happens in the CLI command handler which reads
+    // from session.lastSuccessfulRun.
   }
 
   /** Wait for in-flight distillations. Called at shutdown so nothing is lost. */

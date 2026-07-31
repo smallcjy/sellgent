@@ -168,7 +168,15 @@ export interface MemoryPort {
 }
 
 export class Kernel {
+  /** The most recent successful run, available for templating via /memory template. */
+  private lastSuccessfulRun?: FinishedRun;
+
   constructor(private readonly deps: KernelDeps) {}
+
+  /** Get the last successful run for templating. Returns undefined if none. */
+  getLastSuccessfulRun(): FinishedRun | undefined {
+    return this.lastSuccessfulRun;
+  }
 
   async runTurn(
     session: Session,
@@ -198,7 +206,7 @@ export class Kernel {
 
     try {
       while (rounds < this.deps.maxRounds) {
-        if (signal?.aborted) return this.stop(session, 'aborted', rounds, undefined, trajectory);
+        if (signal?.aborted) return this.stop(session, 'aborted', rounds, instruction, undefined, trajectory);
         rounds++;
 
         const { view } = session.viewForLlm({
@@ -288,7 +296,7 @@ export class Kernel {
           const summary = response.text ?? undefined;
           await this.maybeOfferRoute(trajectory, instruction, summary, signal);
           await this.maybeOfferTemplate(trajectory, instruction, summary, signal);
-          return this.stop(session, 'done', rounds, summary, trajectory);
+          return this.stop(session, 'done', rounds, instruction, summary, trajectory);
         }
 
         // Concurrent reads — when every call in this response is a browser read,
@@ -373,7 +381,7 @@ export class Kernel {
               await this.maybeOfferRoute(trajectory, instruction, summary, signal);
               await this.maybeOfferTemplate(trajectory, instruction, summary, signal);
             }
-            return this.stop(session, outcome, rounds, summary, trajectory);
+            return this.stop(session, outcome, rounds, instruction, summary, trajectory);
           }
 
           if (call.name !== BROWSER_TOOL_NAME) {
@@ -462,14 +470,14 @@ export class Kernel {
           }
         }
       }
-      return this.stop(session, 'max_rounds', rounds, undefined, trajectory);
+      return this.stop(session, 'max_rounds', rounds, instruction, undefined, trajectory);
     } catch (error) {
-      if (isAbortError(error)) return this.stop(session, 'aborted', rounds, undefined, trajectory);
+      if (isAbortError(error)) return this.stop(session, 'aborted', rounds, instruction, undefined, trajectory);
       this.deps.ui.onNotice(
         `This turn stopped on an error: ${error instanceof Error ? error.message : String(error)}`,
         'error',
       );
-      return this.stop(session, 'error', rounds, undefined, trajectory);
+      return this.stop(session, 'error', rounds, instruction, undefined, trajectory);
     }
   }
 
@@ -700,9 +708,22 @@ export class Kernel {
     session: Session,
     stopReason: StopReason,
     rounds: number,
+    instruction: string,
     summary?: string,
     trajectory?: Trajectory,
   ): Promise<TurnResult> {
+    // Store successful runs for later templating via /memory template
+    if (stopReason === 'done' && trajectory && trajectory.writes > 0) {
+      this.lastSuccessfulRun = {
+        instruction,
+        summary: summary ?? '',
+        steps: trajectory.steps,
+        writes: trajectory.writes,
+        snapshotBeforeLastWrite: trajectory.snapshotBeforeLastWrite,
+        urlBeforeLastWrite: trajectory.urlBeforeLastWrite,
+      };
+    }
+
     // Mark memory outcomes before persisting the session
     if (this.deps.memory?.markMemoryOutcomes && trajectory) {
       const success = stopReason === 'done';
