@@ -19,6 +19,7 @@ import { systemPrompt } from './kernel/prompt.js';
 import { Session, dropTrailingIncompleteTurn } from './agent/history.js';
 import { JsonlSessionStore } from './session/jsonlSessionStore.js';
 import { JsonlMemoryStore } from './memory/jsonlMemoryStore.js';
+import { TemplateStore } from './memory/templateStore.js';
 import { MemoryService } from './memory/memoryPort.js';
 import { OperationLog } from './logging/operationLog.js';
 import { Cli } from './cli/cli.js';
@@ -47,7 +48,27 @@ async function main(): Promise<void> {
   // terminal surface should not hold the object that issues approval credentials.
   let gate: Gate;
   let channel: Channel;
+
+  const llm = new OpenAiClient({
+    apiKey: config.llm.apiKey,
+    baseURL: config.llm.baseURL,
+    model: config.llm.model,
+    timeoutMs: config.llm.timeoutMs,
+    retry: config.retry,
+  });
+
+  // The profile defaults to a directory of our own rather than staying unset.
+  // Unset means a throwaway directory, so every run started logged out — and
+  // logging in again each time is the one cost the user notices most. This
+  // profile is separate from the user's day-to-day Chrome: signing in here
+  // touches no cookie or history of theirs.
+  // The profile is also the account key for memory: it is what decides which
+  // login the pages are under, so two profiles on one site are two accounts.
+  let profile =
+    config.browser?.profilePath ?? join(getBaseDir(), '.sellgent', 'chrome-profile');
+
   const memoryStore = new JsonlMemoryStore(config.memoryFile);
+  const templateStore = new TemplateStore(join(getBaseDir(), 'memory'));
   const cli = new Cli(
     config.ctrlCExitWindowMs,
     config.session.inputHistoryFile,
@@ -72,30 +93,15 @@ async function main(): Promise<void> {
         setEnv('BROWSER_PROFILE_PATH', resolvedPath);
       },
     },
+    templateStore,
+    llm,
+    profile, // account parameter
   );
   const ui = cli.buildUI();
-
-  const llm = new OpenAiClient({
-    apiKey: config.llm.apiKey,
-    baseURL: config.llm.baseURL,
-    model: config.llm.model,
-    timeoutMs: config.llm.timeoutMs,
-    retry: config.retry,
-  });
 
   // One browser session per run. A fresh name each time keeps two runs from
   // sharing page state; the login comes from the Chrome profile below, which
   // outlives the session, so nothing worth keeping is lost.
-  //
-  // The profile defaults to a directory of our own rather than staying unset.
-  // Unset means a throwaway directory, so every run started logged out — and
-  // logging in again each time is the one cost the user notices most. This
-  // profile is separate from the user's day-to-day Chrome: signing in here
-  // touches no cookie or history of theirs.
-  // The profile is also the account key for memory: it is what decides which
-  // login the pages are under, so two profiles on one site are two accounts.
-  let profile =
-    config.browser?.profilePath ?? join(getBaseDir(), '.sellgent', 'chrome-profile');
 
   channel = new Channel({
     binaryPath: binary.path,

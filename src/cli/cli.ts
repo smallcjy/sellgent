@@ -12,6 +12,8 @@ import { Spinner } from './spinner.js';
 import { RawInput } from './rawInput.js';
 import { InputHistory } from './lineEditor.js';
 import type { MemoryStore } from '../memory/memoryStore.js';
+import type { TemplateStore } from '../memory/templateStore.js';
+import type { LlmClient } from '../llm/client.js';
 import { setEnv } from '../env/writter.js';
 
 /**
@@ -125,6 +127,8 @@ export class Cli {
    * Null when no progress line is pending rewrite.
    */
   private lastProgressText: string | null = null;
+  /** The kernel instance, set by start() for /memory template command. */
+  private kernel?: Kernel;
 
   /**
    * @param exitWindowMs Double-press window for Ctrl-C to exit, in ms.
@@ -136,6 +140,9 @@ export class Cli {
    * @param memory Memory store for cross-session recall. Required for the
    *   `/memory` command.
    * @param profile Profile controller. Required for the `/profile` command.
+   * @param templateStore Optional. Required for `/memory template` command.
+   * @param llm Optional. Required for `/memory template` command.
+   * @param account Optional. Required for `/memory template` command.
    */
   constructor(
     private readonly exitWindowMs: number = 1000,
@@ -143,6 +150,9 @@ export class Cli {
     private readonly permissions?: PermissionControl,
     private readonly memory?: MemoryStore,
     private readonly profile?: ProfileControl,
+    private readonly templateStore?: TemplateStore,
+    private readonly llm?: LlmClient,
+    private readonly account?: string,
   ) {}
 
   /**
@@ -211,6 +221,7 @@ export class Cli {
   };
 
   async start(kernel: Kernel, session: Session, continuing = false): Promise<void> {
+    this.kernel = kernel;
     await this.loadPersistedHistory();
     console.log(this.banner());
     if (continuing) {
@@ -389,11 +400,12 @@ export class Cli {
   }
 
   /**
-   * `/memory` — list or delete stored memories.
+   * `/memory` — list or delete stored memories, or create a template.
    *
    * Subcommands:
    * - `/memory list` (default) — show all memories, newest first
    * - `/memory forget <id>` — delete one memory by id
+   * - `/memory template` — create a template from the last successful run
    */
   private async handleMemory(instruction: string): Promise<void> {
     const memory = this.memory;
@@ -403,6 +415,61 @@ export class Cli {
     }
 
     const arg = instruction.slice('/memory'.length).trim();
+
+    // `/memory template` — create template from last successful run
+    if (arg === 'template') {
+      if (!this.kernel || !this.templateStore || !this.llm || !this.account) {
+        console.log(dim('\nTemplate creation requires template store, LLM, and account.'));
+        return;
+      }
+
+      const lastRun = this.kernel.getLastSuccessfulRun();
+      if (!lastRun) {
+        console.log(dim('\nNo recent successful run to template.'));
+        console.log(dim('Run a task with writes first, then use /memory template.\n'));
+        return;
+      }
+
+      // Import distillTemplate dynamically to avoid circular deps
+      const { distillTemplate } = await import('../memory/distillTemplate.js');
+      const { originOf } = await import('../memory/memoryPort.js');
+
+      const origin = originOf(lastRun.urlBeforeLastWrite ?? '');
+      if (!origin) {
+        console.log(dim('\nCannot create template: invalid origin URL.\n'));
+        return;
+      }
+
+      console.log(dim('\nDistilling template from last run...'));
+      const induced = await distillTemplate(
+        {
+          instruction: lastRun.instruction,
+          summary: lastRun.summary,
+          steps: lastRun.steps,
+          account: this.account,
+          origin,
+        },
+        this.llm,
+        this.controller?.signal,
+      );
+
+      if (!induced.keep) {
+        console.log(dim(`\nNot stored as a template: ${induced.reason}\n`));
+        return;
+      }
+
+      // Ask for template name
+      const suggestedName = induced.suggestedName;
+      const answer = await this.ask(`Template name? (suggested: ${suggestedName}) `);
+      const finalName = answer.trim() || suggestedName;
+
+      await this.templateStore.write(this.account, finalName, induced.markdown);
+      console.log(
+        dim(`\n✓ Template saved: ${finalName}`),
+      );
+      console.log(dim(`  Edit it in memory/templates/${this.account}/\n`));
+      return;
+    }
 
     // `/memory forget <id>`
     if (arg.startsWith('forget ')) {
@@ -471,7 +538,7 @@ export class Cli {
     }
 
     // Unknown subcommand
-    console.log(dim('\nUsage: /memory [list] or /memory forget <id>\n'));
+    console.log(dim('\nUsage: /memory [list] | /memory forget <id> | /memory template\n'));
   }
 
   /**
