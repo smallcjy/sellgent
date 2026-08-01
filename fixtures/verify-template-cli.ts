@@ -86,7 +86,19 @@ async function main(): Promise<void> {
       description: 'High-performance wireless mouse',
     };
 
-    const rendered = renderTemplate(template, data);
+    const result = await renderTemplate(template, data, {
+      baseDir: dir,
+      budget: 24000,
+      charsPerToken: 4,
+    });
+
+    checks.push({
+      name: 'Template with no knowledge references still renders',
+      pass: result.ok === true,
+      detail: result.ok ? undefined : result.reason,
+    });
+
+    const rendered = result.ok ? result.text : '';
 
     checks.push({
       name: 'Rendered template includes template name',

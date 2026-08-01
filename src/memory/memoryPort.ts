@@ -13,6 +13,14 @@ import { renderMemories, renderRoute, renderTemplate } from './inject.js';
 export interface MemoryServiceDeps {
   store: MemoryStore;
   templateStore?: TemplateStore;
+  /**
+   * Memory base directory, used to resolve `[[name]]` knowledge references.
+   * Required alongside `templateStore` for templates that reference knowledge.
+   */
+  memoryDir?: string;
+  /** Context budget and char ratio, so knowledge size can be capped at load. */
+  budget?: number;
+  charsPerToken?: number;
   perception: Perception;
   /** Used only to distill a correction into a durable lesson. */
   llm: LlmClient;
@@ -230,20 +238,37 @@ export class MemoryService implements MemoryPort {
     templateName: string,
     data: Record<string, unknown>,
     signal?: AbortSignal,
-  ): Promise<string> {
-    if (!this.deps.templateStore || !this.deps.account) return '';
+  ): Promise<{ ok: true; text: string } | { ok: false; reason: string }> {
+    if (!this.deps.templateStore || !this.deps.account) {
+      return { ok: false, reason: 'Templates are not available in this build.' };
+    }
 
     const template = await this.deps.templateStore.read(this.deps.account, templateName);
     if (!template) {
-      this.deps.onDebug?.(`template "${templateName}" not found`);
-      return '';
+      const available = await this.deps.templateStore.list(this.deps.account);
+      const names = available.map((t) => t.name);
+      const suffix =
+        names.length > 0
+          ? `\nTemplates for this account: ${names.join(', ')}`
+          : '\nThere are no templates for this account yet.';
+      return { ok: false, reason: `There is no template called "${templateName}".${suffix}` };
     }
+
+    const rendered = await renderTemplate(template, data, {
+      baseDir: this.deps.memoryDir ?? '',
+      budget: this.deps.budget ?? 0,
+      charsPerToken: this.deps.charsPerToken ?? 4,
+    });
+
+    if (!rendered.ok) return rendered;
 
     // Track which template was invoked
     this.lastInvokedTemplate = templateName;
 
-    this.deps.onDebug?.(`template "${templateName}" loaded`);
-    return renderTemplate(template, data);
+    const loaded =
+      rendered.knowledge.length > 0 ? ` (knowledge: ${rendered.knowledge.join(', ')})` : '';
+    this.deps.onDebug?.(`template "${templateName}" loaded${loaded}`);
+    return { ok: true, text: rendered.text };
   }
 
   /**

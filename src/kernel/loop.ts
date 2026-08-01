@@ -128,10 +128,20 @@ export interface MemoryPort {
    * A task template invoked by name with user data.
    *
    * Templates are explicitly called (`/templateName <data>`), not recalled by
-   * goal matching. Returns the rendered template context, or '' when the
-   * template is not found.
+   * goal matching. Returns the rendered context, or a reason it cannot be run:
+   * no such template, a knowledge reference that does not resolve, or knowledge
+   * too large for the context budget.
+   *
+   * The failure is a value rather than an empty string because the caller has
+   * to be able to stop. A template that silently renders to nothing leaves the
+   * loop running an instruction that says "use the template" with no template
+   * behind it, and the model fills that gap by inventing one.
    */
-  recallTemplate?(templateName: string, data: Record<string, unknown>, signal?: AbortSignal): Promise<string>;
+  recallTemplate?(
+    templateName: string,
+    data: Record<string, unknown>,
+    signal?: AbortSignal,
+  ): Promise<{ ok: true; text: string } | { ok: false; reason: string }>;
   /**
    * Offer a finished run for keeping as a route. The implementation asks the
    * user; the loop only reports that a run ended well and what it did.
@@ -184,6 +194,25 @@ export class Kernel {
     signal?: AbortSignal,
     templateContext?: { name: string; data: Record<string, unknown> },
   ): Promise<TurnResult> {
+    // Templates resolve before the turn starts, not at the first injection
+    // point. Injection happens from round two, by which time round one has
+    // already navigated — so a template that cannot be run would be discovered
+    // with the browser somewhere and the user believing their rules were
+    // loaded. Resolved here, "cannot run" costs a re-typed command.
+    let templateNotes = '';
+    if (templateContext && this.deps.memory?.recallTemplate) {
+      const resolved = await this.deps.memory.recallTemplate(
+        templateContext.name,
+        templateContext.data,
+        signal,
+      );
+      if (!resolved.ok) {
+        this.deps.ui.onNotice(resolved.reason, 'warning');
+        return { stopReason: 'blocked', rounds: 0 };
+      }
+      templateNotes = resolved.text;
+    }
+
     session.addUser(instruction);
     let rounds = 0;
     // Recalled once per turn and reused every round. Recall costs a page read,
@@ -195,9 +224,6 @@ export class Kernel {
     // model is not handed directions again on the round after it followed them.
     let routeNotes = '';
     let routeApplied = false;
-    // Template context, if invoked by /templateName. Retrieved once and reused.
-    let templateNotes = '';
-    let templateInjected = false;
 
     // The trajectory, kept so a successful run can be offered as a route.
     // Purposes rather than argv: the route is prose about where things are, and
@@ -214,6 +240,15 @@ export class Kernel {
           minKeepTurns: this.deps.minKeepTurns,
           charsPerToken: this.deps.charsPerToken,
         });
+
+        // The template goes in from round one, unlike everything below it. It
+        // was resolved before the turn began and depends on nothing about the
+        // page, so withholding it until round two would hide the field mappings
+        // during the very navigation they describe.
+        if (templateNotes) {
+          const at = view[0]?.role === 'system' ? 1 : 0;
+          view.splice(at, 0, { role: 'system' as const, content: templateNotes });
+        }
 
         // Recall once the browser is actually somewhere. Before that there is no
         // origin to key on — the first round is usually the navigation that
@@ -235,22 +270,11 @@ export class Kernel {
         // writing it into history would persist it as conversation and feed it
         // back into itself on the next restore.
         if (this.deps.memory && rounds > 1) {
-          // Template context is retrieved once (if provided) and reused
-          if (templateContext && !templateInjected) {
-            templateInjected = true;
-            if (this.deps.memory.recallTemplate) {
-              templateNotes = await this.deps.memory.recallTemplate(
-                templateContext.name,
-                templateContext.data,
-                signal,
-              );
-            }
-          }
-
           if (!memoryInjected) {
             memoryInjected = true;
             memoryNotes = await this.recall(signal);
           }
+
 
           // The route is re-asked every round, unlike the notes, because its
           // last gate is a question about the page as it stands now. Landmarks
@@ -268,7 +292,7 @@ export class Kernel {
             }
           }
 
-          const extra = [templateNotes, routeNotes, memoryNotes].filter(Boolean);
+          const extra = [routeNotes, memoryNotes].filter(Boolean);
           if (extra.length > 0) {
             const at = view[0]?.role === 'system' ? 1 : 0;
             view.splice(

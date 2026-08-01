@@ -6,6 +6,7 @@
 |---|---|
 | [ROADMAP.md](ROADMAP.md) | 方向、分期、每期的成功检查与不做清单 |
 | [corrections.md](corrections.md) | 第一期实现:跨会话记住用户的纠正(commit `9c531f1`) |
+| [known-defects.md](known-defects.md) | 已确认存在、暂时没修的问题:现象、位置、修的方向 |
 
 决策记录在 `doc/decisions/cross-session-memory.md`(作用域规则 + 刻意推迟的清单)。
 

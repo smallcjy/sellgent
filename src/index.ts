@@ -135,6 +135,10 @@ async function main(): Promise<void> {
   // goes through the same gate, and nothing here can approve anything.
   const memory = new MemoryService({
     store: memoryStore,
+    templateStore,
+    memoryDir: join(getBaseDir(), 'memory'),
+    budget: contextBudget(config.session),
+    charsPerToken: config.session.charsPerToken,
     perception,
     llm,
     account: profile,

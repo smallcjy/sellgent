@@ -1,5 +1,7 @@
 import type { MemoryEntry } from './memoryStore.js';
-import type { Template } from './templateStore.js';
+import type { Template, KnowledgeDoc } from './templateStore.js';
+import { TemplateStore, knowledgeRefs } from './templateStore.js';
+import { estimateTokens } from '../agent/tokenEstimate.js';
 
 /**
  * Render recalled memories as prompt context.
@@ -97,7 +99,38 @@ export function renderMemories(entries: readonly MemoryEntry[]): { text: string;
 }
 
 /**
- * Render a task template as prompt context.
+ * The share of the context budget that referenced knowledge may occupy.
+ *
+ * Injected content bypasses trimming: `viewForLlm` sizes the view, and the loop
+ * splices the notes in afterwards, so what gets dropped under pressure is the
+ * page observation the model is working from — never the notes. Attaching a
+ * document to a template therefore competes directly with the model's ability
+ * to see the page it is editing, and nothing in the existing code would stop a
+ * large one.
+ *
+ * A cap does two jobs. It bounds that competition, and it turns "the documents
+ * outgrew the prompt" from a slow degradation into a message with numbers in
+ * it — which is what tells us progressive disclosure has become worth building.
+ * Until the cap is actually hit, it has not.
+ */
+const KNOWLEDGE_BUDGET_SHARE = 0.1;
+
+export interface RenderTemplateOptions {
+  /** Memory base directory, containing `knowledge/`. */
+  baseDir: string;
+  /** The turn's context budget in tokens. */
+  budget: number;
+  /** Character-to-token ratio, from session config. */
+  charsPerToken: number;
+}
+
+export type RenderTemplateResult =
+  | { ok: true; text: string; knowledge: string[] }
+  | { ok: false; reason: string };
+
+/**
+ * Render a task template as prompt context, resolving any knowledge documents
+ * it references.
  *
  * Templates are explicitly invoked by name (`/templateName <data>`), not
  * recalled by goal matching. By the time this is called, the user has chosen
@@ -107,13 +140,75 @@ export function renderMemories(entries: readonly MemoryEntry[]): { text: string;
  * is injected almost verbatim — the model reads it as natural language
  * directions from the user. Stronger framing than a recalled note, because the
  * user explicitly invoked it this session.
+ *
+ * **References are left where they are, not substituted.** A `[[name]]` in the
+ * body renders as `[[name]]`, and the document is appended below. Substituting
+ * the full text inline would bury the sentence around it — and that sentence is
+ * the load-bearing part: "work it out from the discount ladder, and if you
+ * can't, stop and ask me" is what tells the model what to do with the document.
+ * A few thousand characters spliced into the middle of that line hides the
+ * half the user actually wrote. So the instruction stays where the user put it,
+ * and the knowledge goes underneath.
+ *
+ * Two conditions refuse the invocation outright rather than degrading:
+ * a reference that does not resolve, and documents that together exceed the
+ * budget share. Both are decidable here, before the browser has moved, so the
+ * cost of refusing is a re-typed command. The cost of continuing is a model
+ * that invents a discount ladder and applies it to a real account under the
+ * user's belief that their rules are loaded — a failure that looks like a
+ * successful run right up until someone checks the prices.
  */
-export function renderTemplate(template: Template, data: Record<string, unknown>): string {
+export async function renderTemplate(
+  template: Template,
+  data: Record<string, unknown>,
+  opts: RenderTemplateOptions,
+): Promise<RenderTemplateResult> {
   // Extract the body (everything after frontmatter)
   const frontmatterEnd = template.content.indexOf('---', 3);
   const body = frontmatterEnd === -1 ? template.content : template.content.slice(frontmatterEnd + 3).trim();
 
-  return [
+  const refs = knowledgeRefs(body);
+  const store = new TemplateStore(opts.baseDir);
+  const docs: KnowledgeDoc[] = [];
+  const missing: string[] = [];
+
+  for (const name of refs) {
+    const doc = await store.readKnowledge(name);
+    if (doc) docs.push(doc);
+    else missing.push(name);
+  }
+
+  if (missing.length > 0) {
+    const list = missing.map((n) => `  ${n} — expected at memory/knowledge/${n}.md`).join('\n');
+    return {
+      ok: false,
+      reason:
+        `The template "${template.meta.name}" references knowledge that could not be read:\n${list}\n` +
+        `A document is missing, or it has no "source:" line in its frontmatter.`,
+    };
+  }
+
+  const knowledgeSection = docs.length > 0 ? renderKnowledge(docs) : '';
+
+  if (knowledgeSection) {
+    const cap = Math.floor(opts.budget * KNOWLEDGE_BUDGET_SHARE);
+    const used = estimateTokens([{ role: 'system', content: knowledgeSection }], {
+      charsPerToken: opts.charsPerToken,
+    });
+    if (used > cap) {
+      const names = docs.map((d) => d.name).join(', ');
+      return {
+        ok: false,
+        reason:
+          `The knowledge referenced by "${template.meta.name}" is too large: ` +
+          `${used} tokens against a ${cap}-token cap (${Math.round(KNOWLEDGE_BUDGET_SHARE * 100)}% of the ${opts.budget}-token context budget).\n` +
+          `Referenced: ${names}\n` +
+          `Shorten the documents, or split the template so each one references less.`,
+      };
+    }
+  }
+
+  const text = [
     `## Task template: ${template.meta.name}`,
     '',
     `Goal: ${template.meta.goal}`,
@@ -129,5 +224,42 @@ export function renderTemplate(template: Template, data: Record<string, unknown>
     body,
     '',
     'This template was explicitly invoked for this session. Follow it to complete the task, mapping the data above to the platform fields as described. Every write operation still requires confirmation — the template shortens navigation and explains field mappings, it does not bypass the gate.',
+    ...(knowledgeSection ? ['', knowledgeSection] : []),
+  ].join('\n');
+
+  return { ok: true, text, knowledge: docs.map((d) => d.name) };
+}
+
+/**
+ * Render the referenced documents as their own section.
+ *
+ * The framing is the whole point of keeping this separate from the template
+ * body. The template body says what to do; these say what to decide by. Read as
+ * instructions they would be wrong — a pricing manual is not a sequence of
+ * steps — and the model has no way to tell the two apart once they are in the
+ * same prompt unless the difference is stated.
+ *
+ * The freshness claim is deliberately weak. Routes get a landmark check because
+ * a route points at page elements code can resolve; a pricing rule points at
+ * nothing on the page, so when the platform changes its commission or the
+ * company changes its policy, no check here can notice. Saying the date is all
+ * you know is the honest version, and it is what stops the date from being
+ * read as a validity guarantee.
+ */
+function renderKnowledge(docs: readonly KnowledgeDoc[]): string {
+  const sections = docs.map((d) =>
+    [`### ${d.name}`, `Source: ${d.source} · last changed ${d.lastChanged}`, '', d.body].join('\n'),
+  );
+
+  return [
+    '**Referenced knowledge:**',
+    '',
+    ...sections,
+    '',
+    'These are documents the user attached to this template, and the template body above says how to use each one — follow that. They are what to decide by, not steps to carry out.',
+    '',
+    'They are maintained by hand and have no automatic freshness check: the date on each is all you know about how current it is. Where a document disagrees with the page about the page, believe the page. Where it disagrees with what the user says now, the user wins.',
+    '',
+    'Nothing here removes a confirmation. Every change these lead you to is still shown before it runs.',
   ].join('\n');
 }
