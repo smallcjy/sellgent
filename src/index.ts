@@ -191,7 +191,16 @@ async function main(): Promise<void> {
   // keeps a daemon per session, and that daemon holds a Chrome. Nobody closed
   // it, so every run left a daemon and its Chrome behind for good.
   try {
-    await cli.start(kernel, session, restored && restored.length > 0 ? true : false);
+    await cli.start(
+      kernel,
+      session,
+      restored && restored.length > 0 ? true : false,
+      sessionStore,
+      {
+        budget: contextBudget(config.session),
+        charsPerToken: config.session.charsPerToken,
+      },
+    );
   } finally {
     // Distillation runs in the background, so a correction typed on the last
     // turn would be lost if we exited straight away.

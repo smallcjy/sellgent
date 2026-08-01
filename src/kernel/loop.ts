@@ -181,13 +181,6 @@ export interface MemoryPort {
    * whatever the user was already typing.
    */
   offerRoute?(run: FinishedRun, signal?: AbortSignal): Promise<void>;
-  /**
-   * Offer a finished run for keeping as a task template.
-   *
-   * Similar to offerRoute, but produces a richer artifact (route + field
-   * mappings + pitfalls) that the user can edit and invoke by name.
-   */
-  offerTemplate?(run: FinishedRun, signal?: AbortSignal): Promise<void>;
   /** Offer a correction for keeping. Implementations decide; failures are theirs to swallow. */
   observeCorrection(correction: string, proposed: string): void;
   /**
@@ -208,15 +201,7 @@ export interface MemoryPort {
 }
 
 export class Kernel {
-  /** The most recent successful run, available for templating via /memory template. */
-  private lastSuccessfulRun?: FinishedRun;
-
   constructor(private readonly deps: KernelDeps) {}
-
-  /** Get the last successful run for templating. Returns undefined if none. */
-  getLastSuccessfulRun(): FinishedRun | undefined {
-    return this.lastSuccessfulRun;
-  }
 
   async runTurn(
     session: Session,
@@ -371,7 +356,6 @@ export class Kernel {
         if (response.toolCalls.length === 0) {
           const summary = response.text ?? undefined;
           await this.maybeOfferRoute(trajectory, instruction, summary, signal);
-          await this.maybeOfferTemplate(trajectory, instruction, summary, signal);
           return this.stop(session, 'done', rounds, instruction, summary, trajectory);
         }
 
@@ -455,7 +439,6 @@ export class Kernel {
             session.addToolResult(call.id, 'acknowledged');
             if (outcome === 'done') {
               await this.maybeOfferRoute(trajectory, instruction, summary, signal);
-              await this.maybeOfferTemplate(trajectory, instruction, summary, signal);
             }
             return this.stop(session, outcome, rounds, instruction, summary, trajectory);
           }
@@ -666,45 +649,6 @@ export class Kernel {
   }
 
   /**
-   * Offer a finished run as a task template.
-   *
-   * Same conditions as offerRoute: only when writes happened, and failures are
-   * swallowed so memory never breaks a turn that succeeded.
-   *
-   * Called after offerRoute — templates are richer (route + field mappings +
-   * pitfalls), so if both are offered, route comes first (lighter question).
-   */
-  private async maybeOfferTemplate(
-    trajectory: Trajectory,
-    instruction: string,
-    summary: string | undefined,
-    signal?: AbortSignal,
-  ): Promise<void> {
-    if (!this.deps.memory?.offerTemplate) return;
-    if (trajectory.writes === 0) return;
-    try {
-      await this.deps.memory.offerTemplate(
-        {
-          instruction,
-          summary: summary ?? '',
-          steps: trajectory.steps,
-          writes: trajectory.writes,
-          knowledgeUsed: trajectory.knowledgeUsed,
-          ...(trajectory.snapshotBeforeLastWrite
-            ? { snapshotBeforeLastWrite: trajectory.snapshotBeforeLastWrite }
-            : {}),
-          ...(trajectory.urlBeforeLastWrite
-            ? { urlBeforeLastWrite: trajectory.urlBeforeLastWrite }
-            : {}),
-        },
-        signal,
-      );
-    } catch {
-      // Same rule as recall and offerRoute: memory is optional.
-    }
-  }
-
-  /**
    * The route hint for this instruction, or '' — including on failure.
    *
    * Same rule as `recall`: memory is an accelerant. A route that cannot be
@@ -833,19 +777,6 @@ export class Kernel {
     summary?: string,
     trajectory?: Trajectory,
   ): Promise<TurnResult> {
-    // Store successful runs for later templating via /memory template
-    if (stopReason === 'done' && trajectory && trajectory.writes > 0) {
-      this.lastSuccessfulRun = {
-        instruction,
-        summary: summary ?? '',
-        steps: trajectory.steps,
-        writes: trajectory.writes,
-        knowledgeUsed: trajectory.knowledgeUsed,
-        snapshotBeforeLastWrite: trajectory.snapshotBeforeLastWrite,
-        urlBeforeLastWrite: trajectory.urlBeforeLastWrite,
-      };
-    }
-
     // Mark memory outcomes before persisting the session
     if (this.deps.memory?.markMemoryOutcomes && trajectory) {
       const success = stopReason === 'done';

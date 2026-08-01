@@ -1,82 +1,66 @@
 # Sellgent
 
-Sellgent 是一个**对话优先（conversation-first）**的受治理网页工作 Agent。你通过自然语言描述目标；模型负责理解当前页面和规划语义动作，确定性代码负责定位元素、执行浏览器操作、验证外部结果并记录审计轨迹。
+**让不写代码的人,把自己的账号交给一个会用浏览器的 agent。**
 
-它并不把“有一个值的决定”直接当成“可以写入页面的授权”。在启用 Task Workspace 后，Sellgent 会将来源材料、提议、价值决策、目标复核、写入确认、外部验证与审计记录保持为独立环节：
+用大白话说出想要什么;模型会看页面、决定动作;真正改变页面状态之前,它先把要做的事摆在你面前让你确认。
 
-```text
-source → fact / proposal → value decision → action gate
-       → deterministic execution → external verification → audit
+```
+source → 观察/决定 → 闸门确认 → 执行 → 外部验证 → 审计
 ```
 
-当前 README 描述的是仓库 `main` 分支中的 CLI 行为。它适用于从源码运行的本地使用场景。
+这份文档描述的是本仓库 `main` 分支当前的实现——一个从源码直接跑的本地 CLI。
 
-## 能做什么
+---
 
-- 通过对话完成受控的网页浏览、表单填写和页面操作。
-- 按需启动并管理可见的 Chrome 会话，而不是依赖用户另行启动浏览器自动化服务。
-- 维护可恢复的对话会话，并支持显式创建、查看和切换会话。
-- 通过对话创建、审核、保存、列出和执行可复用的 Skills。
-- 可选启用 Task Workspace：将任务材料转成语义化 Input Plan，并以版本化的 Value Decision 管理来源、提议和用户决策。
-- 对状态变更操作执行独立的目标复核与写入确认，并通过外部证据区分成功、失败、未知和需要恢复的结果。
+## 这是什么
+
+- **用自然语言驱动一个真实浏览器**:打开页面、读内容、点击、填表、选择、上传……模型只决定"做什么",真正的浏览器调用、元素定位、失败处理都是确定性代码。
+- **自动管理一个持久的 Chrome 会话**,不需要你先手动起一个浏览器自动化服务。登录态存在本地的 Chrome profile 目录里,跨次运行保留。
+- **每一次会改变页面状态的操作,先给你看一张确认卡片**——改的是什么、从什么值变成什么值、为什么——你确认了才会真正执行。付款、删除、输入凭证/验证码这类操作需要打完整的确认词,不能一个 `y` 带过去。
+- **三档权限**(`default` / `accept-writes` / `full-access`),运行时用 `/permission` 随时切换,收紧不需要确认,放宽需要你点头。
+- **结果由外部页面验证,不是模型自己说了算**。每次写操作之后会重新读一遍页面,失败被分成四类,分别对应不同的下一步,而不是笼统的"失败了"。
+- **跨会话记忆**:记住你在确认卡片上打字纠正的内容;记住走到某个目标的路线(带地标校验,过期会静默失效,不会让模型带着错误的地图自信地点错东西);可以把一次成功的复杂流程蒸馏成可复用的任务模板。
+- **每一次写操作都留痕**:谁批准的、批准那一刻页面是什么样、最终验证到什么结果——都写进本地审计日志。
 
 ## 安全模型
 
-Sellgent 的关键约束如下：
+1. **模型只做决定,不直接执行。** 模型看到的工具只有"发一条浏览器命令""读一份知识文档""结束这一轮"三个,不会拿到原始 selector 或浏览器底层调用;真正执行、验证、失败处理都是代码。
+2. **写操作默认要经过闸门(Gate)。** 闸门是浏览器命令唯一的批准出口——没有旁路能绕开它,不管是历史偏好、模型置信度,还是别的什么理由。
+3. **批准是一次性的、绑定的。** 批准凭据只能由闸门签发,绑定当时的目标和页面状态,用一次就失效;换了目标、换了页面状态,凭据自动作废。
+4. **敏感动作永远要问。** 付款、删除、输入密码/验证码/凭证这几类,不管权限档位多宽松,都要打完整的确认词才会执行;每一次自动放行也都会在终端打一行提示、写进审计记录。
+5. **完成与否由外部证据判断。** 模型自称"完成了"不算数;写操作执行后会读回页面,读到的值和批准时的值、目标值三方比对,得到 perception(没找到目标)/ location(引用过期)/ execution(命令被接受但页面没变)/ intent(页面变了,但不是批准的样子)四类之一——最后一类会让 agent 立刻停下来问你,不会自己"纠正"。
+6. **敏感信息只走环境变量。** API key、token 这类只经 `.env` 注入,不会写进代码、日志、审计记录或对话历史里。
 
-1. **模型规划，不直接执行。** 模型只能选择高层语义动作；元素定位、浏览器调用、验证和失败处理由确定性代码完成。模型可见的工具参数不包含原始 CSS selector 或浏览器命令。
-2. **写入操作默认 fail-closed。** 页面状态变更必须经过共享 Gate。风险或授权状态不明确时，Sellgent 选择更严格的结果。
-3. **四类决定彼此独立。** Value Decision、目标复核、写入授权，以及尚未实现的持久化决定不是同一个决定。已有的 Workspace 决策不会跳过目标复核或写入确认。
-4. **来源变化会使决策过期。** 新材料不会静默覆盖既有决策；受影响的决策和授权需要显式重新处理。
-5. **结果必须有外部证据。** 模型声称完成不等于完成。无法证明写入是否生效时，结果会保持为 `unknown`，不会自动重试。
-6. **Skill 是目标和约束，不是脚本。** Skill 不应携带固定执行步骤、状态机、selector 或秘密信息；其中的写入仍走同一条 Gate。
+> 浏览器、登录态和网页本身都可能在操作过程中发生变化。遇到拿不准的情况,sellgent 会停下来问,而不是替你猜。
 
-> 浏览器、登录状态和网页本身都可能在操作期间发生变化。Sellgent 可能暂停并要求人工复核，或安全地停止操作，而不是猜测外部状态。
+## 快速开始
 
-## 前置条件
+### 环境要求
 
-### 从源码运行
+- Node.js(建议使用当前 LTS;仅打包 Windows 可执行文件 `npm run build:exe` 需要 Node.js 22+)。
+- 全局安装 [`agent-browser`](https://www.npmjs.com/package/agent-browser)——sellgent 通过它驱动 Chrome:
 
-准备以下环境：
+  ```bash
+  npm install -g agent-browser
+  ```
 
-- 与本项目依赖兼容的 Node.js 与 npm。
-- Git（用于取得本项目及其 submodule）。
-- 可在本机启动的 Chrome；自动发现失败时可通过 `CHROME_PATH` 指定可执行文件。
-- 一个兼容 OpenAI Chat Completions 接口的 LLM 服务，以及对应的 API key、Base URL 和模型名。
-- 当 vendored browser fork 尚未构建时，需要 Rust/Cargo 构建它。
+  这是一个体积较大(约 90MB)的浏览器自动化 CLI。它会自己找本机已安装的 Chrome;找不到时可以让它下载一个专用的(参见 `agent-browser --help`)。
+- 一个兼容 OpenAI Chat Completions 接口的 LLM 服务(国产模型只要提供兼容 endpoint 就能直接接入),以及对应的 API key、base URL、模型名。
 
-> 本仓库尚未在 `package.json` 中声明统一的 Node.js 最低版本。构建 Windows 可执行文件的脚本要求 Node.js 22+；从源码运行请使用项目依赖可正常安装和运行的受支持 Node.js 版本。
+sellgent 本身**不需要** submodule、不需要单独编译原生二进制文件——这些是更早版本(vendor 进来的 browser fork)的遗留步骤,当前版本直接调用已安装的 `agent-browser` 命令。
 
-### 不需要的旧式步骤
-
-Sellgent 使用仓库内固定版本的 browser fork，并自行管理 Chrome。**不需要**全局安装 `@automatalabs/agent-browser`，也**不需要**在另一个终端运行 `npx agent-browser`。
-
-## 安装与配置
-
-### 1. 获取源码并初始化 browser fork
+### 安装
 
 ```bash
 git clone <repository-url>
 cd sellgent
-git submodule update --init --recursive
 npm ci
+npm install -g agent-browser
 ```
 
-`vendor/agent-browser` 是项目使用的 browser fork。源码检出环境中若没有已构建的原生二进制文件，执行：
+### 配置
 
-```bash
-npm run build:agent-browser-fork
-npm run check:agent-browser-fork
-```
-
-- `build:agent-browser-fork` 使用 Cargo 构建 fork，并写入对应的构建元数据。
-- `check:agent-browser-fork` 检查 submodule、二进制文件、提交版本和构建元数据是否一致。
-
-若你的发行包已经提供了匹配的原生二进制文件，则按发行包说明操作。当前仓库不保证 `build:exe` 产生的单个可执行文件会自动包含该原生 browser fork。
-
-### 2. 创建 `.env`
-
-复制 `.env.example` 为 `.env`，并至少填写以下必填项：
+复制 `.env.example` 为 `.env`,并填写以下必填项:
 
 ```env
 LLM_API_KEY=your-api-key
@@ -84,308 +68,225 @@ LLM_BASE_URL=https://your-provider.example/v1
 LLM_MODEL=your-model
 ```
 
-这三个变量缺失任意一个时，CLI 会拒绝启动。
-
-如需启用受治理的 Task Workspace，再加入：
-
-```env
-WORKSPACE_ENABLED=true
-```
-
-`WORKSPACE_ENABLED` 默认是 `false`。关闭或尚未选择 Workspace 时，Sellgent 仍可使用普通的对话和 Skill 路径，但不会启用 Workspace 的来源/决策治理。
+这三项缺任意一个,CLI 会拒绝启动并提示你去补。
 
 ### 常用可选配置
 
-| 变量 | 用途 |
-| --- | --- |
-| `CHROME_PATH` | Chrome 自动发现失败时，指定 Chrome 可执行文件路径。 |
-| `CHROME_STARTUP_TIMEOUT_MS` | 等待 Chrome 就绪的超时毫秒数。 |
-| `CHROME_CLEANUP_TIMEOUT_MS` | 关闭受管 Chrome 的超时毫秒数。 |
-| `BROWSER_COMMAND_TIMEOUT` | 浏览器命令的超时毫秒数。 |
-| `SESSION_FILE` | 会话持久化文件路径；默认 `sessions/last.jsonl`。 |
-| `INPUT_HISTORY_FILE` | 本地输入历史路径；默认 `sessions/.input_history`。 |
-| `LOG_FILE` | 操作日志路径；默认 `logs/operations.jsonl`。 |
-| `TRACE_ENABLED` | 设为 `true` 时启用 trace 诊断。 |
-| `DEBUG_ENABLED` | 设为 `true` 时启用 debug 诊断输出。 |
+以下环境变量在当前代码里都被实际读取并生效(`.env.example` 里带更完整的注释):
 
-API key、token 和其他秘密只应通过环境变量提供；不要把它们写入 Skill、源码、日志或对话输入中。
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `LLM_TIMEOUT_MS` | 60000 | 单次 LLM 请求超时(毫秒)。 |
+| `RETRY_MAX_RETRIES` / `RETRY_BASE_DELAY_MS` / `RETRY_MAX_DELAY_MS` | 3 / 1000 / 30000 | LLM 请求失败时的重试参数。 |
+| `MAX_ROUNDS` | 10 | 单轮任务最多跑多少个 观察→决定→动作 循环。 |
+| `PERMISSION_LEVEL` | `default` | 启动时的权限档位;运行中可用 `/permission` 切换,并会持久化回 `.env`。 |
+| `BROWSER_HEADED` | 关闭(无头) | 设为 `true` 显示浏览器窗口——首次登录、或需要肉眼盯着操作时开启。 |
+| `BROWSER_PROFILE_PATH` | `./.sellgent/chrome-profile` | Chrome profile 目录,登录态存在这里;也可运行中用 `/profile` 切换。 |
+| `BROWSER_CHROME_ARGS` | (无) | 追加的 Chrome 启动参数,逗号分隔,接在内置默认(反自动化检测标志)之后。 |
+| `BROWSER_COMMAND_TIMEOUT` | 30000 | 单次浏览器命令超时(毫秒)。 |
+| `BROWSER_CLI_PATH` | (自动查找) | 显式指定 `agent-browser` 可执行文件路径,跳过自动查找——用于锁定某个具体构建。 |
+| `SESSION_FILE` | `sessions/last.jsonl` | 对话历史落盘路径,自动续接上一次对话。 |
+| `INPUT_HISTORY_FILE` | `sessions/.input_history` | 只存你在 CLI 里敲过的原始指令文本,用于方向键翻历史。 |
+| `LOG_FILE` | `logs/operations.jsonl` | 审计日志路径。 |
+| `MEMORY_FILE` | `memory/memories.jsonl` | 跨会话记忆(纠正/路线)落盘路径。 |
+| `DEBUG_ENABLED` | 关闭 | 打开后在 stderr 打印排障诊断,已知形态的 access token 会先脱敏再输出;不能替代"不要在 CLI 里输入密码"这条规则。 |
 
-## 启动 Sellgent
+API key、token 等秘密只应通过环境变量提供,不要写进对话输入、Skill 或知识文档里。
+
+### 启动
 
 ```bash
 npm start
 ```
 
-启动后，CLI 会载入配置并恢复或创建一个对话会话。若已有一个会话，会询问是否继续；存在多个会话时，会显示可选列表。受管浏览器会在需要网页能力时由 Sellgent 处理，并在退出时清理。
-
-普通任务直接使用自然语言输入。例如：
+启动后 CLI 会加载配置、续接上一次的对话(如果有的话),需要用到浏览器时才会拉起受管的 Chrome,退出时自动清理。直接用大白话说你要做的事,例如:
 
 ```text
-打开账户设置页面，告诉我有哪些可以编辑的字段。
+打开账户设置页面,告诉我有哪些可以编辑的字段。
 ```
 
 ```text
-填写 display name，但在提交前先让我确认。
+把价格改成 5499,提交前先跟我确认。
 ```
 
-涉及页面状态变更时，先确认高亮/复核的目标，再确认实际写入。确认目标并不等于授权写入；拒绝写入确认时，页面不应被该操作修改。
+涉及页面状态变更的操作会先弹确认卡片。
 
 ### 退出和中断
 
-- 输入 `exit` 或 `quit` 退出 CLI。
-- 执行命令期间按 Ctrl+C 会中断当前命令并安全停止。
-- 空闲时连续按两次 Ctrl+C 退出 CLI。
+- 输入 `exit` 或 `quit` 退出。
+- 任务执行期间按 Ctrl+C 会中断当前任务并安全停止。
+- 空闲状态下连续按两次 Ctrl+C 退出 CLI。
 
-## 会话与恢复命令
+## 日常使用
 
-以下命令由 CLI 确定性处理，不经过模型：
+### 确认卡片
 
-| 命令 | 说明 |
+写操作执行前你会看到类似这样的卡片:
+
+```
+┌─ Confirmation required ─────────────────┐
+│  Action     fill                        │
+│  Target     Price                       │
+│  Change     5999  →  5499               │
+└──────────────────────────────────────────┘
+  Approve? [y/N]
+```
+
+敏感操作(付款/删除/凭证)的卡片是黄色的强确认,需要打完整的 `confirm` 才算批准,任何其他输入(包括打字纠正)都算不批准。普通卡片下,回答一句话而不是 `y`/`n` 会被当作纠正——比如回答"不是那件,是标准版的",agent 会把这句话当指令,重新看一遍页面再动作。
+
+### 权限级别 `/permission`
+
+```text
+/permission                 查看当前档位和说明
+/permission accept-writes   切换到指定档位
+```
+
+| 档位 | 行为 |
 | --- | --- |
-| `sessions` | 列出持久化的会话。 |
-| `sessions new [name]` | 创建并切换到一个新会话；`name` 可选。 |
-| `sessions load <id>` | 加载并切换到指定 ID 的会话。 |
-| `undo` / `undo last` | 请求撤销最近可撤销的操作。 |
-| `undo session` | 请求撤销当前会话中可撤销的操作。 |
+| `default` | 每次写操作都弹卡片确认。 |
+| `accept-writes` | 普通写操作(改价、点按钮、填字段……)自动执行;付款/删除/凭证仍然要强确认。 |
+| `full-access` | 所有写操作都自动执行,不弹卡片——类似 Claude Code 的 bypass 模式。每次自动放行都会打一行终端提示,审计记录里标注 `approvalMode: auto`,启动横幅也会显示警告。 |
 
-撤销能力受实际外部操作限制；不可逆或无法安全恢复的操作可能被拒绝。
+放宽档位(比如从 `default` 切到 `full-access`)需要你额外确认一次;收紧不需要。
 
-## 使用 Task Workspace（可选）
-
-Task Workspace 是任务范围内的受治理协作面，而不是任意文件系统或长期记忆目录。它将用户材料映射为来源，并保留事实、提议、Value Decision、修订与过期状态之间的区别。
-
-### 1. 启用并选择 Workspace
-
-先在 `.env` 中设置：
-
-```env
-WORKSPACE_ENABLED=true
-```
-
-启动 Sellgent 后，使用一个已有的 Workspace 根目录和两个**不同且可读**的材料目录：
+### 浏览器 Profile `/profile`
 
 ```text
-workspace use <root> fact_material=<path> user_rule_material=<path>
+/profile                 查看当前 profile 路径
+/profile <path>          切换到指定路径;传 "default" 回到内置默认路径
 ```
 
-示例：
+Chrome profile 目录是登录态存放的地方。**首次登录某个站点**:用 `BROWSER_HEADED=true` 启动,让 agent 打开登录页,你在弹出的窗口里手动登录一次;登录态会存进 profile 目录,之后每次运行自动带上,不需要重复登录。切换 profile 会持久化到 `.env`,对已经打开的浏览器窗口不立即生效,需要先关闭再重新触发浏览器操作。
+
+### 记忆 `/memory`
 
 ```text
-workspace use C:\work\campaign fact_material=C:\work\campaign\facts user_rule_material=C:\work\campaign\rules
+/memory                  列出已存的记忆
+/memory forget <id>      删除一条
+/memory template         把最近一次成功且发生过写操作的任务蒸馏成任务模板
 ```
 
-执行此命令只会选择 Workspace 与材料角色映射，不会立即读取其中的文件。`fact_material` 与 `user_rule_material` 必须是不同的目录。
+有两类记忆是**静默积累**的,不需要你手动触发:
 
-### 2. 刷新来源并查看 Input Plan
+- 你在确认卡片上打字纠正过的内容,会被判断是否值得记住(是"这个站点怎么运作"还是"你这个账号想怎么操作"),记住后下次同类任务不用再说一遍。
+- 一次成功的多步骤任务结束后,如果其中发生过写操作,走过的路线(自然语言,不含 selector)会连同页面地标一起记下来;下次同类请求会先用代码核对地标是否仍然存在,核对通过才把路线提示给模型,核对不通过就静默放弃,退回正常探索——不会让模型带着一张过期地图自信地做错事。
+
+任务模板则需要你显式触发:完成一次任务后用 `/memory template`,它会从刚才的操作轨迹蒸馏出模板草稿,让你确认或修改建议的名字,保存到 `memory/templates/<profile>/<name>.md`。之后可以这样调用:
 
 ```text
-workspace refresh
-workspace status
+/上品 {"product_name": "无线鼠标 X200", "price_cny": 89}
 ```
 
-- `workspace refresh` 会重新盘点映射的来源，并在盘点成功后尝试生成或刷新 Input Plan。
-- `workspace status` 显示 Workspace 状态、当前来源状态和已生成的 Input Plan。
-- `workspace plan` 可显式请求生成/刷新语义 Input Plan。
+模板文件是可读可编辑的 markdown,包含路线、字段映射规则、已知的坑三部分;具体格式见 [`doc/memory/template-format.md`](doc/memory/template-format.md)。**调用模板不会跳过任何一张确认卡片**——它省的是导航和解释,不是确认。
 
-Input Plan 会显示语义输入 ID、用途、解析类型、来源数量、责任方、修订号、状态、敏感性和异常信息。它不应在普通输出中泄露受控来源的内容。
+### 知识文档
 
-### 3. 记录 Value Decision
+把定价规则、类目约定这类"你希望 agent 按什么标准判断"的内容写成 markdown,放进 `memory/knowledge/<名字>.md`,frontmatter 必须带 `source` 字段:
 
-Input Plan 中展示的修订号是乐观并发控制的一部分。使用当前显示的 ID 和 revision：
+```markdown
+---
+source: 你自己写的,标注这份规则从哪来
+---
 
-```text
-workspace decide <semanticInputId> <expectedRevision> <answer>
+# 正文内容
 ```
 
-示例：
-
-```text
-workspace decide target-market 0 approved-value
-```
-
-如果材料或决策已变化，旧 revision 会冲突。请先执行 `workspace status` 或 `workspace refresh`，查看最新状态后再重新决策。
-
-### 4. 编辑并接受提议
-
-模型或其他过程生成的提议不自动成为用户决定。编辑提议：
-
-```text
-workspace proposal edit <semanticInputId> <expectedProposalRevision> <content>
-```
-
-接受某一精确版本的提议：
-
-```text
-workspace proposal accept <semanticInputId> <exactProposalRevision> <expectedDecisionRevision>
-```
-
-例如：
-
-```text
-workspace proposal edit product-copy 1 revised copy
-workspace proposal accept product-copy 2 0
-```
-
-编辑提议只会产生新提议版本；必须显式接受精确版本，才会记录对应的 Value Decision。
-
-### Workspace 生命周期命令
-
-| 命令 | 说明 |
-| --- | --- |
-| `workspace status` | 查看 Workspace、来源和 Input Plan 状态。 |
-| `workspace refresh` | 重新盘点来源，并尝试刷新 Input Plan。 |
-| `workspace plan` | 显式生成或刷新 Input Plan。 |
-| `workspace decide <semanticInputId> <expectedRevision> <answer>` | 以当前 revision 提交一个 Value Decision。 |
-| `workspace proposal edit <semanticInputId> <expectedProposalRevision> <content>` | 编辑指定语义输入的提议。 |
-| `workspace proposal accept <semanticInputId> <exactProposalRevision> <expectedDecisionRevision>` | 接受精确提议版本并记录 Value Decision。 |
-| `workspace fallback` | 仅在 CLI 明确允许时，显式选择安全的旧路径回退。 |
-| `workspace close` | 关闭当前任务的 Workspace；未解决或待处理的受治理状态会被明确标记为已放弃，且不会自动进入 fallback。 |
-
-### Workspace 与浏览器操作的关系
-
-- 已决定的值不是浏览器写入授权。
-- 每次受治理写入前，来源和决策可能需要重新验证；来源变化会使依赖它们的决策过期。
-- 即使 Workspace 决策仍有效，页面目标复核与写入确认仍是独立的必经步骤。
-- 受治理执行被阻止时，先检查 `workspace status`、刷新材料并处理未解决输入。只有 CLI 明确允许时才使用 `workspace fallback`。
-- `unknown` 写入结果不会自动重试。请重新观察外部页面，并按需要开始新的安全处理周期。
-
-## Skills：通过对话创建和使用
-
-Skill 是可复用的目标、约束和领域知识载体，不是固定步骤脚本。普通用户流程是通过对话完成：
-
-```text
-帮我创建一个可复用的 Skill，用于在这个页面填写并提交表单。
-```
-
-Sellgent 会在需要时请求澄清、展示候选定义、要求审核，并将“验证候选内容”和“保存 Skill”作为独立动作处理。保存后的 Skill 可以在对话中请求列出或执行：
-
-```text
-有哪些可用的 Skills？
-```
-
-```text
-运行 test-form Skill。
-```
-
-Skill 只有经过验证并记录到 verified index 后才可被发现和加载。仅仅把任意 YAML 文件放到 `skills/` 目录中**不会**使它自动可列出或执行；这避免未经审核的本地文件仅因出现在磁盘上就获得可执行能力。
-
-对于实现者，Skill 结构和限制由 `src/skill/schema.ts` 定义：不要在 Skill 中加入固定 workflow、状态机、可执行脚本、原始 selector 或秘密信息。
+每一轮对话开始时,模型会看到一份"名字 + 来源"的目录,任务涉及某条规则时会按名字读取对应文档——不需要你手动调用任何命令。文档只提供判断依据,不会替你做决定,也不会绕开任何一次确认。
 
 ## 本地运行文件与隐私
 
-默认情况下，运行时可能创建以下本地文件：
-
 | 路径 | 内容 |
 | --- | --- |
-| `sessions/last.jsonl` | 对话会话持久化数据。 |
-| `sessions/.input_history` | 用户在 CLI 输入的原始指令历史，用于本地输入回调。 |
-| `logs/operations.jsonl` | 操作日志。 |
-| `skills/.verified-index.json` | 已验证、可发现的 Skill 索引。 |
+| `sessions/*.jsonl` | 对话历史,自动续接上一次对话。 |
+| `sessions/.input_history` | 你在 CLI 里敲过的原始指令文本,用于方向键翻历史。 |
+| `logs/operations.jsonl` | 审计日志——每次浏览器命令、每次写操作的批准方式与验证结果。 |
+| `memory/memories.jsonl` | 跨会话记忆(纠正、路线)。 |
+| `memory/templates/<profile>/*.md` | 任务模板。 |
+| `memory/knowledge/*.md` | 你手写的知识文档。 |
+| `.sellgent/chrome-profile/` | 默认 Chrome profile,含登录 cookie。 |
 
-这些文件均应视为本地运行数据。特别是输入历史会保存原始输入文本；不要在 CLI 中输入不应保留的秘密信息。敏感运行值会尽可能限制在必要的短暂执行路径中，不应出现在普通 CLI、日志或 trace 输出中。
+这些路径都已在 `.gitignore` 里。输入历史会原样保存你敲过的文字,不做脱敏——不要在 CLI 里输入不该被保留下来的秘密。
 
-## 开发、构建与验证
+## 面向开发者
 
-常规检查：
+### 架构速览
+
+四层,自底向上:
+
+- **Channel**(`src/channel/`)——唯一说"浏览器"的通道。模型发一个 argv 数组,`verbs.ts` 把它分成读/写/不认识三类;不认识的一律拒绝,不放过任何"新命令默认放行"的口子。写命令必须带着闸门签发的批准凭据才能执行(`channel.ts`)。
+- **Perception**(`src/perception/`)——把浏览器的原始输出原样交给模型,不翻译成状态码。分两层:结构(带 ref 的可交互元素列表)优先,内容按需展开。
+- **Gate**(`src/gate/`)——拦截写操作、弹确认卡片、签发一次性批准凭据(`credential.ts`)。同时负责元素类型校验、ref 新鲜度检查、写操作前后的读回对比。
+- **Kernel**(`src/kernel/`)——观察→决定→动作→观察→判定 的主循环(`loop.ts`),以及把结果归到四类失败之一的判定逻辑(`judge.ts`)。
+
+更完整的设计动机和不变量见 [`PRODUCT.md`](PRODUCT.md) 和 [`doc/INVARIANTS.md`](doc/INVARIANTS.md)。
+
+### 目录结构
+
+```
+src/
+  agent/       会话历史、上下文裁剪、Ctrl+C 语义
+  channel/     浏览器命令通道:分类表、执行、二进制查找
+  cli/         终端界面:输入框、确认提问、横幅
+  config/      环境变量 → Config
+  gate/        确认卡片、批准凭据、敏感度分类、ref 新鲜度
+  kernel/      主循环、判定、工具定义、系统提示词
+  llm/         OpenAI 兼容客户端、重试、流式累积
+  logging/     审计日志、debug 诊断开关
+  memory/      跨会话记忆:纠正/路线蒸馏、任务模板、知识文档
+  perception/  页面观察的两层披露
+  session/     对话历史落盘(JSONL)
+```
+
+### 开发流程
+
+本项目按 [`CLAUDE.md`](CLAUDE.md) 的三条轨道工作,核心是"跑一次真实浏览器"是完成的必要条件,不是可选步骤——不接受"类型检查过了"或"单测绿了"就等于"能用"。
 
 ```bash
-npm run typecheck
-npm test
-npm run check:agent-browser-fork
-npm run test:agent-browser-fork
+npm start           # 跑起来——这是"验证当前行为"的方式
+npm run typecheck   # tsc --noEmit
+npm test            # node:test,目前只覆盖 session store 部分逻辑
+npm run build:exe   # 仅 Windows,打包单文件可执行(需 Node.js 22+)
 ```
 
-浏览器 smoke test 依赖本地可用的 Chrome 与匹配的 browser fork，默认会跳过。显式启用：
+单元测试已经在退场——按 CLAUDE.md 的说法,写代码不再默认要求配单测,而是记录一次真实运行前后的对照。两类文件是这个退场之后仍然保留的例外:
 
-```bash
-CHROME_SMOKE=1 npm run test:smoke
-```
+- **`src/**/*.samples.ts`** —— 表驱动样例文件,紧挨着它验证的函数(写动词分类器 `verbs.samples.ts`、敏感度分类 `sensitivity.samples.ts`、判定逻辑 `judge.samples.ts`,以及 ref 新鲜度/ref 解析/记忆匹配等几个)。每个文件导出一个 `failingSamples()` 之类的函数,手工核对不接入 CI 断言。
+- **`fixtures/verify-*.ts`** —— 拿一次真实会话/审计日志跑一遍,核对某个能力确实按承诺工作(比如 `verify-route-recall.ts` 核对路线记忆在页面变了之后会静默失效)。用法示例:
 
-Windows PowerShell：
+  ```bash
+  npx tsx fixtures/verify-real-session.ts sessions/last.jsonl
+  ```
 
-```powershell
-$env:CHROME_SMOKE = '1'
-npm run test:smoke
-```
+  这是 trace-replay 机制建成之前的过渡验证方式,见 CLAUDE.md「Testing」一节。
 
-构建 Windows SEA 可执行文件：
+### 已知的技术负债
 
-```bash
-npm run build:exe
-```
-
-该构建脚本需要 Node.js 22+。原生 browser fork 的分发和定位仍需按相应发行包说明处理，不应假设单个 `sellgent.exe` 已包含所有原生运行依赖。
+- `src/config/config.ts` 里的 `GateConfig`(价格跌幅阈值、库存波动阈值、拒绝次数回退等)、`TraceConfig`、`workspace.enabled` 这几组字段被读取但没有接入任何实际决策路径——它们是更早版本的遗留,当前闸门的判断只看 `verbs.ts` + `sensitivity.ts` + 权限档位。不要假设改这些环境变量会影响行为。
+- `JsonlSessionStore` 在存储层已经支持多会话(`list()` / `loadById()` / `create(name)`),但 CLI 目前只使用单会话续接语义,没有暴露对应的用户命令。
+- 已确认的记忆相关缺陷记在 [`doc/memory/known-defects.md`](doc/memory/known-defects.md),修复前不要假设它们已经解决。
 
 ## 故障排查
 
-### 提示缺少 LLM 配置
+**提示缺少 LLM 配置** —— 确认 `.env` 里 `LLM_API_KEY` / `LLM_BASE_URL` / `LLM_MODEL` 三项都已填写。
 
-确认 `.env` 同时包含并填写了：
+**找不到 `agent-browser` 命令** —— 执行 `npm install -g agent-browser`;或者设置 `BROWSER_CLI_PATH` 指向具体的可执行文件路径。
 
-```env
-LLM_API_KEY=...
-LLM_BASE_URL=...
-LLM_MODEL=...
-```
+**Chrome 起不来** —— 确认本机装了 Chrome,或运行 `agent-browser install` 让它下载一个专用的。
 
-### browser fork 未找到、未构建或校验不一致
+**权限档位下写操作没弹卡片就执行了** —— 用 `/permission` 查看当前档位,收紧到 `default` 需要每次都确认。
 
-在仓库根目录执行：
-
-```bash
-git submodule update --init --recursive
-npm run build:agent-browser-fork
-npm run check:agent-browser-fork
-```
-
-构建需要可用的 Cargo/Rust 工具链。
-
-### Chrome 无法启动
-
-安装可用的 Chrome，或在 `.env` 中提供可执行文件路径：
-
-```env
-CHROME_PATH=C:\Program Files\Google\Chrome\Application\chrome.exe
-```
-
-### 受治理执行被阻止
-
-使用：
-
-```text
-workspace status
-workspace refresh
-```
-
-检查来源、Input Plan 与决策是否仍然有效，并处理显示的未解决或过期输入。不要把 `workspace fallback` 当作绕过机制；只有 CLI 表明允许时才可选择它。
-
-### 找不到某个 Skill
-
-通过对话要求 Sellgent 创建/保存或列出 Skill。检查该 Skill 是否已进入 verified index；任意未索引的 YAML 文件都不会被自动发现。
-
-### 浏览器操作安全停止
-
-不要假设页面已经或没有被修改。重新观察页面和外部结果，完成需要的目标复核、确认或人工恢复步骤。对于 `unknown` 结果，Sellgent 不会自动重试写入。
-
-## 当前限制
-
-- Task Workspace 的丰富治理图、审计关联和恢复上下文以当前进程/任务为范围；尚不提供崩溃后或跨会话的治理状态恢复。
-- 不提供浏览器状态恢复、实时 Workspace 文件监控、多用户审批/RBAC、远程接管或 dashboard。
-- 登录、CAPTCHA、一次性验证码和过期会话等状态需要人工处理。
-- 不支持任意脚本执行；Skill 也不是可执行 workflow 格式。
-- Workspace 必须显式启用并选择，普通对话路径不会自动变为受治理任务。
-- 无法验证外部写入是否生效时，结果会保守地保持为 `unknown` 或 `recovery_required`，而不是自动重试。
+**任务结束时报告 `intent` 类失败** —— 页面变成了没人批准的样子。不要假设它已经/没有被修改;重新观察页面,按 agent 报告的当前状态决定下一步,agent 不会自作主张去"纠正"。
 
 ## 深入文档
 
-- [产品架构与不变量](CLAUDE.md)
-- [v0.9.0 需求规格（设计背景）](doc/specs/version_specs/v0.9.0.md)
-- [v0.9.0 实现计划（设计背景）](doc/arch&plan/v0.9.0_implementation_plan.md)
-- [Deferred-feature ledger](doc/specs/deferred_features.md)
-- [Build-vs-reuse boundary](doc/specs/notes/build_vs_reuse_boundary.md)
+- [`PRODUCT.md`](PRODUCT.md) —— 产品定位、四层架构、非目标、硬不变量。
+- [`CLAUDE.md`](CLAUDE.md) —— 开发流程与代码约定。
+- [`doc/INVARIANTS.md`](doc/INVARIANTS.md) —— 闸门/确认/审计相关的 15 条不可违反清单。
+- [`doc/memory/`](doc/memory/) —— 记忆能力的路线图、格式规范、已知缺陷。
+- [`doc/decisions/`](doc/decisions/) —— 跨模块的不可回滚决策记录。
 
 ## 贡献与许可
 
-这是一个持续演进中的研究/原型项目。欢迎围绕明确的需求规格和实现计划提出改进。
+这是一个持续演进中的研究/原型项目。
 
-本仓库当前未声明公开许可；在分发或复用前，请先与项目维护者确认许可条件。
+本仓库当前未声明公开许可;在分发或复用前,请先与项目维护者确认许可条件。

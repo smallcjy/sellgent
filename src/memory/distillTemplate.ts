@@ -1,7 +1,7 @@
 import type { LlmClient } from '../llm/client.js';
 
 /**
- * Turn one successful run into a reusable task template — or decide it is not one.
+ * Turn a teaching session into a reusable task template — or decide it is not one.
  *
  * A template adds two layers on top of a route:
  * 1. Field mappings: how user data corresponds to platform fields, including
@@ -10,37 +10,74 @@ import type { LlmClient } from '../llm/client.js';
  *
  * The distiller generates a complete markdown document (frontmatter + body)
  * that humans can read and edit. This is human-machine collaboration: the LLM
- * proposes the initial structure from the trajectory, and the user refines it.
+ * proposes the initial structure from the session, and the user refines it.
+ *
+ * The input is a whole session, not one run
+ * -----------------------------------------
+ * Teaching a workflow takes twenty turns, not one. This used to be handed the
+ * last successful run's step list, which on a real teaching session meant 10
+ * steps out of 124 — the last thing the user happened to say rather than the
+ * lesson. So it now reads the compressed session transcript (see
+ * `transcript.ts`) and picks out the workflow itself.
+ *
+ * That moves one judgement here: which stretch of a session is the workflow.
+ * The session legitimately contains greetings, permission fiddling, and dead
+ * ends, and no code can tell those from the lesson. Asking the user to bracket
+ * it would mean remembering to start recording before they knew they were
+ * teaching, which is the one thing a reluctant user will not do.
  */
 
 export interface TemplateDistillInput {
-  /** What the user asked for, verbatim. */
-  instruction: string;
-  /** The agent's summary from `finish`. */
-  summary: string;
-  /** Browser command purposes, in order. */
-  steps: readonly string[];
+  /**
+   * The whole session, compressed: what the user said, what was attempted,
+   * what came back. From `compressTranscript`.
+   */
+  transcript: string;
   /** Which account and origin this was performed on. */
   account: string;
   origin: string;
-  /** Any corrections the user made on confirmation cards. */
-  corrections?: readonly string[];
   /**
-   * Knowledge documents the agent actually read during the run.
+   * Knowledge documents the agent actually read during the session.
    *
    * The template references these, and only these. Coming from what was read
    * rather than from what exists means a document has to have earned its place
-   * by being useful on the run being templated — which is the point of
+   * by being useful on the session being templated — which is the point of
    * templating after success instead of configuring before it.
    */
   knowledgeUsed?: readonly string[];
 }
 
 export type TemplateDistillResult =
-  | { keep: true; markdown: string; suggestedName: string }
+  | { keep: true; markdown: string; suggestedName: string; stages: string[] }
   | { keep: false; reason: string };
 
-const SYSTEM = `You turn one successful browser-agent run into a reusable task template.
+/**
+ * The stage headings in a template's route section.
+ *
+ * Used to show the user what was recognised before they commit to a name. A
+ * template distilled from twenty turns is too long to read at the prompt, but
+ * its stage list is exactly the summary that tells them whether the whole
+ * lesson made it in or only the tail of it — which is the failure this feature
+ * exists to fix, so it is the thing worth showing.
+ *
+ * Returns [] for a single-stage template. That is legitimate, not an error.
+ */
+export function templateStages(markdown: string): string[] {
+  const stages: string[] = [];
+  const pattern = /^##\s+(.+)$/gm;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(markdown)) !== null) {
+    stages.push(match[1]!.trim());
+  }
+  return stages;
+}
+
+const SYSTEM = `You turn a browser-agent teaching session into a reusable task template.
+
+You are given a whole session, compressed. \`[USER]\` lines are what the user
+typed, verbatim — this is the teaching, and it is the most reliable thing you
+have. \`·\` lines are actions the agent attempted, with the verb in brackets.
+\`→\` lines are what came back, including errors.
 
 A task template is a markdown document with frontmatter + three sections:
 
@@ -55,7 +92,14 @@ capturedAt: <will be filled in>
 
 # 路线
 
-<How to navigate to the target page. 1-3 sentences, natural language, no selectors.>
+## 阶段 1 — <what this stage accomplishes>
+
+<Where to go and what to do, natural language, no selectors. As many lines as
+the stage actually needs.>
+
+## 阶段 2 — <...>
+
+<...>
 
 # 字段映射
 
@@ -67,9 +111,10 @@ capturedAt: <will be filled in>
 
 # 已知坑
 
-<Steps that consistently need attention or cause errors. Bullet list.>
+<Steps that consistently need attention or cause errors. Bullet list, each
+attributed to the stage it belongs to.>
 
-- <pitfall description>
+- 阶段 N: <pitfall description>
 \`\`\`
 
 Answer with JSON:
@@ -79,21 +124,61 @@ or
 
 Guidelines:
 
-**Route section**: Name pages, tabs, sections. Drop data values from this run (no prices, titles, SKUs). "基础信息 in tab1, 规格参数 in tab2" is good. "填写标题字段" alone is not helpful — where is that field?
+**Find the workflow first.** A session is not all one task. It usually opens
+with a greeting, some navigation, and permission or setup fiddling, and it may
+end with unrelated chatter. It can also contain an attempt that was abandoned.
+Identify the one coherent workflow the user was teaching and build the template
+from that. Ignore the rest — do not mention it, and do not apologise for it.
 
-**Field mappings**: You have the user's instruction (which contains their data) and the steps (what was filled where). Compare them to infer mappings. If the user said "price is 89" and step 15 was "fill 建议零售价 with 102.35", that's \`price\` → 建议零售价 (× 1.15, 保留两位小数). If they said "title: X200 mouse" and step 3 was "fill 商品标题 with X200 mouse (truncated)", that's \`title\` → 商品标题 (截断到 60 字符).
+**Stages.** Break the route into the stages the user themselves worked in. The
+\`[USER]\` lines are the seam: each time they say "第二步是…" / "接下来填…" /
+"现在开始…", that is a new stage. Name each stage for what it accomplishes, not
+for the mechanics. Use as many stages as the work has — a long workflow is the
+normal case, and cramming twenty steps into one paragraph makes the template
+unusable for the person who has to edit it later. A genuinely single-stage task
+may have one stage; do not invent stages that were not taught.
 
-**Known pitfalls**: Only list things that would happen again. "分类选择要到第三级才能保存" is a pitfall. "这次网络慢了" is not.
+**Route content**: Name pages, tabs, sections, and the order things must happen
+in. Drop data values from this session (no prices, titles, SKUs). "基础信息 in
+tab1, 规格参数 in tab2" is good. "填写标题字段" alone is not helpful — where is
+that field? When the user explained *why* ("选择与sku实际情况无关" — the colour
+choice is arbitrary), keep that: it is the part that stops a future run from
+agonising over a decision that does not matter.
+
+**Repetition.** When the same stage was carried out once per row or per item,
+say so once — "对每个 SKU 重复阶段 1" — rather than writing out each row. Do
+not hardcode how many there were; the next run will have a different number.
+
+**Field mappings**: The user's data is in their \`[USER]\` lines and what was
+done with it is in the \`·\` lines. Compare them to infer mappings. If the user
+said "price is 89" and an action was "填写建议零售价 102.35", that is
+\`price\` → 建议零售价 (× 1.15, 保留两位小数). A field the user supplied but
+that was never typed into the page still belongs here — say what it feeds
+instead ("只用来算价，不直接填").
+
+**Known pitfalls**: This is what the failures in the transcript are for. Mine
+them:
+- An action repeated two or three times before it took — say what finally
+  worked and what did not. Repeated \`click\` on the same target, with the
+  agent re-reading the page in between, is the clearest signal there is.
+- An error line like "@e183 is no longer the element you selected" means a
+  reference went stale — say when it happens and what to do ("第二行填完要重新
+  取引用").
+- Anything the user had to correct mid-session ("将第二行的清空再填写正确的值")
+  is a pitfall they already paid for once.
+
+Only list things that would happen again. "分类选择要到第三级才能保存" is a
+pitfall. "这次网络慢了" is not.
 
 **Do NOT keep it when**:
-- The task was pure browsing with no data input
+- The session was pure browsing with no data input
 - Only one or two fields were filled, with no transformations
 - The "template" would just be "go to the URL and fill one field" — that's not worth templating
 
 Never include CSS selectors, XPath, element refs like @e5, or hardcoded data values. Use natural language throughout.`;
 
 /**
- * Induce a template from a trajectory.
+ * Induce a template from a teaching session.
  *
  * Returns the complete markdown document ready to be written to disk, or
  * declines with a reason. The markdown includes placeholder frontmatter
@@ -107,25 +192,17 @@ export async function distillTemplate(
   llm: LlmClient,
   signal?: AbortSignal,
 ): Promise<TemplateDistillResult> {
-  if (input.steps.length === 0) {
+  if (!input.transcript.trim()) {
     return { keep: false, reason: 'nothing was done' };
   }
 
   let text: string;
   try {
     const userMessage = [
-      `The user asked: ${input.instruction}`,
+      'Here is the session, compressed:',
       '',
-      'The agent took these steps:',
-      ...input.steps.map((s, i) => `${i + 1}. ${s}`),
-      '',
-      `The agent reported: ${input.summary}`,
+      input.transcript,
     ];
-
-    if (input.corrections && input.corrections.length > 0) {
-      userMessage.push('', 'The user made these corrections on confirmation cards:');
-      userMessage.push(...input.corrections.map((c) => `- ${c}`));
-    }
 
     if (input.knowledgeUsed && input.knowledgeUsed.length > 0) {
       userMessage.push(
@@ -225,7 +302,7 @@ function parseTemplateVerdict(
   // Fill in the actual account, origin, and timestamp in frontmatter
   const filled = fillFrontmatter(markdown, account, origin);
 
-  return { keep: true, markdown: filled, suggestedName };
+  return { keep: true, markdown: filled, suggestedName, stages: templateStages(filled) };
 }
 
 /**

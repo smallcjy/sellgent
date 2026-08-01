@@ -385,23 +385,6 @@ export class MemoryService implements MemoryPort {
     return total;
   }
 
-  /**
-   * Store a finished run for potential later templating.
-   *
-   * Templates are not auto-generated — the user invokes `/memory template`
-   * when they want to capture a workflow. This stores the most recent
-   * successful run so that command has something to work with.
-   *
-   * Only the most recent success is kept (single-slot), and only within the
-   * current session (not persisted across restarts).
-   */
-  async offerTemplate(run: FinishedRun, signal?: AbortSignal): Promise<void> {
-    // Templates are user-initiated via /memory template command.
-    // This method is now a no-op placeholder kept for interface compatibility.
-    // The actual templating happens in the CLI command handler which reads
-    // from session.lastSuccessfulRun.
-  }
-
   /** Wait for in-flight distillations. Called at shutdown so nothing is lost. */
   async drain(): Promise<void> {
     const inFlight = this.pending;

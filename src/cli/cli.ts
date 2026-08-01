@@ -1,6 +1,7 @@
 import { stdout } from 'node:process';
 import { readFile, appendFile, mkdir } from 'node:fs/promises';
 import { dirname } from 'node:path';
+import type { ChatCompletionMessageParam } from 'openai/resources/chat/completions';
 import type { Session } from '../agent/history.js';
 import type { Kernel, KernelUI } from '../kernel/loop.js';
 import type { PermissionLevel } from '../config/config.js';
@@ -13,6 +14,7 @@ import { RawInput } from './rawInput.js';
 import { InputHistory } from './lineEditor.js';
 import type { MemoryStore } from '../memory/memoryStore.js';
 import type { TemplateStore } from '../memory/templateStore.js';
+import type { SessionStore } from '../session/sessionStore.js';
 import type { LlmClient } from '../llm/client.js';
 import { setEnv } from '../env/writter.js';
 
@@ -129,6 +131,27 @@ export class Cli {
   private lastProgressText: string | null = null;
   /** The kernel instance, set by start() for /memory template command. */
   private kernel?: Kernel;
+  /**
+   * The live session, set by start(). This is the material `/memory template`
+   * distils from: the whole conversation, not the last run.
+   */
+  private session?: Session;
+  /**
+   * Session storage, set by start(). Lets `/memory template <id>` reach a
+   * session that has already ended — the case where someone taught a workflow,
+   * did not save it, and only realised later.
+   */
+  private sessionStore?: SessionStore;
+  /**
+   * Context sizing, set by start(). Caps how much of a session is fed to the
+   * distiller — the same budget the loop sizes its own view against, so a
+   * transcript cannot quietly outgrow the window the answer has to fit in.
+   *
+   * Defaults are the config defaults, used only if start() is never called
+   * with them (test doubles).
+   */
+  private contextBudget = 120_000;
+  private charsPerToken = 4;
 
   /**
    * @param exitWindowMs Double-press window for Ctrl-C to exit, in ms.
@@ -220,8 +243,20 @@ export class Cli {
     this.spinner.stop();
   };
 
-  async start(kernel: Kernel, session: Session, continuing = false): Promise<void> {
+  async start(
+    kernel: Kernel,
+    session: Session,
+    continuing = false,
+    sessionStore?: SessionStore,
+    context?: { budget: number; charsPerToken: number },
+  ): Promise<void> {
     this.kernel = kernel;
+    this.session = session;
+    this.sessionStore = sessionStore;
+    if (context) {
+      this.contextBudget = context.budget;
+      this.charsPerToken = context.charsPerToken;
+    }
     await this.loadPersistedHistory();
     console.log(this.banner());
     if (continuing) {
@@ -283,15 +318,34 @@ export class Cli {
 
         // Template invocation: /templateName <JSON data>
         // Any other slash command that isn't a built-in is treated as a template lookup.
+        //
+        // A leading slash is never a conversational request. It used to fall
+        // through to the model when it did not parse as a template, and the
+        // failure was silent: a user who typed `/knowledge template` (not a
+        // command) had the literal string sent to the agent as an instruction,
+        // and lost the teaching session they were trying to save. Anything
+        // starting with `/` is now answered by the CLI, right or wrong.
         let templateContext: { name: string; data: Record<string, unknown> } | undefined;
         let actualInstruction = instruction;
         if (instruction.startsWith('/') && instruction.length > 1) {
           const parsed = this.parseTemplateInvocation(instruction);
-          if (parsed) {
-            templateContext = parsed;
-            // The instruction becomes the template goal, with data provided separately
-            actualInstruction = `Use the template "${parsed.name}" with the provided data`;
+          const name = parsed?.name ?? instruction.slice(1).split(/\s/)[0]!;
+
+          // No such template — say so, and say what does exist.
+          if (!(await this.templateExists(name))) {
+            await this.reportUnknownCommand(name);
+            continue;
           }
+          // The template is real; only the data is wrong. Say that instead, so
+          // the user fixes the JSON rather than hunting for a missing template.
+          if (!parsed || !parsed.ok) {
+            console.log(dim(`\n${parsed?.reason ?? 'Could not read that command.'}\n`));
+            continue;
+          }
+
+          templateContext = { name: parsed.name, data: parsed.data };
+          // The instruction becomes the template goal, with data provided separately
+          actualInstruction = `Use the template "${parsed.name}" with the provided data`;
         }
 
         this.history.add(actualInstruction);
@@ -405,7 +459,8 @@ export class Cli {
    * Subcommands:
    * - `/memory list` (default) — show all memories, newest first
    * - `/memory forget <id>` — delete one memory by id
-   * - `/memory template` — create a template from the last successful run
+   * - `/memory template [session-id]` — create a template from a whole session
+   * - `/memory sessions` — list sessions that can be templated
    */
   private async handleMemory(instruction: string): Promise<void> {
     const memory = this.memory;
@@ -416,59 +471,15 @@ export class Cli {
 
     const arg = instruction.slice('/memory'.length).trim();
 
-    // `/memory template` — create template from last successful run
-    if (arg === 'template') {
-      if (!this.kernel || !this.templateStore || !this.llm || !this.account) {
-        console.log(dim('\nTemplate creation requires template store, LLM, and account.'));
-        return;
-      }
+    // `/memory sessions` — what `/memory template <id>` can be pointed at
+    if (arg === 'sessions') {
+      await this.listSessions();
+      return;
+    }
 
-      const lastRun = this.kernel.getLastSuccessfulRun();
-      if (!lastRun) {
-        console.log(dim('\nNo recent successful run to template.'));
-        console.log(dim('Run a task with writes first, then use /memory template.\n'));
-        return;
-      }
-
-      // Import distillTemplate dynamically to avoid circular deps
-      const { distillTemplate } = await import('../memory/distillTemplate.js');
-      const { originOf } = await import('../memory/memoryPort.js');
-
-      const origin = originOf(lastRun.urlBeforeLastWrite ?? '');
-      if (!origin) {
-        console.log(dim('\nCannot create template: invalid origin URL.\n'));
-        return;
-      }
-
-      console.log(dim('\nDistilling template from last run...'));
-      const induced = await distillTemplate(
-        {
-          instruction: lastRun.instruction,
-          summary: lastRun.summary,
-          steps: lastRun.steps,
-          account: this.account,
-          origin,
-          knowledgeUsed: lastRun.knowledgeUsed,
-        },
-        this.llm,
-        this.controller?.signal,
-      );
-
-      if (!induced.keep) {
-        console.log(dim(`\nNot stored as a template: ${induced.reason}\n`));
-        return;
-      }
-
-      // Ask for template name
-      const suggestedName = induced.suggestedName;
-      const answer = await this.ask(`Template name? (suggested: ${suggestedName}) `);
-      const finalName = answer.trim() || suggestedName;
-
-      await this.templateStore.write(this.account, finalName, induced.markdown);
-      console.log(
-        dim(`\n✓ Template saved: ${finalName}`),
-      );
-      console.log(dim(`  Edit it in memory/templates/${this.account}/\n`));
+    // `/memory template [session-id]`
+    if (arg === 'template' || arg.startsWith('template ')) {
+      await this.createTemplate(arg.slice('template'.length).trim());
       return;
     }
 
@@ -539,7 +550,172 @@ export class Cli {
     }
 
     // Unknown subcommand
-    console.log(dim('\nUsage: /memory [list] | /memory forget <id> | /memory template\n'));
+    console.log(
+      dim(
+        '\nUsage: /memory [list] | /memory forget <id> | /memory template [session-id] | /memory sessions\n',
+      ),
+    );
+  }
+
+  /**
+   * `/memory sessions` — sessions that can be turned into a template.
+   *
+   * Exists because `/memory template <id>` needs somewhere to get an id. The
+   * ids are truncated for typing; `loadSessionById` accepts the prefix.
+   */
+  private async listSessions(): Promise<void> {
+    if (!this.sessionStore) {
+      console.log(dim('\nSession history is not available in this build.\n'));
+      return;
+    }
+
+    const sessions = await this.sessionStore.list();
+    if (sessions.length === 0) {
+      console.log(dim('\nNo past sessions.\n'));
+      return;
+    }
+
+    console.log('');
+    for (const s of sessions) {
+      const when = s.lastActiveAt.slice(0, 16).replace('T', ' ');
+      console.log(
+        `  ${green(glyph.bullet)} ${dim(s.id.slice(0, 8))}  ${bold(s.name)}  ${dim(`${s.turnCount} turns · ${when}`)}`,
+      );
+    }
+    console.log(dim(`\n  Template one with /memory template <id>.\n`));
+  }
+
+  /**
+   * `/memory template [session-id]` — turn a teaching session into a template.
+   *
+   * The material is the whole session, not the last run. Teaching a workflow
+   * takes twenty turns; the last run is the last thing typed, which on a real
+   * session meant 10 steps out of 124 were kept. The distiller reads the lot
+   * and picks out the workflow itself.
+   *
+   * With an id, an already-finished session is used instead of the live one —
+   * the case where someone taught a workflow, did not save it, and only
+   * realised afterwards. Nothing live is consulted (the origin comes out of the
+   * transcript), so a session whose browser is long gone still works.
+   */
+  private async createTemplate(sessionId: string): Promise<void> {
+    if (!this.templateStore || !this.llm || !this.account) {
+      console.log(dim('\nTemplate creation requires template store, LLM, and account.\n'));
+      return;
+    }
+
+    const messages = await this.messagesToTemplate(sessionId);
+    if (!messages) return;
+
+    const { compressTranscript } = await import('../memory/transcript.js');
+    const { distillTemplate } = await import('../memory/distillTemplate.js');
+
+    // Half the context budget: the distiller call carries its system prompt as
+    // well, and a transcript that filled the window would leave nothing to
+    // answer with.
+    const compressed = compressTranscript(messages, {
+      budget: Math.floor(this.contextBudget / 2),
+      charsPerToken: this.charsPerToken,
+    });
+
+    if (!compressed.text.trim()) {
+      console.log(dim('\nThat session has nothing in it to template.\n'));
+      return;
+    }
+    if (!compressed.origin) {
+      console.log(dim('\nCannot tell which site that session worked on, so there is'));
+      console.log(dim('nowhere to file the template. Nothing was saved.\n'));
+      return;
+    }
+
+    const scope =
+      compressed.droppedTurns > 0
+        ? `${compressed.turnCount} turns (the earliest ${compressed.droppedTurns} did not fit)`
+        : `${compressed.turnCount} turns`;
+    console.log(dim(`\nReading ${scope} of ${safeHostname(compressed.origin)}…`));
+
+    const induced = await distillTemplate(
+      {
+        transcript: compressed.text,
+        account: this.account,
+        origin: compressed.origin,
+        knowledgeUsed: compressed.knowledgeUsed,
+      },
+      this.llm,
+      this.controller?.signal,
+    );
+
+    if (!induced.keep) {
+      console.log(dim(`\nNot stored as a template: ${induced.reason}\n`));
+      return;
+    }
+
+    // What was recognised, before they commit to a name. The template itself is
+    // too long to read at a prompt, but the stage list answers the one question
+    // that matters here — did the whole lesson make it in, or only the tail?
+    if (induced.stages.length > 0) {
+      console.log(`\n${bold('Recognised:')}`);
+      for (const stage of induced.stages) console.log(`  ${green(glyph.bullet)} ${stage}`);
+    }
+    if (compressed.knowledgeUsed.length > 0) {
+      console.log(dim(`  knowledge: ${compressed.knowledgeUsed.join(', ')}`));
+    }
+
+    const suggestedName = induced.suggestedName;
+    const answer = await this.ask(`Template name? (suggested: ${suggestedName}) `);
+    const finalName = answer.trim() || suggestedName;
+
+    await this.templateStore.write(this.account, finalName, induced.markdown);
+    console.log(dim(`\n✓ Template saved: ${finalName}`));
+    console.log(dim(`  Run it with /${finalName} {"key": "value"}`));
+    console.log(dim(`  Edit it in memory/templates/, it is plain markdown.\n`));
+  }
+
+  /**
+   * The messages to distil from: a named past session, or the live one.
+   *
+   * Returns undefined when it has already explained why there is nothing to
+   * work with — the caller just stops.
+   */
+  private async messagesToTemplate(
+    sessionId: string,
+  ): Promise<ChatCompletionMessageParam[] | undefined> {
+    if (!sessionId) {
+      const messages = this.session?.snapshot();
+      if (!messages || messages.length === 0) {
+        console.log(dim('\nThis session is empty. Teach a task first, then run'));
+        console.log(dim('/memory template — or template an earlier session with'));
+        console.log(dim('/memory sessions.\n'));
+        return undefined;
+      }
+      return messages;
+    }
+
+    if (!this.sessionStore) {
+      console.log(dim('\nSession history is not available in this build.\n'));
+      return undefined;
+    }
+
+    // Prefix match, because `/memory sessions` prints ids truncated to 8 and
+    // retyping a full UUID to save a template nobody has seen yet is a tax on
+    // the feature. An ambiguous prefix is reported rather than guessed at.
+    const all = await this.sessionStore.list();
+    const matches = all.filter((s) => s.id.startsWith(sessionId));
+    if (matches.length === 0) {
+      console.log(dim(`\nNo session starts with "${sessionId}". See /memory sessions.\n`));
+      return undefined;
+    }
+    if (matches.length > 1) {
+      console.log(dim(`\n"${sessionId}" matches ${matches.length} sessions. Use more characters.\n`));
+      return undefined;
+    }
+
+    const messages = await this.sessionStore.loadById(matches[0]!.id);
+    if (!messages || messages.length === 0) {
+      console.log(dim(`\nSession ${matches[0]!.id.slice(0, 8)} could not be read.\n`));
+      return undefined;
+    }
+    return messages;
   }
 
   /**
@@ -589,12 +765,18 @@ export class Cli {
   /**
    * Parse a template invocation: `/templateName <JSON data>`.
    *
-   * Returns the template name and parsed data, or undefined if the format is
-   * invalid (not recognized as a template invocation).
+   * Reports rather than prints, because the two ways this fails need opposite
+   * answers and only the caller knows which applies. A name nobody has is
+   * "there is no such template, here are yours"; a name that exists with
+   * malformed data is "that template is real, your JSON is not" — printing the
+   * first for the second would be actively misleading.
    */
   private parseTemplateInvocation(
     instruction: string,
-  ): { name: string; data: Record<string, unknown> } | undefined {
+  ):
+    | { ok: true; name: string; data: Record<string, unknown> }
+    | { ok: false; name: string; reason: string }
+    | undefined {
     // Extract template name (everything between / and first whitespace or {)
     const match = /^\/([^\s{]+)\s*(.*)$/.exec(instruction);
     if (!match) return undefined;
@@ -604,21 +786,56 @@ export class Cli {
 
     // If there's no data part, treat it as empty data object
     if (!rest) {
-      return { name, data: {} };
+      return { ok: true, name, data: {} };
     }
 
     // Try to parse the rest as JSON
     try {
-      const data = JSON.parse(rest);
+      const data: unknown = JSON.parse(rest);
       if (typeof data !== 'object' || data === null || Array.isArray(data)) {
-        console.log(dim('\nTemplate data must be a JSON object, got: ' + typeof data));
-        return undefined;
+        return {
+          ok: false,
+          name,
+          reason: `Template data must be a JSON object, got ${Array.isArray(data) ? 'an array' : typeof data}.`,
+        };
       }
-      return { name, data };
+      return { ok: true, name, data: data as Record<string, unknown> };
     } catch {
-      console.log(dim('\nCould not parse template data as JSON. Expected: /templateName {"key": "value"}'));
-      return undefined;
+      return {
+        ok: false,
+        name,
+        reason: 'That data is not valid JSON. Expected: /' + name + ' {"key": "value"}',
+      };
     }
+  }
+
+  /** Whether a template of this name exists for the current account. */
+  private async templateExists(name: string): Promise<boolean> {
+    if (!this.templateStore || !this.account) return false;
+    return (await this.templateStore.read(this.account, name)) !== undefined;
+  }
+
+  /**
+   * Answer a slash command that is neither built in nor a stored template.
+   *
+   * Says what is available rather than only what is wrong: the mistake this
+   * exists for was a near miss (`/knowledge template` for `/memory template`),
+   * and a near miss is fixed by seeing the real name, not by being told no.
+   */
+  private async reportUnknownCommand(name: string): Promise<void> {
+    console.log(dim(`\nThere is no command or template called "${name}".`));
+
+    const templates =
+      this.templateStore && this.account ? await this.templateStore.list(this.account) : [];
+    if (templates.length > 0) {
+      console.log(dim(`\nYour templates: ${templates.map((t) => `/${t.name}`).join(', ')}`));
+      console.log(dim('Run one with /<name> {"key": "value"}.'));
+    } else {
+      console.log(dim('\nYou have no templates yet. Teach a task, then save it'));
+      console.log(dim('with /memory template.'));
+    }
+
+    console.log(dim('\nCommands: /memory · /permission · /profile\n'));
   }
 
   /**
