@@ -25,6 +25,15 @@ export interface TemplateDistillInput {
   origin: string;
   /** Any corrections the user made on confirmation cards. */
   corrections?: readonly string[];
+  /**
+   * Knowledge documents the agent actually read during the run.
+   *
+   * The template references these, and only these. Coming from what was read
+   * rather than from what exists means a document has to have earned its place
+   * by being useful on the run being templated — which is the point of
+   * templating after success instead of configuring before it.
+   */
+  knowledgeUsed?: readonly string[];
 }
 
 export type TemplateDistillResult =
@@ -116,6 +125,17 @@ export async function distillTemplate(
     if (input.corrections && input.corrections.length > 0) {
       userMessage.push('', 'The user made these corrections on confirmation cards:');
       userMessage.push(...input.corrections.map((c) => `- ${c}`));
+    }
+
+    if (input.knowledgeUsed && input.knowledgeUsed.length > 0) {
+      userMessage.push(
+        '',
+        'The agent read these knowledge documents during the run:',
+        ...input.knowledgeUsed.map((n) => `- ${n}`),
+        '',
+        'Reference each one as [[name]] on the line of the field mapping or pitfall it governs, ' +
+          'and say in your own words what to do with it. Do not paste their contents.',
+      );
     }
 
     const response = await llm.chat(

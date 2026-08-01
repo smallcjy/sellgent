@@ -448,6 +448,7 @@ export class Cli {
           steps: lastRun.steps,
           account: this.account,
           origin,
+          knowledgeUsed: lastRun.knowledgeUsed,
         },
         this.llm,
         this.controller?.signal,

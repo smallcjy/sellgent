@@ -131,6 +131,13 @@ export interface OperationLogEntry extends WriteOperationFields {
     /** 事后页面上观察到的事实，人类可读。 */
     observed?: string;
   };
+  /**
+   * 这次操作发生时，本轮已经读进上下文的知识文档名。
+   *
+   * 归因用。改错价的时候，「文档写错了」和「模型算错了」在审计里长得一模一样 ——
+   * 除非记下当时手里有哪几份文档。缺失表示这一轮没读过任何知识文档。
+   */
+  knowledgeUsed?: readonly string[];
 }
 
 export type SkillAuthoringEventName =

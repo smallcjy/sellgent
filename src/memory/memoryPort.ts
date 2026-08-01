@@ -8,7 +8,15 @@ import { distillRoute } from './distillRoute.js';
 import { distillTemplate } from './distillTemplate.js';
 import { bestRoute } from './goalMatch.js';
 import { checkLandmarks, pickLandmarks } from './landmark.js';
-import { renderMemories, renderRoute, renderTemplate } from './inject.js';
+import {
+  renderMemories,
+  renderRoute,
+  renderTemplate,
+  renderKnowledgeCatalogue,
+  renderLoadedKnowledge,
+  KNOWLEDGE_BUDGET_SHARE,
+} from './inject.js';
+import { estimateTokens } from '../agent/tokenEstimate.js';
 
 export interface MemoryServiceDeps {
   store: MemoryStore;
@@ -269,6 +277,112 @@ export class MemoryService implements MemoryPort {
       rendered.knowledge.length > 0 ? ` (knowledge: ${rendered.knowledge.join(', ')})` : '';
     this.deps.onDebug?.(`template "${templateName}" loaded${loaded}`);
     return { ok: true, text: rendered.text };
+  }
+
+  /**
+   * The catalogue of knowledge documents, for the prompt.
+   *
+   * Names and sources, everything the user keeps, unfiltered. Returns '' when
+   * there are none — a user with no documents is told nothing about documents.
+   */
+  async knowledgeCatalogue(): Promise<string> {
+    if (!this.deps.templateStore) return '';
+    try {
+      return renderKnowledgeCatalogue(await this.deps.templateStore.listKnowledge());
+    } catch {
+      return '';
+    }
+  }
+
+  /**
+   * Read one knowledge document for the `knowledge` tool.
+   *
+   * The cap is the same 10% share the template path uses, but applied to the
+   * turn rather than to one invocation: on-demand reading can happen five times
+   * in a row, and a per-read ceiling would let it walk straight past the budget
+   * one document at a time.
+   *
+   * Documents already read this turn are re-served without counting again —
+   * they are already in the history, so the second read costs nothing new, and
+   * refusing it would be refusing something the model can already see.
+   */
+  async loadKnowledge(
+    name: string,
+    alreadyLoaded: readonly string[],
+    signal?: AbortSignal,
+  ): Promise<{ ok: true; text: string } | { ok: false; reason: string }> {
+    if (!this.deps.templateStore) {
+      return { ok: false, reason: 'No knowledge documents are available.' };
+    }
+
+    let doc = await this.deps.templateStore.readKnowledge(name);
+
+    // The catalogue prints `"name" — from source, last changed date`, and a
+    // model that copies the whole line asks for a document nobody has. Observed
+    // on the first real run. Rather than spend a round on the refusal, take the
+    // longest catalogue name the request starts with: it is unambiguous (a
+    // prefix of one name cannot be another, or the names collide anyway) and it
+    // costs a directory listing only on the path that already failed.
+    if (!doc) {
+      const available = await this.deps.templateStore.listKnowledge();
+      const prefix = available
+        .filter((d) => name.startsWith(d.name))
+        .sort((a, b) => b.name.length - a.name.length)[0];
+      if (prefix) {
+        doc = await this.deps.templateStore.readKnowledge(prefix.name);
+        if (doc) name = prefix.name;
+      }
+    }
+
+    if (!doc) {
+      const available = await this.deps.templateStore.listKnowledge();
+      const names = available.map((d) => d.name);
+      const suffix =
+        names.length > 0
+          ? ` Available: ${names.join(', ')}.`
+          : ' There are no knowledge documents.';
+      return {
+        ok: false,
+        reason: `There is no knowledge document called "${name}".${suffix} Use the name exactly as it appears.`,
+      };
+    }
+
+    const text = renderLoadedKnowledge(doc);
+
+    if (!alreadyLoaded.includes(name)) {
+      const budget = this.deps.budget ?? 0;
+      const charsPerToken = this.deps.charsPerToken ?? 4;
+      if (budget > 0) {
+        const cap = Math.floor(budget * KNOWLEDGE_BUDGET_SHARE);
+        const prior = await this.knowledgeTokens(alreadyLoaded, charsPerToken);
+        const cost = estimateTokens([{ role: 'system', content: text }], { charsPerToken });
+        if (prior + cost > cap) {
+          return {
+            ok: false,
+            reason:
+              `Reading "${name}" would put this turn's knowledge at ${prior + cost} tokens, ` +
+              `over the ${cap}-token cap. Already read: ${alreadyLoaded.join(', ') || 'none'}. ` +
+              `Work with what you have, or ask the user which document matters most.`,
+          };
+        }
+      }
+    }
+
+    this.deps.onDebug?.(`knowledge "${name}" loaded`);
+    return { ok: true, text };
+  }
+
+  /** Token cost of the documents already read this turn. */
+  private async knowledgeTokens(names: readonly string[], charsPerToken: number): Promise<number> {
+    let total = 0;
+    for (const n of names) {
+      const doc = await this.deps.templateStore?.readKnowledge(n);
+      if (!doc) continue;
+      total += estimateTokens([{ role: 'system', content: renderLoadedKnowledge(doc) }], {
+        charsPerToken,
+      });
+    }
+    return total;
   }
 
   /**

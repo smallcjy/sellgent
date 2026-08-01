@@ -166,6 +166,38 @@ export class TemplateStore {
   }
 
   /**
+   * Every knowledge document, metadata only.
+   *
+   * Feeds the catalogue the model sees each round, so bodies are deliberately
+   * not read: the whole point is that a name and a source cost tens of tokens
+   * while the corpus costs thousands.
+   *
+   * Documents without a `source` are skipped rather than listed as broken. A
+   * name in the catalogue is a promise the document can be read, and offering
+   * one that will refuse on load wastes a round to reach the same place.
+   */
+  async listKnowledge(): Promise<Array<Omit<KnowledgeDoc, 'body'>>> {
+    const dir = join(this.baseDir, 'knowledge');
+    let files: string[];
+    try {
+      files = await readdir(dir);
+    } catch {
+      return [];
+    }
+
+    const docs: Array<Omit<KnowledgeDoc, 'body'>> = [];
+    for (const file of files) {
+      if (!file.endsWith('.md')) continue;
+      const doc = await this.readKnowledge(file.slice(0, -3));
+      if (doc) {
+        const { body, ...meta } = doc;
+        docs.push(meta);
+      }
+    }
+    return docs.sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  /**
    * Read one knowledge document by name.
    *
    * Returns undefined when the file is missing, unreadable, or has no `source`

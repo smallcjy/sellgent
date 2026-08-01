@@ -113,7 +113,7 @@ export function renderMemories(entries: readonly MemoryEntry[]): { text: string;
  * it — which is what tells us progressive disclosure has become worth building.
  * Until the cap is actually hit, it has not.
  */
-const KNOWLEDGE_BUDGET_SHARE = 0.1;
+export const KNOWLEDGE_BUDGET_SHARE = 0.1;
 
 export interface RenderTemplateOptions {
   /** Memory base directory, containing `knowledge/`. */
@@ -228,6 +228,72 @@ export async function renderTemplate(
   ].join('\n');
 
   return { ok: true, text, knowledge: docs.map((d) => d.name) };
+}
+
+/**
+ * Render the catalogue of available knowledge documents.
+ *
+ * Names and sources only. This rides in the prompt every round, so it has to
+ * stay small — the corpus is what gets read on demand, and a catalogue that
+ * grew with document size would defeat the point of having one.
+ *
+ * Everything is listed, unfiltered by origin or task. Deciding which documents
+ * are "relevant" before the model has seen them is the retrieval problem
+ * ROADMAP §6 defers, and at this corpus size a menu is just a menu. When the
+ * list becomes noise, that is the signal to revisit — not before.
+ *
+ * Returns '' when there are no documents, so nothing is said about a feature
+ * the user has not used.
+ */
+export function renderKnowledgeCatalogue(
+  docs: ReadonlyArray<{ name: string; source: string; lastChanged: string }>,
+): string {
+  if (docs.length === 0) return '';
+
+  // The name is quoted and alone on the left of the colon because the first
+  // real run showed why it has to be: given `- name — source · date`, the model
+  // passed the entire line as the name. It recovered on the next round from the
+  // refusal, but a round spent on a formatting ambiguity is a round the format
+  // should not have cost. Everything that is not the name now reads as prose
+  // about the name.
+  return [
+    '## Knowledge documents available',
+    '',
+    ...docs.map((d) => `- "${d.name}" — from ${d.source}, last changed ${d.lastChanged}`),
+    '',
+    'The quoted part is the name. Pass exactly that, and nothing else, to the `knowledge` tool.',
+    '',
+    'These are reference documents the user keeps: pricing rules, category conventions, whatever this account is meant to be run by. You have their names, not their contents.',
+    '',
+    'Read one with the `knowledge` tool when the task turns on something it would settle — a rule you are expected to apply, a convention you would otherwise guess at. Reading costs a round and nothing else; guessing at a rule the user has written down is the more expensive mistake.',
+    '',
+    'Do not read them all as a matter of course, and do not read one that has nothing to do with the task.',
+  ].join('\n');
+}
+
+/**
+ * Render one document the model asked for, as a tool result.
+ *
+ * Same framing as the template-referenced path: grounds for judgement, not
+ * steps, with the freshness claim kept deliberately weak. The difference is
+ * that no template body explains how to use this one — the model chose it — so
+ * the instruction to work out how it applies has to be here.
+ */
+export function renderLoadedKnowledge(doc: KnowledgeDoc): string {
+  return [
+    `# ${doc.name}`,
+    `Source: ${doc.source} · last changed ${doc.lastChanged}`,
+    '',
+    doc.body,
+    '',
+    '---',
+    '',
+    'This is what to decide by, not a sequence of steps. Work out how it applies to the task in hand.',
+    '',
+    'It is maintained by hand and has no automatic freshness check: the date above is all you know about how current it is. Where it disagrees with the page about the page, believe the page. Where it disagrees with what the user has said, the user wins.',
+    '',
+    'Reading this removes no confirmation. Every change it leads you to is still shown before it runs.',
+  ].join('\n');
 }
 
 /**

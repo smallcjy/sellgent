@@ -8,7 +8,7 @@ import type { OperationLog } from '../logging/operationLog.js';
 import type { Gate } from '../gate/gate.js';
 import { isAbortError } from '../agent/interrupt.js';
 import { renderVerdict } from './judge.js';
-import { BROWSER_TOOL_NAME, FINISH_TOOL_NAME, TOOLS } from './tools.js';
+import { BROWSER_TOOL_NAME, FINISH_TOOL_NAME, KNOWLEDGE_TOOL_NAME, TOOLS } from './tools.js';
 import { classify } from '../channel/verbs.js';
 
 /**
@@ -52,6 +52,15 @@ export interface FinishedRun {
   snapshotBeforeLastWrite?: string;
   /** URL at that same moment, so a later check can reject a different page first. */
   urlBeforeLastWrite?: string;
+  /**
+   * Knowledge documents the model actually read during the run.
+   *
+   * Carried into distillation so the generated template references the
+   * documents this run turned on, and only those. A reference earned by having
+   * been used, rather than declared — a document nobody read is a document the
+   * template has no business pointing at.
+   */
+  knowledgeUsed: readonly string[];
 }
 
 /** What one turn did, accumulated as it runs so a `done` exit can offer it. */
@@ -60,6 +69,8 @@ interface Trajectory {
   writes: number;
   snapshotBeforeLastWrite?: string;
   urlBeforeLastWrite?: string;
+  /** Names of knowledge documents read this turn, in order, no duplicates. */
+  knowledgeUsed: string[];
 }
 
 /** What the user sees while a turn runs. */
@@ -143,6 +154,25 @@ export interface MemoryPort {
     signal?: AbortSignal,
   ): Promise<{ ok: true; text: string } | { ok: false; reason: string }>;
   /**
+   * The catalogue of knowledge documents: names and sources, no bodies.
+   *
+   * Rendered into every round so the model knows what it could read. Returns ''
+   * when the user keeps no documents.
+   */
+  knowledgeCatalogue?(): Promise<string>;
+  /**
+   * Read one knowledge document by name, for the `knowledge` tool.
+   *
+   * Returns the rendered document, or a reason it could not be read: no such
+   * document, or the turn's knowledge budget already spent. Both come back as
+   * tool results the model can act on.
+   */
+  loadKnowledge?(
+    name: string,
+    alreadyLoaded: readonly string[],
+    signal?: AbortSignal,
+  ): Promise<{ ok: true; text: string } | { ok: false; reason: string }>;
+  /**
    * Offer a finished run for keeping as a route. The implementation asks the
    * user; the loop only reports that a run ended well and what it did.
    *
@@ -213,6 +243,18 @@ export class Kernel {
       templateNotes = resolved.text;
     }
 
+    // Fetched once per turn: the catalogue changes when the user edits their
+    // documents, not while a task runs.
+    let knowledgeCatalogue = '';
+    if (this.deps.memory?.knowledgeCatalogue) {
+      try {
+        knowledgeCatalogue = await this.deps.memory.knowledgeCatalogue();
+      } catch {
+        // A catalogue that cannot be read costs the model a capability it
+        // never had before this feature. The task still runs.
+      }
+    }
+
     session.addUser(instruction);
     let rounds = 0;
     // Recalled once per turn and reused every round. Recall costs a page read,
@@ -228,7 +270,7 @@ export class Kernel {
     // The trajectory, kept so a successful run can be offered as a route.
     // Purposes rather than argv: the route is prose about where things are, and
     // `fill @e3 5499` says nothing a later session could use.
-    const trajectory: Trajectory = { steps: [], writes: 0 };
+    const trajectory: Trajectory = { steps: [], writes: 0, knowledgeUsed: [] };
 
     try {
       while (rounds < this.deps.maxRounds) {
@@ -248,6 +290,16 @@ export class Kernel {
         if (templateNotes) {
           const at = view[0]?.role === 'system' ? 1 : 0;
           view.splice(at, 0, { role: 'system' as const, content: templateNotes });
+        }
+
+        // The catalogue, likewise from round one and every round after. It is
+        // names and sources only, so it stays small enough to repeat; what it
+        // buys is that the model can discover a document it needs at any point
+        // in the turn, including the first teaching run where no template
+        // exists yet to reference one.
+        if (knowledgeCatalogue) {
+          const at = view[0]?.role === 'system' ? 1 : 0;
+          view.splice(at, 0, { role: 'system' as const, content: knowledgeCatalogue });
         }
 
         // Recall once the browser is actually somewhere. Before that there is no
@@ -371,7 +423,7 @@ export class Kernel {
             );
 
             for (const { call, command, purpose, outcome } of settled) {
-              await this.record({ command, purpose }, outcome, instruction);
+              await this.record({ command, purpose }, outcome, instruction, trajectory.knowledgeUsed);
               session.addToolResult(
                 call.id,
                 outcome.kind === 'refused'
@@ -408,10 +460,49 @@ export class Kernel {
             return this.stop(session, outcome, rounds, instruction, summary, trajectory);
           }
 
+          if (call.name === KNOWLEDGE_TOOL_NAME) {
+            const name = parseKnowledgeCall(call.rawArguments);
+            if (!name) {
+              session.addToolResult(
+                call.id,
+                'Pass the document name as {"name": "..."}, exactly as it appears in the catalogue.',
+              );
+              continue;
+            }
+
+            if (!this.deps.memory?.loadKnowledge) {
+              session.addToolResult(call.id, 'No knowledge documents are available.');
+              continue;
+            }
+
+            this.deps.ui.onProgress(`Read the ${name} document`, ['knowledge', name]);
+            const loaded = await this.deps.memory.loadKnowledge(
+              name,
+              trajectory.knowledgeUsed,
+              signal,
+            );
+            this.deps.ui.onProgressDone?.(loaded.ok);
+
+            if (!loaded.ok) {
+              // The refusal goes back as the tool result rather than ending the
+              // turn: a document the model guessed wrong about is recoverable —
+              // it can pick another or carry on without one. Unlike a template
+              // reference, nothing here was promised to the user.
+              session.addToolResult(call.id, loaded.reason);
+              continue;
+            }
+
+            if (!trajectory.knowledgeUsed.includes(name)) {
+              trajectory.knowledgeUsed.push(name);
+            }
+            session.addToolResult(call.id, loaded.text);
+            continue;
+          }
+
           if (call.name !== BROWSER_TOOL_NAME) {
             session.addToolResult(
               call.id,
-              `There is no tool named "${call.name}". Use "${BROWSER_TOOL_NAME}" or "${FINISH_TOOL_NAME}".`,
+              `There is no tool named "${call.name}". Use "${BROWSER_TOOL_NAME}", "${KNOWLEDGE_TOOL_NAME}", or "${FINISH_TOOL_NAME}".`,
             );
             continue;
           }
@@ -461,7 +552,7 @@ export class Kernel {
           const ok = outcome.kind === 'ran' && (outcome.verdict == null || outcome.verdict.ok);
           this.deps.ui.onProgressDone?.(ok);
 
-          await this.record(parsed, outcome, instruction);
+          await this.record(parsed, outcome, instruction, trajectory.knowledgeUsed);
 
           // Both branches go back as text the model reads. A refusal explains
           // itself, so the model can pick another route instead of retrying
@@ -559,6 +650,7 @@ export class Kernel {
           summary: summary ?? '',
           steps: trajectory.steps,
           writes: trajectory.writes,
+          knowledgeUsed: trajectory.knowledgeUsed,
           ...(trajectory.snapshotBeforeLastWrite
             ? { snapshotBeforeLastWrite: trajectory.snapshotBeforeLastWrite }
             : {}),
@@ -597,6 +689,7 @@ export class Kernel {
           summary: summary ?? '',
           steps: trajectory.steps,
           writes: trajectory.writes,
+          knowledgeUsed: trajectory.knowledgeUsed,
           ...(trajectory.snapshotBeforeLastWrite
             ? { snapshotBeforeLastWrite: trajectory.snapshotBeforeLastWrite }
             : {}),
@@ -655,6 +748,7 @@ export class Kernel {
     parsed: { command: string[]; purpose: string },
     outcome: Awaited<ReturnType<Channel['read']>>,
     instruction: string,
+    knowledgeUsed: readonly string[] = [],
   ): Promise<void> {
     try {
       const isWrite = outcome.kind === 'ran' && outcome.verbClass === 'write';
@@ -668,6 +762,9 @@ export class Kernel {
         toolCall: { name: BROWSER_TOOL_NAME, args: parsed.command },
         before: audit?.before ?? null,
         after: audit?.after ?? null,
+        // What the model had in hand when it chose this. Without it, "the
+        // document was wrong" and "the model was wrong" leave identical traces.
+        ...(knowledgeUsed.length > 0 ? { knowledgeUsed: [...knowledgeUsed] } : {}),
         // A refused command never reached the browser, so it is not a failure
         // of the task — it is the channel declining. 'cancelled' says that
         // without claiming anything was attempted.
@@ -743,6 +840,7 @@ export class Kernel {
         summary: summary ?? '',
         steps: trajectory.steps,
         writes: trajectory.writes,
+        knowledgeUsed: trajectory.knowledgeUsed,
         snapshotBeforeLastWrite: trajectory.snapshotBeforeLastWrite,
         urlBeforeLastWrite: trajectory.urlBeforeLastWrite,
       };
@@ -848,6 +946,16 @@ function parseBrowserCall(raw: string): ParsedBrowserCall {
     command,
     purpose: typeof purpose === 'string' && purpose.trim() ? purpose.trim() : command.join(' '),
   };
+}
+
+/** The document name from a `knowledge` call, or '' when it is unusable. */
+function parseKnowledgeCall(raw: string): string {
+  try {
+    const args = JSON.parse(raw || '{}') as { name?: unknown };
+    return typeof args.name === 'string' && args.name.trim() ? args.name.trim() : '';
+  } catch {
+    return '';
+  }
 }
 
 function parseFinish(raw: string): { outcome: 'done' | 'blocked'; summary: string } {
