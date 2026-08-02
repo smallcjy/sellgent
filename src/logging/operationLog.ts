@@ -96,6 +96,14 @@ export interface OperationLogEntry extends WriteOperationFields {
     permissionLevel: 'default' | 'accept-writes' | 'full-access';
     /** 闸门问之前判的档。 */
     sensitivity: 'ordinary' | 'sensitive';
+    /**
+     * 凭据是否把目标所在的表格列一起绑住了。
+     *
+     * 只在真绑住时出现。缺席意味着「这一格没有列可绑」——绝大多数页面不是表格——
+     * 而不是「跳过了检查」。价格表里每一格的 role+name 都是 `textbox "请输入"`，
+     * 单靠身份绑不出区别；列是唯一能分开它们的东西。
+     */
+    columnVerified?: true;
     /** 为什么算敏感。ordinary 时无。 */
     sensitivityReason?: 'payment' | 'deletion' | 'credential' | 'session-identity';
   };

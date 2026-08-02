@@ -120,7 +120,12 @@ export class Gate {
    * Cost: one probe per model snapshot. Paid deliberately.
    */
   async witnessPage(signal?: AbortSignal): Promise<void> {
-    this.witness.record(await this.perception.refMap(signal));
+    // Columns come along here because this is the "before" side of every later
+    // comparison. Without them the witness remembers twenty-one cells that are
+    // all `textbox "请输入"`, and a check against that can only ever agree.
+    // Pages without column headers pay nothing: `resolveColumns` returns empty
+    // and this is the plain ref map.
+    this.witness.record(await this.perception.refMapWithColumns(signal));
   }
 
   /**
@@ -239,8 +244,19 @@ export class Gate {
 
     // Either approved or auto-approved: issue credential and execute.
     const pageDigest = await this.getPageDigest(signal);
+
+    // What column is the target in? On a table this is the difference between
+    // binding to "this cell" and binding to a string every cell in the row
+    // shares. The witness already measured it when the model snapshotted, so
+    // this is a lookup rather than another round of geometry.
+    const targetColumn = columnOf(this.witness, command[1]);
+    const boundTarget = intent.targetLabel ?? command.join(' ');
+
     const credential = createCredential({
-      target: intent.targetLabel ?? command.join(' '),
+      target: targetColumn
+        ? `${boundTarget} in column "${targetColumn}"`
+        : boundTarget,
+      columnVerified: targetColumn !== undefined,
       pageDigest,
       before: intent.before,
       after: intent.after,
@@ -425,6 +441,18 @@ export class Gate {
 function display(value: unknown): string {
   const text = String(value);
   return text.trim() === '' ? '(empty)' : text;
+}
+
+/**
+ * The column the witness recorded for this target, if it recorded one.
+ *
+ * Read from the witness rather than measured again: the witness holds the page
+ * as the model saw it when it chose this ref, which is the state the approval
+ * is about. Measuring now would describe a page the user never looked at.
+ */
+function columnOf(witness: RefWitness, target: string | undefined): string | undefined {
+  const match = target ? /^@?(e\d+)$/.exec(target.trim()) : null;
+  return match ? witness.get(match[1]!)?.column : undefined;
 }
 
 /**

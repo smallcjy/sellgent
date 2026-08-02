@@ -1,4 +1,5 @@
 import type { Channel, ChannelResult } from '../channel/channel.js';
+import { resolveColumns } from './columnLabels.js';
 
 /**
  * Perception: what the page actually says, in two layers.
@@ -25,6 +26,20 @@ export interface RefIdentity {
   role: string;
   /** Accessible name. Empty for elements that have none — an unnamed `<select>`. */
   name: string;
+  /**
+   * The table column this element sits in, when the page has one to give.
+   *
+   * Role and name are not enough to tell one table cell from another: a price
+   * grid renders twenty-one cells that all answer `textbox "请输入"`, so any
+   * check comparing identity passes between any two of them. The column is the
+   * part that differs, and without it "this credential is bound to its target"
+   * is a promise about a string that every cell shares.
+   *
+   * Absent on pages with no column headers, and absent when geometry could not
+   * be read. Both mean "we cannot say", which callers must treat differently
+   * from "these are in different columns".
+   */
+  column?: string;
 }
 
 /** One observation. `text` is verbatim browser output. */
@@ -194,6 +209,40 @@ export class Perception {
     } catch {
       return new Map();
     }
+  }
+
+  /**
+   * The ref → identity map, with each table cell's column filled in.
+   *
+   * Split from `refMap` rather than folded into it because the column costs
+   * geometry — one command per header and per cell — and only a page with
+   * column headers can produce one. Callers that do not need to tell two cells
+   * of the same table apart should keep using `refMap` and pay nothing.
+   *
+   * The identities still come from the JSON form, so both sides of any later
+   * comparison agree about unnamed containers (see the note in `parseRefMap`).
+   * Only the column is added, and only where geometry could answer.
+   */
+  async refMapWithColumns(signal?: AbortSignal): Promise<Map<string, RefIdentity>> {
+    const identities = await this.refMap(signal);
+    if (identities.size === 0) return identities;
+
+    try {
+      // The rendered form is what carries `columnheader` lines; the JSON form
+      // reports the role but not the layout this needs to read.
+      const outcome = await this.channel.read(['snapshot', '-i'], signal);
+      if (outcome.kind === 'refused') return identities;
+
+      const columns = await resolveColumns(outcome.result.stdout, this, signal);
+      for (const { ref, column } of columns) {
+        const identity = identities.get(ref);
+        if (identity) identities.set(ref, { ...identity, column });
+      }
+    } catch {
+      // No columns is the same answer as a page without a table: say nothing
+      // rather than guess. The role+name identity is still valid on its own.
+    }
+    return identities;
   }
 
   /**

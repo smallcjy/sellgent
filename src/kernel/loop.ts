@@ -803,6 +803,11 @@ export class Kernel {
                       mode: audit.approvalMode,
                       permissionLevel: audit.permissionLevel,
                       sensitivity: audit.sensitivity,
+                      // Which binding the credential carried: with a column, or
+                      // role and name alone. Recorded only when a column was
+                      // actually bound, so the log does not grow a `false` on
+                      // every write on every page that has no table.
+                      ...(audit.columnVerified ? { columnVerified: true } : {}),
                       ...(audit.sensitivityReason
                         ? { sensitivityReason: audit.sensitivityReason }
                         : {}),

@@ -124,7 +124,13 @@ export async function checkRefFreshness(
   // to compare against, and inventing one would refuse legitimate first writes.
   if (!remembered) return { fresh: true };
 
-  const current = (await perception.refMap(signal)).get(ref);
+  // Columns only, and only when the remembered side has one: measuring geometry
+  // costs a command per element, and a page whose witness carries no column has
+  // nothing to compare one against.
+  const currentMap = remembered.column !== undefined
+    ? await perception.refMapWithColumns(signal)
+    : await perception.refMap(signal);
+  const current = currentMap.get(ref);
 
   if (!current) {
     // The ref is gone. This is the loud case and it needs no help from us: the
@@ -177,7 +183,22 @@ export async function checkRefFreshness(
  * compare unequal to itself. `Gate.witnessPage` is what guarantees this.
  */
 function sameIdentity(a: RefIdentity, b: RefIdentity): boolean {
-  return a.role === b.role && a.name === b.name;
+  if (a.role !== b.role || a.name !== b.name) return false;
+
+  // Same role, same name — which on a price grid describes twenty-one different
+  // cells. The column is the only thing that separates them, so when both sides
+  // have one it decides.
+  //
+  // Fail-open when either side is missing it, matching the rest of this file:
+  // a page without column headers, or geometry that could not be read, is not
+  // evidence the target moved. That makes the column guarantee conditional —
+  // it holds on pages where columns are measurable, and elsewhere this is the
+  // role+name check it always was. `columnVerified` on the credential records
+  // which of the two applied, so the audit trail does not have to guess.
+  if (a.column !== undefined && b.column !== undefined) {
+    return a.column === b.column;
+  }
+  return true;
 }
 
 /**
@@ -200,6 +221,13 @@ function isIdentifiable(id: RefIdentity): boolean {
 
 /** How a ref is named in the refusal the model reads. */
 function describe(id: RefIdentity): string {
+  const base = describeIdentity(id);
+  // Without the column, a refusal on a price grid reads "textbox 请输入 is now
+  // textbox 请输入" — true, and useless. The column is the part that moved.
+  return id.column ? `${base} in column "${id.column}"` : base;
+}
+
+function describeIdentity(id: RefIdentity): string {
   if (!id.role && !id.name) return 'an element the page did not describe';
   if (!id.name) return `an unnamed ${id.role}`;
   if (!id.role) return `"${id.name}"`;

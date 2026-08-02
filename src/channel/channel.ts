@@ -65,6 +65,15 @@ export const STEALTH_ARGS = [
  */
 export interface WriteAudit {
   credentialId: string;
+  /**
+   * Whether the target's table column was part of the credential's binding.
+   *
+   * False means there was no column to bind — most pages are not tables — not
+   * that a check was skipped. It is recorded because with it the audit trail
+   * can say which writes carried the stronger binding and which fell back to
+   * role and name alone; without it that distinction is unrecoverable.
+   */
+  columnVerified: boolean;
   before: unknown;
   after: unknown;
   /** 'human' when the user answered a card; 'auto' when the level let it pass. */
@@ -190,6 +199,7 @@ export class Channel {
       result,
       audit: {
         credentialId: credential.id,
+        columnVerified: credential.columnVerified,
         before: redact ? REDACTED : credential.before,
         after: redact ? REDACTED : credential.after,
         approvalMode: credential.approvalMode,

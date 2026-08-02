@@ -27,6 +27,26 @@ export interface ApprovalCredential {
   readonly [CREDENTIAL_BRAND]: true;
   readonly id: string;
   readonly target: string;
+  /**
+   * Whether the target's table column was part of what this credential bound.
+   *
+   * INVARIANTS #5 says an approval cannot be used on another target, and the
+   * binding that enforces it is the target's identity. On a price grid that
+   * identity is `textbox "请输入"` for every cell in the table, so the binding
+   * held a string twenty-one elements shared — approving a write to one cell
+   * and executing it against another passed the check.
+   *
+   * With a column in the identity the binding separates them. This flag records
+   * whether that applied: true when the column was known and compared, false
+   * when the page had no column headers or geometry could not be read. It is
+   * false for the overwhelming majority of writes, which are not in tables at
+   * all, and that is not a warning — it means there was no column to bind.
+   *
+   * Kept on the credential rather than derived later because it is a fact about
+   * what was checked at issue time, and the page will have moved on by the time
+   * anyone reads the audit trail.
+   */
+  readonly columnVerified: boolean;
   readonly pageDigest: string;
   readonly issuedAt: string;
   readonly before: unknown;
@@ -47,6 +67,7 @@ export interface ApprovalCredential {
  */
 export function createCredential(params: {
   target: string;
+  columnVerified?: boolean;
   pageDigest: string;
   before: unknown;
   after: unknown;
@@ -59,6 +80,7 @@ export function createCredential(params: {
     [CREDENTIAL_BRAND]: true,
     id: generateId(),
     target: params.target,
+    columnVerified: params.columnVerified ?? false,
     pageDigest: params.pageDigest,
     issuedAt: new Date().toISOString(),
     before: params.before,
