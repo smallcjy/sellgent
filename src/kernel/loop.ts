@@ -10,6 +10,14 @@ import { isAbortError } from '../agent/interrupt.js';
 import { renderVerdict } from './judge.js';
 import { BROWSER_TOOL_NAME, FINISH_TOOL_NAME, KNOWLEDGE_TOOL_NAME, TOOLS } from './tools.js';
 import { classify } from '../channel/verbs.js';
+import {
+  compareAnchor,
+  isScroll,
+  readAnchor,
+  renderScrollEffect,
+  scrollAnchor,
+  type ScrollEffect,
+} from '../perception/scrollEffect.js';
 
 /**
  * The kernel loop: observe → decide → act → observe → judge.
@@ -150,7 +158,7 @@ export interface MemoryPort {
    */
   recallTemplate?(
     templateName: string,
-    data: Record<string, unknown>,
+    data: string,
     signal?: AbortSignal,
   ): Promise<{ ok: true; text: string } | { ok: false; reason: string }>;
   /**
@@ -201,13 +209,25 @@ export interface MemoryPort {
 }
 
 export class Kernel {
+  /**
+   * The last `@eN` the model acted on.
+   *
+   * A page-level scroll carries no selector, so there is nothing in the command
+   * itself to measure. The element the model was last working with is the best
+   * available stand-in: it is on the part of the page the model cares about, and
+   * if the page scrolled, its viewport position moved. Undefined until the model
+   * has targeted a ref, which only costs the check on a scroll issued before any
+   * other action.
+   */
+  private lastRef: string | undefined;
+
   constructor(private readonly deps: KernelDeps) {}
 
   async runTurn(
     session: Session,
     instruction: string,
     signal?: AbortSignal,
-    templateContext?: { name: string; data: Record<string, unknown> },
+    templateContext?: { name: string; data: string },
   ): Promise<TurnResult> {
     // Templates resolve before the turn starts, not at the first injection
     // point. Injection happens from round two, by which time round one has
@@ -391,6 +411,14 @@ export class Kernel {
               allReads = false;
               break;
             }
+            // A scroll moves the page, so it is not independent of the reads
+            // beside it and its own effect has to be measured before and after.
+            // Both rule it out of the parallel batch; it takes the sequential
+            // path below, where that measurement happens.
+            if (isScroll(p.command)) {
+              allReads = false;
+              break;
+            }
             reads.push({ call, command: p.command, purpose: p.purpose });
           }
 
@@ -499,7 +527,30 @@ export class Kernel {
           this.deps.ui.onProgress(parsed.purpose, parsed.command);
           trajectory.steps.push(parsed.purpose);
 
+          // Remember the ref before the command runs: it is what a later
+          // page-level scroll measures itself against.
+          const targeted = parsed.command[1];
+          if (targeted && /^@?e\d+$/.test(targeted.trim())) {
+            this.lastRef = targeted.trim();
+          }
+
+          // A scroll reports success on dispatch, not on effect. Measure an
+          // anchor's viewport position on both sides so a page that ignored the
+          // command cannot come back as `✓ Done`. See scrollEffect.ts.
+          const anchor = isScroll(parsed.command)
+            ? scrollAnchor(parsed.command, this.lastRef)
+            : undefined;
+          const before = anchor
+            ? await readAnchor(this.deps.perception, anchor, signal)
+            : undefined;
+
           let outcome = await this.deps.channel.read(parsed.command, signal);
+
+          let scrollEffect: ScrollEffect | undefined;
+          if (anchor && outcome.kind === 'ran') {
+            const after = await readAnchor(this.deps.perception, anchor, signal);
+            scrollEffect = compareAnchor(before, after, anchor);
+          }
 
           // A snapshot is where the model gets its refs, so it marks what it
           // believed each ref was. The gate re-reads the page itself rather
@@ -550,6 +601,7 @@ export class Kernel {
               : [
                   renderResult(outcome.result),
                   outcome.verdict ? renderVerdict(outcome.verdict) : '',
+                  scrollEffect ? renderScrollEffect(scrollEffect) : '',
                 ]
                   .filter(Boolean)
                   .join('\n\n'),

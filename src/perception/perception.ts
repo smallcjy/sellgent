@@ -96,6 +96,30 @@ export class Perception {
   }
 
   /**
+   * Where an element sits in the viewport right now.
+   *
+   * A probe: taken to check whether a scroll landed, never because the model
+   * asked. Viewport-relative, which is the whole reason it can answer that —
+   * anything that scrolls changes these numbers, and reading one element costs
+   * a single command rather than a snapshot diff.
+   *
+   * Returns undefined when the element cannot be measured. "We could not look"
+   * is not "it did not move", and the caller has to be able to tell them apart.
+   */
+  async box(
+    target: string,
+    signal?: AbortSignal,
+  ): Promise<{ x: number; y: number } | undefined> {
+    try {
+      const outcome = await this.channel.probe(['get', 'box', target], signal);
+      if (outcome.kind === 'refused') return undefined;
+      return parseBox(outcome.result.stdout);
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
    * Layer 2 — wait for a condition.
    *
    * Waiting on an observable condition instead of a fixed delay is the
@@ -240,6 +264,30 @@ function extractValue(stdout: string): string {
   }
 
   return text;
+}
+
+/**
+ * Pull `{x, y}` out of a `get box` envelope.
+ *
+ * The payload carries the box alongside launch bookkeeping, so the two
+ * coordinates are read by name rather than by position. Anything missing or
+ * non-numeric returns undefined: a partial box would compare unequal to itself
+ * and report a still page as having moved.
+ */
+function parseBox(stdout: string): { x: number; y: number } | undefined {
+  const text = stdout.trim();
+  if (!text) return undefined;
+
+  try {
+    const parsed = JSON.parse(text) as { data?: { x?: unknown; y?: unknown } };
+    const { x, y } = parsed?.data ?? {};
+    if (typeof x === 'number' && typeof y === 'number' && Number.isFinite(x) && Number.isFinite(y)) {
+      return { x, y };
+    }
+  } catch {
+    // Not the envelope. No box, no answer.
+  }
+  return undefined;
 }
 
 /**
