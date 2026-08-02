@@ -1,0 +1,51 @@
+<!doctype html><html><body>
+<h1>Anonymous grid</h1>
+<!--
+  The hostile shape, and the reason the addressing rule is measured on four pages
+  instead of the one it was developed against.
+
+  Nothing in the grid carries an id or a class, so an address can only be built
+  from position — there is no name to fall back on. The rows use
+  `display:contents`, which means the row box has no size at all and
+  `getBoundingClientRect` reports zeros: the geometry that labels columns today
+  has no purchase here whatsoever. And every input reads the same `请输入`, so
+  role+name cannot separate them either.
+
+  One cell holds three inputs, mirroring 包装尺寸 (长/宽/高) on the real page —
+  the case where a column index alone does not name a target. Another holds none,
+  mirroring 颜色. Both are ordinary, and both break naive counting.
+
+  If the derivation rule survives this page it is not leaning on anything the
+  AliExpress markup happened to provide.
+-->
+<div role="grid" style="display:grid;grid-template-columns:repeat(5,minmax(90px,1fr));gap:4px;font:13px system-ui">
+  <div role="row" style="display:contents">
+    <div role="columnheader">Name</div>
+    <div role="columnheader">Price</div>
+    <div role="columnheader">Stock</div>
+    <div role="columnheader">Size (cm)</div>
+    <div role="columnheader">SKU</div>
+  </div>
+  <div role="row" style="display:contents">
+    <div role="gridcell">red</div>
+    <div role="gridcell"><input placeholder="请输入"></div>
+    <div role="gridcell"><input placeholder="请输入"></div>
+    <div role="gridcell"><input placeholder="请输入"><input placeholder="请输入"><input placeholder="请输入"></div>
+    <div role="gridcell"><input placeholder="请输入"></div>
+  </div>
+  <div role="row" style="display:contents">
+    <div role="gridcell">blue</div>
+    <div role="gridcell"><input placeholder="请输入"></div>
+    <div role="gridcell"><input placeholder="请输入"></div>
+    <div role="gridcell"><input placeholder="请输入"><input placeholder="请输入"><input placeholder="请输入"></div>
+    <div role="gridcell"><input placeholder="请输入"></div>
+  </div>
+  <div role="row" style="display:contents">
+    <div role="gridcell">green</div>
+    <div role="gridcell"><input placeholder="请输入"></div>
+    <div role="gridcell"><input placeholder="请输入"></div>
+    <div role="gridcell"><input placeholder="请输入"><input placeholder="请输入"><input placeholder="请输入"></div>
+    <div role="gridcell"><input placeholder="请输入"></div>
+  </div>
+</div>
+</body></html>
