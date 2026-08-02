@@ -186,11 +186,82 @@ const DERIVE = `
     var cur = row;
     while (cur) {
       var h = cur.querySelectorAll('[role=columnheader],th');
-      if (h.length) return Array.prototype.map.call(h, function (x) { return txt(x).slice(0, 18); });
+      // One header per cell, or these headers do not govern this row. Without
+      // the count check an 11 × 2 colour picker inherits the SKU table's ten
+      // headers just by sitting inside the same card, and every column it names
+      // is wrong. A mismatch is not a near miss — it is the evidence.
+      if (h.length) {
+        return h.length === row.children.length
+          ? Array.prototype.map.call(h, function (x) { return txt(x).slice(0, 18); })
+          : [];
+      }
       if (cur === document.body) break;
       cur = cur.parentElement;
     }
     return [];
+  }
+
+  // What names a control that is not in a grid: the nearest text before it.
+  // A div reading 重量 followed by an input is the shape every form uses, and a
+  // proper label element covers only the well-built ones.
+  // (No backticks anywhere in here — this whole function is inside a template.)
+  function precedingText(el) {
+    var cur = el;
+    for (var up = 0; up < 4 && cur && cur !== document.body; up++) {
+      var sib = cur.previousElementSibling;
+      while (sib) {
+        var t = txt(sib);
+        if (t && !sib.querySelector(CONTROL) && !sib.matches(CONTROL)) return t.slice(0, 24);
+        sib = sib.previousElementSibling;
+      }
+      cur = cur.parentElement;
+    }
+    return '';
+  }
+
+  // A row is a row because it repeats. Same parent, same tag, same child count,
+  // and holding a control: that is a set of peers, and being one of a set is
+  // what makes an index mean something.
+  //
+  // Without this every two-field form container counts as a row, so its child
+  // count gets compared against a header count that was never about it. That
+  // produced "10 of 39 rows aligned" on the real page and read as broken
+  // coordinates. The 8 SKU rows were right the whole time; the other 31 were
+  // never rows. A wrong denominator, not a wrong address.
+  //
+  // It is also the definition the repetition design needs — one rule, not two.
+  function peersOf(row) {
+    var parent = row.parentElement;
+    if (!parent) return null;
+    var kids = parent.children, peers = [];
+    for (var i = 0; i < kids.length; i++) {
+      if (kids[i].tagName === row.tagName &&
+          kids[i].children.length === row.children.length &&
+          kids[i].querySelector(CONTROL)) peers.push(kids[i]);
+    }
+    return peers.length >= 2 ? peers : null;
+  }
+
+  // The level that holds the cells and the level that repeats need not be the
+  // same one. On the real draft the colour list nests them two apart:
+  //
+  //   posting-field-list        11 children
+  //     item                    <- repeats 11 times, so this is the instance
+  //       colour-item           <- 3 cells, so this is where the column lives
+  //
+  // rowOf finds the innermost grouping, which has no peers at all, so asking it
+  // for the instance index returns nothing and eleven 自定义名称 fields — the
+  // exact targets the recorded run wrote to — end up sharing one name. Take the
+  // column from the innermost grouping and the index from the lowest ancestor
+  // that actually has peers, and both come out right.
+  function instanceOf(row) {
+    var cur = row;
+    while (cur && cur !== document.body) {
+      var p = peersOf(cur);
+      if (p) return { peers: p, at: cur };
+      cur = cur.parentElement;
+    }
+    return null;
   }
 
   function derive(target) {
@@ -199,28 +270,65 @@ const DERIVE = `
     if (found.length !== 1) return { outcome: 'refused', why: 'matched ' + found.length, address: address };
     if (found[0] !== target) return { outcome: 'wrong', address: address, hit: txt(found[0]).slice(0, 30) };
 
-    var row = rowOf(target), coords = null;
-    if (row && row.parentElement) {
+    // Coordinates are display, and absent whenever the target is not a cell of a
+    // grid row. An ordinary form field is perfectly addressable without being a
+    // cell, and saying so beats inventing a column for it.
+    //
+    // Two independent signals make a container a grid row, and either is enough.
+    // Peers: it is one of several same-shaped siblings. Headers: its cells line
+    // up one-to-one with headers in scope. Requiring peers alone loses the
+    // single-row grid, which is exactly scrolling-columns.html — one row whose
+    // ten cells match ten headers, unnamed the moment repetition was the only test.
+    var row = rowOf(target), coords = null, rep = row ? instanceOf(row) : null;
+    if (row) {
       var cell = null, kids = row.children;
       for (var i = 0; i < kids.length; i++) if (kids[i] === target || kids[i].contains(target)) { cell = kids[i]; break; }
-      if (cell) {
+      var heads = cell ? headersFor(row) : [];
+      if (cell && (rep || (heads.length && heads.length === row.children.length))) {
         var inCell = Array.prototype.slice.call(cell.querySelectorAll(CONTROL));
-        var heads = headersFor(row);
+        var col = Array.prototype.indexOf.call(row.children, cell) + 1;
+        var idx = rep ? rep.peers.indexOf(rep.at) + 1 : 1;
         coords = {
-          // The row's own path, not its index: two rows in two different tables
-          // share an index, and keying a report on that silently merges them.
-          rowPath: pathTo(row),
-          row: Array.prototype.indexOf.call(row.parentElement.children, row) + 1,
-          col: Array.prototype.indexOf.call(row.children, cell) + 1,
+          // Keyed on the group's own path, not a bare index: two grids on one
+          // page share indices, and keying a report on that merges them.
+          groupPath: pathTo(rep ? rep.at.parentElement : row.parentElement),
+          instance: idx,
+          of: rep ? rep.peers.length : 1,
+          col: col,
           within: inCell.length > 1 ? inCell.indexOf(target) + 1 : null,
-          label: txt(row.children[0]).slice(0, 20),
+          // A row whose first cell holds no text has no name of its own. Its
+          // position is then the only handle, and "row 2" is what a human says.
+          label: txt(row.children[0]).slice(0, 20) || 'row ' + idx,
           cells: row.children.length,
           headers: heads.length,
-          header: heads[Array.prototype.indexOf.call(row.children, cell)] || '(none)'
+          header: heads[col - 1] || 'col ' + col,
+          // Whether each half of the name is something a human reads or a number
+          // standing in for one. A unique name built from two indices is an
+          // address wearing a costume, and a card printing "row 3 ⋅ col 2" has
+          // told the human nothing. Counted separately or the rate lies.
+          labelReal: !!txt(row.children[0]),
+          headerReal: !!heads[col - 1]
         };
       }
     }
-    return { outcome: 'correct', address: address, coords: coords };
+
+    // The handle a human would use — what the model gets to say and the card has
+    // to print. A third component only where a cell holds several controls
+    // (长/宽/高), because that is where row and column stop being enough. The
+    // placeholder is preferred there but only when it actually discriminates:
+    // three inputs all reading 请输入 name nothing, and the index does.
+    var third = '';
+    if (coords && coords.within) {
+      var sibs = Array.prototype.slice.call(cell.querySelectorAll(CONTROL))
+        .map(function (e) { return e.placeholder || ''; });
+      var distinct = sibs.filter(function (p, k) { return p && sibs.indexOf(p) === k; }).length === sibs.length;
+      third = ' ⋅ ' + (distinct ? target.placeholder : '#' + coords.within);
+    }
+    var name = coords
+      ? coords.label + ' ⋅ ' + coords.header + third
+      : (target.getAttribute('aria-label') || target.labels && target.labels[0] && txt(target.labels[0]) ||
+         precedingText(target) || target.placeholder || target.name || '');
+    return { outcome: 'correct', address: address, coords: coords, name: name, named: !!coords };
   }
 
   var all = Array.prototype.slice.call(document.querySelectorAll(CONTROL)).filter(function (el) {
@@ -231,14 +339,17 @@ const DERIVE = `
 `;
 
 interface Coords {
-  rowPath: string;
-  row: number;
+  groupPath: string;
+  instance: number;
+  of: number;
   col: number;
   within: number | null;
   label: string;
   cells: number;
   headers: number;
   header: string;
+  labelReal: boolean;
+  headerReal: boolean;
 }
 interface Derived {
   outcome: 'correct' | 'refused' | 'wrong';
@@ -246,6 +357,8 @@ interface Derived {
   why?: string;
   hit?: string;
   coords?: Coords | null;
+  name?: string;
+  named?: boolean;
 }
 interface Shape {
   name: string;
@@ -257,6 +370,9 @@ const findings: string[] = [];
 let totalWrong = 0;
 let totalCorrect = 0;
 let totalRefused = 0;
+let namedUnique = 0;
+let namedOf = 0;
+let readableTotal = 0;
 
 async function measure(name: string): Promise<Shape | undefined> {
   const got = await evalJson<{ total: number; results: Derived[] }>(DERIVE);
@@ -276,45 +392,84 @@ async function measure(name: string): Promise<Shape | undefined> {
     `\n  ${name}: ${shape.total} control(s) — ` +
       `${correct.length} correct, ${refused.length} refused, ${wrong.length} WRONG`,
   );
-  const sample = correct[0];
+  const sample = correct.find((r) => r.coords) ?? correct[0];
   if (sample) {
     console.log(`    address  ${sample.address}`);
-    console.log(
-      `    coords   ${
-        sample.coords
-          ? `row ${sample.coords.row} "${sample.coords.label}", col ${sample.coords.col}` +
-            `${sample.coords.within ? ` [${sample.coords.within}]` : ''} → "${sample.coords.header}"` +
-            `  (${sample.coords.cells} cells / ${sample.coords.headers} headers)`
-          : 'none — not in a row'
-      }`,
-    );
+    console.log(`    name     ${sample.name || '(none)'}`);
   }
   for (const r of refused.slice(0, 3)) console.log(`    refused  ${r.why}  ${r.address ?? ''}`);
   for (const w of wrong.slice(0, 5)) console.log(`    ✗ WRONG  ${w.address} → hit "${w.hit}"`);
 
-  // Do the row's cells line up one-to-one with its headers? If they do, column
-  // attribution is counting, not geometry — and counting has no scroll to
-  // survive. Measured, not assumed: it holds on the real page and needs to hold
-  // elsewhere before anything is built on it.
-  const withCoords = correct.map((r) => r.coords).filter((c): c is Coords => !!c);
-  const rowsSeen = new Map<string, Coords>();
-  for (const c of withCoords) if (!rowsSeen.has(c.rowPath)) rowsSeen.set(c.rowPath, c);
-  const aligned = [...rowsSeen.values()].filter((c) => c.cells === c.headers).length;
-  if (rowsSeen.size) {
-    for (const c of [...rowsSeen.values()].slice(0, 10)) {
+  // The repetitions on the page — what a matrix card would be built on. One line
+  // each: instances, cells per instance, and whether those cells line up with
+  // headers, because a grid that does not align cannot name its own columns.
+  const groups = new Map<string, Coords[]>();
+  for (const r of correct) {
+    if (!r.coords) continue;
+    const g = groups.get(r.coords.groupPath) ?? [];
+    g.push(r.coords);
+    groups.set(r.coords.groupPath, g);
+  }
+  if (groups.size) {
+    console.log(`    ${groups.size} repetition(s):`);
+    for (const g of [...groups.values()].slice(0, 8)) {
+      const c = g[0]!;
+      const labels = [...new Set(g.map((x) => x.label))].filter(Boolean);
       console.log(
-        `    row ${String(c.row).padStart(2)} "${c.label.padEnd(12).slice(0, 12)}"  ` +
-          `${String(c.cells).padStart(2)} cells / ${String(c.headers).padStart(2)} headers  ` +
-          `${c.cells === c.headers ? '✓' : '✗ misaligned'}`,
+        `      ${String(c.of).padStart(2)} × ${String(c.cells).padStart(2)} cells  ` +
+          `${c.headers ? `${String(c.headers).padStart(2)} headers ${c.cells === c.headers ? '✓' : '✗ misaligned'}` : 'no headers  '}` +
+          `   ${labels.slice(0, 3).join(' / ').slice(0, 46)}${labels.length > 3 ? ` … +${labels.length - 3}` : ''}`,
       );
     }
-    console.log(`    headers  ${aligned}/${rowsSeen.size} row(s) have cells === headers`);
+    const withHeaders = [...groups.values()].filter((g) => g[0]!.headers > 0);
+    const aligned = withHeaders.filter((g) => g[0]!.cells === g[0]!.headers).length;
     findings.push(
-      aligned === rowsSeen.size
-        ? `✓ ${name}: cells line up one-to-one with headers on every row — column attribution can be counting, not geometry`
-        : `~ ${name}: ${aligned}/${rowsSeen.size} rows align with their headers — counting alone will not name the column here`,
+      withHeaders.length === 0
+        ? `~ ${name}: ${groups.size} repetition(s), none carrying headers — rows are addressable, columns have no names here`
+        : aligned === withHeaders.length
+          ? `✓ ${name}: every repetition carrying headers lines its cells up with them (${aligned}/${withHeaders.length}) — the column is countable`
+          : `✗ ${name}: ${aligned}/${withHeaders.length} repetitions align with their headers — some columns cannot be named by counting`,
     );
   }
+
+  // B. Can the model name a target instead of addressing it? A name is only a
+  // handle if it resolves to one thing, so uniqueness is the whole test.
+  const tally = new Map<string, number>();
+  for (const r of correct) if (r.name) tally.set(r.name, (tally.get(r.name) ?? 0) + 1);
+  const unique = correct.filter((r) => r.name && tally.get(r.name) === 1);
+  const collided = correct.filter((r) => r.name && tally.get(r.name)! > 1);
+  const nameless = correct.filter((r) => !r.name);
+  // Of the names that resolve, how many say something? A name whose row and
+  // column are both numbers is unique and useless — it cannot go on a card.
+  const readable = unique.filter(
+    (r) => !r.coords || (r.coords.labelReal && r.coords.headerReal),
+  );
+  const halfNumeric = unique.filter(
+    (r) => r.coords && r.coords.labelReal !== r.coords.headerReal,
+  );
+  const allNumeric = unique.filter(
+    (r) => r.coords && !r.coords.labelReal && !r.coords.headerReal,
+  );
+  console.log(
+    `    nameable ${unique.length}/${correct.length}  ` +
+      `(${collided.length} collide, ${nameless.length} have no handle at all)`,
+  );
+  console.log(
+    `      of those: ${readable.length} fully readable, ${halfNumeric.length} half numeric, ` +
+      `${allNumeric.length} pure "row N ⋅ col M"`,
+  );
+  readableTotal += readable.length;
+  for (const [n, c] of [...tally.entries()].filter(([, c]) => c > 1).slice(0, 3)) {
+    console.log(`      collision ×${c}: "${n}"`);
+  }
+  namedUnique += unique.length;
+  namedOf += correct.length;
+  findings.push(
+    unique.length === correct.length
+      ? `✓ ${name}: every target has a name resolving to exactly it — the model need not address anything`
+      : `~ ${name}: ${unique.length}/${correct.length} targets uniquely nameable; ` +
+        `${collided.length + nameless.length} would still need an address`,
+  );
   return shape;
 }
 
@@ -386,7 +541,9 @@ async function main(): Promise<void> {
   for (const f of findings) console.log(`  ${f}`);
 
   console.log(
-    `\n  ${totalCorrect} correct · ${totalRefused} refused · ${totalWrong} wrong\n\n` +
+    `\n  ${totalCorrect} correct · ${totalRefused} refused · ${totalWrong} wrong` +
+      `\n  ${namedUnique}/${namedOf} uniquely nameable, ${readableTotal} of them readable ` +
+      `(${namedOf ? ((100 * readableTotal) / namedOf).toFixed(0) : 0}%) — what the model can say instead of an address\n\n` +
       (totalWrong === 0
         ? '  ✓ PASS — no address resolved to an element other than its target.\n' +
           '    Refusals are a pass: the rule declining is the property that makes an\n' +
