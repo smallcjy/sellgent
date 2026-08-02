@@ -264,6 +264,21 @@ export class Cli {
     }
 
     const ctrlC: CtrlCState = { running: false, lastCtrlCAt: null };
+
+    // The template in force, kept across turns rather than only the turn that
+    // invoked it. A task is not one turn: the user invokes the template, then
+    // answers a question, then says "继续" — and under the old per-turn scope
+    // every one of those ran with no template at all. `last.jsonl` is what
+    // that looks like: the invoking turn correctly quotes the template's three
+    // inputs, and the very next turn skips stage 2 entirely, puts the cost
+    // where 货值 belongs, and spends twenty-four steps hunting for an "add row"
+    // button the template says does not exist.
+    //
+    // Cleared by `/<name>` for a different template, or by an explicit `/clear`.
+    // Not cleared by a turn ending: what ends a turn is the model stopping to
+    // ask something, which is the moment the template is most needed next.
+    let templateContext: { name: string; data: string } | undefined;
+
     this.input.start();
 
     // This fires only when no read is active — i.e. a turn is running — so it
@@ -316,7 +331,21 @@ export class Cli {
           continue;
         }
 
-        // Template invocation: /templateName <JSON data>
+        // `/clear` — put down the template in force. The only way out other
+        // than invoking a different one, and it needs to exist: a template
+        // that now outlives its turn would otherwise follow the user into the
+        // next, unrelated task with no way to say "not that any more".
+        if (instruction === '/clear') {
+          if (templateContext) {
+            console.log(dim(`\nNo longer using the template "${templateContext.name}".\n`));
+            templateContext = undefined;
+          } else {
+            console.log(dim('\nNo template is in use.\n'));
+          }
+          continue;
+        }
+
+        // Template invocation: /templateName <data in plain language>
         // Any other slash command that isn't a built-in is treated as a template lookup.
         //
         // A leading slash is never a conversational request. It used to fall
@@ -325,7 +354,6 @@ export class Cli {
         // command) had the literal string sent to the agent as an instruction,
         // and lost the teaching session they were trying to save. Anything
         // starting with `/` is now answered by the CLI, right or wrong.
-        let templateContext: { name: string; data: Record<string, unknown> } | undefined;
         let actualInstruction = instruction;
         if (instruction.startsWith('/') && instruction.length > 1) {
           const parsed = this.parseTemplateInvocation(instruction);
@@ -336,14 +364,17 @@ export class Cli {
             await this.reportUnknownCommand(name);
             continue;
           }
-          // The template is real; only the data is wrong. Say that instead, so
-          // the user fixes the JSON rather than hunting for a missing template.
+          // The template is real; the invocation is missing its data. Say that
+          // instead, so the user adds the data rather than hunting for a
+          // missing template. The template in force is left alone: a mistyped
+          // invocation should not silently put down the one already running.
           if (!parsed || !parsed.ok) {
             console.log(dim(`\n${parsed?.reason ?? 'Could not read that command.'}\n`));
             continue;
           }
 
           templateContext = { name: parsed.name, data: parsed.data };
+          console.log(dim(`\nUsing the template "${parsed.name}" until /clear.\n`));
           // The instruction becomes the template goal, with data provided separately
           actualInstruction = `Use the template "${parsed.name}" with the provided data`;
         }
@@ -667,7 +698,7 @@ export class Cli {
 
     await this.templateStore.write(this.account, finalName, induced.markdown);
     console.log(dim(`\n✓ Template saved: ${finalName}`));
-    console.log(dim(`  Run it with /${finalName} {"key": "value"}`));
+    console.log(dim(`  Run it with /${finalName} followed by your data, in plain language`));
     console.log(dim(`  Edit it in memory/templates/, it is plain markdown.\n`));
   }
 
@@ -763,50 +794,54 @@ export class Cli {
   }
 
   /**
-   * Parse a template invocation: `/templateName <JSON data>`.
+   * Parse a template invocation: `/templateName <data in plain language>`.
+   *
+   * Everything after the name is the data, verbatim, and it is never parsed.
+   * It used to have to be a JSON object, and that requirement had no way to
+   * be met: a template says its fields are 名称 / 成本 / 重量, but nothing
+   * tells the user what keys to type or that a list of SKUs is an array of
+   * objects. The observed outcome was the user typing the list the way they
+   * would say it, getting "not valid JSON", and re-sending it as an ordinary
+   * message on the next line — which ran the task with the template absent.
+   *
+   * A model that can read a page can read "sku列表：1602A 成本4.4元 重量31g".
+   * The template body already says which field is which, so the mapping is a
+   * job it is equipped for and the user is not.
    *
    * Reports rather than prints, because the two ways this fails need opposite
    * answers and only the caller knows which applies. A name nobody has is
-   * "there is no such template, here are yours"; a name that exists with
-   * malformed data is "that template is real, your JSON is not" — printing the
-   * first for the second would be actively misleading.
+   * "there is no such template, here are yours"; a name that exists with no
+   * data at all is "that template is real, it just needs its inputs".
    */
   private parseTemplateInvocation(
     instruction: string,
   ):
-    | { ok: true; name: string; data: Record<string, unknown> }
+    | { ok: true; name: string; data: string }
     | { ok: false; name: string; reason: string }
     | undefined {
-    // Extract template name (everything between / and first whitespace or {)
-    const match = /^\/([^\s{]+)\s*(.*)$/.exec(instruction);
+    // The name is everything up to the first whitespace; the rest is data.
+    const match = /^\/(\S+)\s*([\s\S]*)$/.exec(instruction);
     if (!match) return undefined;
 
     const name = match[1]!.trim();
-    const rest = match[2]!.trim();
+    const data = match[2]!.trim();
 
-    // If there's no data part, treat it as empty data object
-    if (!rest) {
-      return { ok: true, name, data: {} };
-    }
-
-    // Try to parse the rest as JSON
-    try {
-      const data: unknown = JSON.parse(rest);
-      if (typeof data !== 'object' || data === null || Array.isArray(data)) {
-        return {
-          ok: false,
-          name,
-          reason: `Template data must be a JSON object, got ${Array.isArray(data) ? 'an array' : typeof data}.`,
-        };
-      }
-      return { ok: true, name, data: data as Record<string, unknown> };
-    } catch {
+    // No data at all. Refused here rather than in the loop, because the loop
+    // discovers it after the browser has already moved: `last.jsonl` shows a
+    // bare invocation costing two scrolls and a snapshot before the model
+    // stopped to ask what the SKUs were. Refusing costs a re-typed line.
+    if (!data) {
       return {
         ok: false,
         name,
-        reason: 'That data is not valid JSON. Expected: /' + name + ' {"key": "value"}',
+        reason:
+          `The template "${name}" needs its data on the same line.\n` +
+          `Write it however you would say it, for example:\n` +
+          `  /${name} sku列表：1602A 成本4.4元 重量31g；1602B 成本7元 重量37g`,
       };
     }
+
+    return { ok: true, name, data };
   }
 
   /** Whether a template of this name exists for the current account. */
@@ -829,7 +864,7 @@ export class Cli {
       this.templateStore && this.account ? await this.templateStore.list(this.account) : [];
     if (templates.length > 0) {
       console.log(dim(`\nYour templates: ${templates.map((t) => `/${t.name}`).join(', ')}`));
-      console.log(dim('Run one with /<name> {"key": "value"}.'));
+      console.log(dim('Run one with /<name> followed by your data, in plain language.'));
     } else {
       console.log(dim('\nYou have no templates yet. Teach a task, then save it'));
       console.log(dim('with /memory template.'));

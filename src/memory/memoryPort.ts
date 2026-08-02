@@ -244,7 +244,7 @@ export class MemoryService implements MemoryPort {
    */
   async recallTemplate(
     templateName: string,
-    data: Record<string, unknown>,
+    data: string,
     signal?: AbortSignal,
   ): Promise<{ ok: true; text: string } | { ok: false; reason: string }> {
     if (!this.deps.templateStore || !this.deps.account) {

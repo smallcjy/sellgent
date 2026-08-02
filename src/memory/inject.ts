@@ -160,7 +160,7 @@ export type RenderTemplateResult =
  */
 export async function renderTemplate(
   template: Template,
-  data: Record<string, unknown>,
+  data: string,
   opts: RenderTemplateOptions,
 ): Promise<RenderTemplateResult> {
   // Extract the body (everything after frontmatter)
@@ -213,17 +213,19 @@ export async function renderTemplate(
     '',
     `Goal: ${template.meta.goal}`,
     '',
-    '**Your data for this run:**',
+    '**Your data for this run, in the user\'s own words:**',
     '',
-    '```json',
-    JSON.stringify(data, null, 2),
-    '```',
+    data,
     '',
     '**How to complete it (from the template):**',
     '',
     body,
     '',
     'This template was explicitly invoked for this session. Follow it to complete the task, mapping the data above to the platform fields as described. Every write operation still requires confirmation — the template shortens navigation and explains field mappings, it does not bypass the gate.',
+    '',
+    'The data is written the way the user would say it, not in a fixed format — reading it is your job. The field mappings below name each input; find each one in what the user wrote. Where the data covers several items, the route applies to each of them in turn.',
+    '',
+    'If an input the mappings require is genuinely absent — not merely phrased differently — say which one and stop. Do not invent a value, and do not silently proceed with the rest.',
     ...(knowledgeSection ? ['', knowledgeSection] : []),
   ].join('\n');
 
