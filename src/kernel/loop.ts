@@ -2,7 +2,7 @@ import type { ChatCompletionMessageParam } from 'openai/resources/chat/completio
 import type { LlmClient } from '../llm/client.js';
 import type { Session } from '../agent/history.js';
 import type { SessionStore } from '../session/sessionStore.js';
-import type { Channel } from '../channel/channel.js';
+import type { Channel, ChannelOutcome } from '../channel/channel.js';
 import type { Perception } from '../perception/perception.js';
 import type { OperationLog } from '../logging/operationLog.js';
 import type { Gate } from '../gate/gate.js';
@@ -10,6 +10,7 @@ import { isAbortError } from '../agent/interrupt.js';
 import { renderVerdict } from './judge.js';
 import { BROWSER_TOOL_NAME, FINISH_TOOL_NAME, KNOWLEDGE_TOOL_NAME, TOOLS } from './tools.js';
 import { classify } from '../channel/verbs.js';
+import { annotateColumns, resolveColumns } from '../perception/columnLabels.js';
 import {
   compareAnchor,
   isScroll,
@@ -427,6 +428,7 @@ export class Kernel {
               reads.map(async ({ call, command, purpose }) => {
                 this.deps.ui.onProgress(purpose, command);
                 const outcome = await this.deps.channel.read(command, signal);
+                await withColumnLabels(command, outcome, this.deps.perception, signal);
                 const ok =
                   outcome.kind === 'ran' && (outcome.verdict == null || outcome.verdict.ok);
                 this.deps.ui.onProgressDone?.(ok);
@@ -560,6 +562,12 @@ export class Kernel {
           if (outcome.kind === 'ran' && isSnapshot(parsed.command)) {
             await this.deps.gate.witnessPage(signal);
           }
+
+          // Cells in a wide table are indistinguishable from each other in the
+          // snapshot — `textbox "请输入"`, twenty-one times. The column each one
+          // belongs to is what tells them apart, and it is the thing the model
+          // was otherwise reconstructing by counting positions.
+          await withColumnLabels(parsed.command, outcome, this.deps.perception, signal);
 
           if (outcome.kind === 'refused' && outcome.reason === 'write_needs_approval') {
             // The page as it stands right now is where the agent arrived, and
@@ -883,6 +891,33 @@ export class Kernel {
  */
 function isSnapshot(command: readonly string[]): boolean {
   return command[0] === 'snapshot';
+}
+
+/**
+ * Label a snapshot's table cells with the column each one sits in.
+ *
+ * Only for snapshots, and only ever additive: on any failure the snapshot goes
+ * back untouched. A model reading an unlabelled snapshot is where we started;
+ * a model reading a wrongly labelled one is worse off than that.
+ */
+async function withColumnLabels(
+  command: readonly string[],
+  outcome: ChannelOutcome,
+  perception: Perception,
+  signal?: AbortSignal,
+): Promise<void> {
+  if (outcome.kind !== 'ran' || !isSnapshot(command)) return;
+  try {
+    const cells = await resolveColumns(outcome.result.stdout, perception, signal);
+    if (cells.length === 0) return;
+    outcome.result = {
+      ...outcome.result,
+      stdout: annotateColumns(outcome.result.stdout, cells),
+    };
+  } catch {
+    // Geometry is an enhancement, never a precondition. The plain snapshot
+    // is still a true account of the page.
+  }
 }
 
 function renderResult(result: {

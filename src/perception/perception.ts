@@ -109,7 +109,7 @@ export class Perception {
   async box(
     target: string,
     signal?: AbortSignal,
-  ): Promise<{ x: number; y: number } | undefined> {
+  ): Promise<{ x: number; y: number; width?: number } | undefined> {
     try {
       const outcome = await this.channel.probe(['get', 'box', target], signal);
       if (outcome.kind === 'refused') return undefined;
@@ -274,15 +274,23 @@ function extractValue(stdout: string): string {
  * non-numeric returns undefined: a partial box would compare unequal to itself
  * and report a still page as having moved.
  */
-function parseBox(stdout: string): { x: number; y: number } | undefined {
+function parseBox(
+  stdout: string,
+): { x: number; y: number; width?: number } | undefined {
   const text = stdout.trim();
   if (!text) return undefined;
 
   try {
-    const parsed = JSON.parse(text) as { data?: { x?: unknown; y?: unknown } };
-    const { x, y } = parsed?.data ?? {};
+    const parsed = JSON.parse(text) as {
+      data?: { x?: unknown; y?: unknown; width?: unknown };
+    };
+    const { x, y, width } = parsed?.data ?? {};
     if (typeof x === 'number' && typeof y === 'number' && Number.isFinite(x) && Number.isFinite(y)) {
-      return { x, y };
+      // Width rides along for callers that need the horizontal span; a box
+      // without one is still a position, so it is optional rather than fatal.
+      return typeof width === 'number' && Number.isFinite(width)
+        ? { x, y, width }
+        : { x, y };
     }
   } catch {
     // Not the envelope. No box, no answer.
