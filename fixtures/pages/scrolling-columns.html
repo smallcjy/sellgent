@@ -1,0 +1,48 @@
+<!doctype html><html><body style="margin:0">
+<h1>Scrolling columns</h1>
+<!--
+  Mimics the AliExpress region-price grid, including the part that makes the
+  column unreadable: the header row and the body row live in *separate*
+  scrolling containers.
+  On the real page the snapshot shows a `- table > rowgroup > row >
+  columnheader` for the headers and a wholly separate `- generic [ref=e238]`
+  subtree for the row, and only the body one scrolls. So after `fill` drags an
+  off-screen cell into view, headers keep their viewport x while every cell
+  moves — the two are no longer in one coordinate system at any instant.
+
+  Every cell answers `textbox "请输入"`, so the column header is the only thing
+  that tells them apart. A single shared scroll container does NOT reproduce
+  this: the offset cancels and the labels come out right.
+-->
+<div id="headers" style="width:600px;overflow:hidden">
+<table style="width:2000px;border-collapse:collapse"><thead><tr>
+  <th style="width:200px">俄罗斯 零售价(CNY)</th>
+  <th style="width:200px">巴西 零售价(CNY)</th>
+  <th style="width:200px">美国 零售价(CNY)</th>
+  <th style="width:200px">韩国 零售价(CNY)</th>
+  <th style="width:200px">沙特阿拉伯 零售价(CNY)</th>
+  <th style="width:200px">以色列 零售价(CNY)</th>
+  <th style="width:200px">墨西哥 零售价(CNY)</th>
+  <th style="width:200px">智利 零售价(CNY)</th>
+  <th style="width:200px">乌克兰 零售价(CNY)</th>
+  <th style="width:200px">白俄罗斯 零售价(CNY)</th>
+</tr></thead></table>
+</div>
+
+<div id="body" style="width:600px;overflow-x:auto">
+  <!-- One row container, the way the real page renders it: a clickable generic
+       that carries a ref, with the cells as its children. -->
+  <div id="row" style="width:2000px;display:flex" onclick="">
+    <div style="width:200px"><input placeholder="请输入"></div>
+    <div style="width:200px"><input placeholder="请输入"></div>
+    <div style="width:200px"><input placeholder="请输入"></div>
+    <div style="width:200px"><input placeholder="请输入"></div>
+    <div style="width:200px"><input placeholder="请输入"></div>
+    <div style="width:200px"><input placeholder="请输入"></div>
+    <div style="width:200px"><input placeholder="请输入"></div>
+    <div style="width:200px"><input placeholder="请输入"></div>
+    <div style="width:200px"><input placeholder="请输入"></div>
+    <div style="width:200px"><input placeholder="请输入"></div>
+  </div>
+</div>
+</body></html>

@@ -48,10 +48,21 @@ const AFTER: Record<string, RefIdentity> = {
   e9: { role: 'option', name: '白色' },
 };
 
-/** A Perception stub: only `refMap` is reached from here. */
+/**
+ * A Perception stub.
+ *
+ * Both readers are here because `checkRefFreshness` picks between them: it calls
+ * `refMapWithColumns` when the remembered identity carries a column and
+ * `refMap` when it does not. Stubbing only the second left every column row
+ * below reading `undefined` from a method that does not exist, which is a pass
+ * for the wrong reason — the identities compare equal because neither side has
+ * a column, not because the check works.
+ */
 function pageShowing(refs: Record<string, RefIdentity>): Perception {
+  const map = () => new Map(Object.entries(refs));
   return {
-    refMap: async () => new Map(Object.entries(refs)),
+    refMap: async () => map(),
+    refMapWithColumns: async () => map(),
   } as unknown as Perception;
 }
 
@@ -279,6 +290,67 @@ await check(
 );
 
 void ANON_AFTER;
+
+// ── The column dimension ──────────────────────────────────────────────────
+//
+// `role + name` cannot tell two cells of a price table apart: all 21 answer
+// `textbox "请输入"`. The column is the third dimension that can, and it is what
+// stopped `61.26` + `6556` = `61.266556` — a price written into the wrong
+// country's cell, gate satisfied, exit 0.
+//
+// It is also the dimension that misfired. On one recorded run, 30 of 42 refused
+// writes had identical role+name and differed only in column, and 25 of those
+// then succeeded on a byte-identical retry — the labels had been read across a
+// differential scroll (headers in a container that does not move, body in one
+// that does). That is fixed in `columnLabels.ts` by measuring both sides against
+// their own origin; these rows pin the comparison itself, which did not change.
+
+const CELL = { role: 'textbox', name: '请输入' };
+
+await check(
+  'same name, different column — the wrong-country write',
+  ['fill', '@e20', '61.26'],
+  witnessOf({ e20: { ...CELL, column: '俄罗斯 零售价(CNY)' } }),
+  pageShowing({ e20: { ...CELL, column: '美国 零售价(CNY)' } }),
+  false,
+);
+
+await check(
+  'same name, same column — the cell did not move',
+  ['fill', '@e20', '61.26'],
+  witnessOf({ e20: { ...CELL, column: '俄罗斯 零售价(CNY)' } }),
+  pageShowing({ e20: { ...CELL, column: '俄罗斯 零售价(CNY)' } }),
+  true,
+);
+
+// Geometry is unreadable on plenty of real pages, and "we could not measure" is
+// not "the target moved". Both half-known cases stay open, matching the
+// fail-open rule the rest of this file follows.
+await check(
+  'column known before, unreadable now — not evidence of a move',
+  ['fill', '@e20', '61.26'],
+  witnessOf({ e20: { ...CELL, column: '俄罗斯 零售价(CNY)' } }),
+  pageShowing({ e20: CELL }),
+  true,
+);
+
+await check(
+  'column unknown before, known now — nothing to compare against',
+  ['fill', '@e20', '61.26'],
+  witnessOf({ e20: CELL }),
+  pageShowing({ e20: { ...CELL, column: '美国 零售价(CNY)' } }),
+  true,
+);
+
+// The column is an extra dimension, not a substitute: a role or name change is
+// still a mismatch even when the column agrees.
+await check(
+  'matching column does not excuse a changed role',
+  ['fill', '@e20', '61.26'],
+  witnessOf({ e20: { ...CELL, column: '俄罗斯 零售价(CNY)' } }),
+  pageShowing({ e20: { role: 'combobox', name: '请输入', column: '俄罗斯 零售价(CNY)' } }),
+  false,
+);
 
 // ── Non-ref targets are not this check's business ─────────────────────────
 

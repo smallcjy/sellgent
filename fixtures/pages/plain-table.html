@@ -1,0 +1,20 @@
+<!doctype html><html><body>
+<h1>Plain table</h1>
+<!--
+  The ordinary shape, for contrast with `scrolling-columns.html`: one `<table>`,
+  narrow enough that headers and body share a single scroll context, cells as
+  `<td>` children of a `<tr>`.
+
+  It is here because the fix for the scrolling case nearly broke this one. In
+  this markup the nearest ref-carrying ancestor of an input is its own cell, so
+  taking "the nearest ancestor" as the origin measures each cell against itself,
+  puts every offset at zero, and labels the whole row with the first column.
+-->
+<table border="1">
+  <thead><tr><th>Name</th><th>Price</th><th>Stock</th></tr></thead>
+  <tbody>
+    <tr><td><input placeholder="n1"></td><td><input placeholder="p1"></td><td><input placeholder="s1"></td></tr>
+    <tr><td><input placeholder="n2"></td><td><input placeholder="p2"></td><td><input placeholder="s2"></td></tr>
+  </tbody>
+</table>
+</body></html>

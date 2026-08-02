@@ -22,11 +22,28 @@ import type { Perception } from './perception.js';
  * into the wrong country's cell, reported as success, because `fill` exits 0 and
  * reading the field back returns what was just written.
  *
- * Geometry answers it directly. Header cells and body cells share x-coordinates
- * to the pixel — measured on that page, header x = 71/271/471/671/… and row
- * cells land on the same values — so the header whose span contains a cell's
- * centre is that cell's column. Verified against the DOM's own header/cell
- * mapping on all nine columns of a live row.
+ * Geometry answers it directly: the header whose horizontal span contains a
+ * cell's centre is that cell's column. Verified against the DOM's own
+ * header/cell mapping on all nine columns of a live row.
+ *
+ * **Measured relative to each side's own origin, not to the viewport.** A wide
+ * grid puts the header row and the body rows in *separate* scrolling
+ * containers, and only the body one moves: `fill` on a cell that is off to the
+ * right makes Playwright scroll it into view, after which every cell has a new
+ * viewport x while every header still has its old one. Comparing raw viewport
+ * numbers across that gap does not fail loudly — each cell lands in some other
+ * column's span, so the answer is confidently wrong. Measured on one recorded
+ * run: 49% of cells changed column across a snapshot pair with a write between
+ * them, against 6% with none, and 30 writes were refused for a column mismatch
+ * that a byte-identical retry then cleared.
+ *
+ * Subtracting an origin that travels with each side removes the difference.
+ * Cells are measured against their own row container — the `generic [ref=…]`
+ * the snapshot already indents them under — and headers against the leftmost
+ * header. Whatever either container's scroll offset happens to be, the
+ * containment test sees the same numbers. Verified three ways on
+ * `fixtures/pages/scrolling-columns.html`: nothing scrolled, both containers
+ * scrolled together, and the body alone scrolled to the far right.
  *
  * This is what `get box` costs: ~4ms per element on a warm session, so a header
  * row plus a body row is a tenth of a second. Cheap enough to do on the reads
@@ -42,7 +59,13 @@ import type { Perception } from './perception.js';
 interface Column {
   ref: string;
   label: string;
-  /** Viewport-relative left edge and width, as the page lays it out. */
+  /**
+   * Left edge relative to the leftmost header of the same row, and width.
+   *
+   * Relative rather than viewport-absolute so that a header container which
+   * scrolls independently of the body cannot shift the span out from under the
+   * cells being tested against it.
+   */
   x: number;
   width: number;
   /** Vertical position, which is what separates one table's header row from another's. */
@@ -52,6 +75,12 @@ interface Column {
 /** One table's header row: the headers sharing a y, and where its body starts. */
 interface HeaderRow {
   y: number;
+  /**
+   * Viewport x of the leftmost header, which every span in `columns` is measured
+   * from. Cells in a row that has no grouping container of its own are compared
+   * against this, so both sides still share one origin.
+   */
+  originX: number;
   columns: Column[];
 }
 
@@ -103,15 +132,42 @@ export async function resolveColumns(
   const rows = await measureHeaderRows(headerRefs, perception, signal);
   if (rows.length === 0) return [];
 
+  // One measurement per row container, shared by every cell inside it. Cells of
+  // one row are the common case, so this is a handful of commands, not one more
+  // per cell.
+  const origins = new Map<string, number | undefined>();
+  const originOf = async (container: string): Promise<number | undefined> => {
+    if (!origins.has(container)) {
+      const box = await perception.box(`@${container}`, signal);
+      origins.set(container, box?.x);
+    }
+    return origins.get(container);
+  };
+
   const out: CellColumn[] = [];
-  for (const { ref } of cellRefs) {
+  for (const { ref, container } of cellRefs) {
     const box = await perception.box(`@${ref}`, signal);
     if (!box) continue;
 
     const row = owningRow(rows, box.y);
     if (!row) continue;
 
-    const centre = box.x + (box.width ?? 0) / 2;
+    // Header spans are relative to their own leftmost header, so a cell has to
+    // be relative to a matching origin. Its row container is that origin when
+    // one exists; without one — an ordinary table, where header and body share a
+    // scroll context — the header row's own left edge serves, which reproduces
+    // the plain viewport comparison this code has always done there.
+    //
+    // A container that exists but cannot be measured is a third case: the origin
+    // is what makes the comparison safe, so there is no honest answer without it.
+    let origin = row.originX;
+    if (container !== undefined) {
+      const measured = await originOf(container);
+      if (measured === undefined) continue;
+      origin = measured;
+    }
+
+    const centre = box.x - origin + (box.width ?? 0) / 2;
     const column = row.columns.find((c) => centre >= c.x && centre < c.x + c.width);
     if (column) out.push({ ref, column: column.label });
   }
@@ -150,20 +206,51 @@ function collectHeaderRefs(snapshot: string): { ref: string; label: string }[] {
 }
 
 /**
- * Cells worth labelling: the ones a value gets written into.
+ * Cells worth labelling, each with the row container it sits inside.
  *
  * Restricted to inputs on purpose. Labelling every `generic` on the page would
  * blow the measurement budget on layout wrappers, and a wrapper's column is not
  * something anyone was ever going to act on.
+ *
+ * The container is the nearest enclosing ref-carrying line that holds **more
+ * than one** of these cells — the `generic [ref=e238]` a wide page renders one
+ * row as. It has to hold several, because on an ordinary `<table>` the nearest
+ * ancestor is the cell's own `<td>`; measuring a cell against itself puts every
+ * cell at offset zero and lands the whole row in column 1. Requiring a shared
+ * container distinguishes "this groups a row" from "this wraps one field".
+ *
+ * `undefined` when no ancestor groups the row. That is the ordinary-table case,
+ * where header and body are one scroll context and raw viewport coordinates
+ * were already right — so the caller keeps using them rather than declining.
  */
-function collectCellRefs(snapshot: string): { ref: string }[] {
-  const out: { ref: string }[] = [];
+function collectCellRefs(snapshot: string): { ref: string; container?: string }[] {
+  const cells: { ref: string; ancestors: string[] }[] = [];
+  /** Ref-carrying ancestors, innermost last, with the indent each sits at. */
+  const open: { ref: string; indent: number }[] = [];
+
   for (const line of snapshot.split('\n')) {
-    if (!/^\s*-\s*(textbox|combobox|checkbox|spinbutton)\b/.test(line)) continue;
     const m = REF_LINE.exec(line);
-    if (m) out.push({ ref: m[1]! });
+    if (!m) continue;
+    const indent = line.length - line.trimStart().length;
+
+    while (open.length > 0 && open[open.length - 1]!.indent >= indent) open.pop();
+
+    if (/^\s*-\s*(textbox|combobox|checkbox|spinbutton)\b/.test(line)) {
+      cells.push({ ref: m[1]!, ancestors: open.map((a) => a.ref) });
+    }
+    open.push({ ref: m[1]!, indent });
   }
-  return out;
+
+  const held = new Map<string, number>();
+  for (const { ancestors } of cells) {
+    for (const ref of ancestors) held.set(ref, (held.get(ref) ?? 0) + 1);
+  }
+
+  return cells.map(({ ref, ancestors }) => {
+    // Innermost first: the tightest grouping is the row, not the whole table.
+    const container = [...ancestors].reverse().find((a) => (held.get(a) ?? 0) > 1);
+    return { ref, ...(container ? { container } : {}) };
+  });
 }
 
 /**
@@ -172,6 +259,11 @@ function collectCellRefs(snapshot: string): { ref: string }[] {
  * Headers within a few pixels of each other vertically are one header row —
  * exact equality would split a row whose cells differ by sub-pixel layout
  * rounding. Headers that cannot be measured are dropped.
+ *
+ * Each row's spans are then shifted so the leftmost header sits at zero, which
+ * is the same origin-subtraction the cells get. Both sides end up describing
+ * offsets within their own container instead of positions in the viewport, so
+ * the two containers' scroll offsets cancel instead of accumulating.
  */
 async function measureHeaderRows(
   headers: readonly { ref: string; label: string }[],
@@ -189,7 +281,12 @@ async function measureHeaderRows(
   for (const column of measured.sort((a, b) => a.y - b.y || a.x - b.x)) {
     const row = rows.find((r) => Math.abs(r.y - column.y) <= SAME_ROW_TOLERANCE);
     if (row) row.columns.push(column);
-    else rows.push({ y: column.y, columns: [column] });
+    else rows.push({ y: column.y, originX: 0, columns: [column] });
+  }
+
+  for (const row of rows) {
+    row.originX = Math.min(...row.columns.map((c) => c.x));
+    for (const column of row.columns) column.x -= row.originX;
   }
   return rows;
 }
