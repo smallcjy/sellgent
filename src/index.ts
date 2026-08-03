@@ -5,7 +5,7 @@
  * Usage: npm start
  */
 
-import { randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { loadConfig, contextBudget } from './config/config.js';
 import { getBaseDir } from './env/baseDir.js';
@@ -111,13 +111,15 @@ async function main(): Promise<void> {
   );
   const ui = cli.buildUI();
 
-  // One browser session per run. A fresh name each time keeps two runs from
-  // sharing page state; the login comes from the Chrome profile below, which
-  // outlives the session, so nothing worth keeping is lost.
+  // One browser session per profile. Deriving the session name from the profile
+  // path ensures multiple runs reuse the same daemon instead of spawning new ones
+  // that compete for the profile's SingletonLock. Page state comes from the
+  // profile (cookies, localStorage), not the session name.
+  const sessionName = `sellgent-${createHash('sha256').update(profile).digest('hex').slice(0, 8)}`;
 
   channel = new Channel({
     binaryPath: binary.path,
-    sessionName: `sellgent-${randomUUID().slice(0, 8)}`,
+    sessionName,
     timeoutMs: config.browser?.commandTimeout ?? 30_000,
     maxOutput: 40_000,
     profile,
