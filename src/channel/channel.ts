@@ -249,12 +249,12 @@ export class Channel {
     }
   }
 
-  private run(
+  private async run(
     argv: readonly string[],
     opts: { json?: boolean; signal?: AbortSignal } = {},
   ): Promise<ChannelResult> {
     this.dispatched = true;
-    return execChannel(argv, {
+    const result = await execChannel(argv, {
       binaryPath: this.config.binaryPath,
       sessionName: this.config.sessionName,
       timeoutMs: this.config.timeoutMs,
@@ -267,6 +267,76 @@ export class Channel {
       ...(opts.json ? { json: true } : {}),
       ...(opts.signal ? { signal: opts.signal } : {}),
     });
+
+    // Chrome's singleton lock causes a specific failure: when Chrome detects
+    // another process already owns the profile, it hands off the command and exits
+    // cleanly with code 0 before ever writing DevToolsActivePort. This happens
+    // during the window when a previous Chrome is shutting down but hasn't fully
+    // released the lock yet.
+    //
+    // Retrying immediately hits the same lock. Wait for the lock to clear, then
+    // retry once. This consumes the transient race condition here rather than
+    // surfacing it to the model, which would retry instantly and fail again.
+    if (
+      result.exitCode === 1 &&
+      result.stderr.includes('Chrome exited early') &&
+      result.stderr.includes('exit code: 0') &&
+      result.stderr.includes('DevToolsActivePort')
+    ) {
+      // Wait for the lock to clear. The profile directory's SingletonLock symlink
+      // disappears when the owning Chrome exits. Poll it with a bounded timeout.
+      const lockCleared = await this.waitForProfileLock(10_000, opts.signal);
+      if (!lockCleared) {
+        // Timeout expired, lock still held. Return the original error — the lock
+        // is genuinely held by another process, not a transient shutdown race.
+        return result;
+      }
+
+      // Lock cleared. Retry once.
+      return execChannel(argv, {
+        binaryPath: this.config.binaryPath,
+        sessionName: this.config.sessionName,
+        timeoutMs: this.config.timeoutMs,
+        maxOutput: this.config.maxOutput,
+        contentBoundaries: true,
+        ...(this.sessionProfile ? { profile: this.sessionProfile } : {}),
+        ...(this.sessionState ? { state: this.sessionState } : {}),
+        ...(this.config.headed ? { headed: true } : {}),
+        ...(this.config.chromeArgs?.length ? { chromeArgs: this.config.chromeArgs } : {}),
+        ...(opts.json ? { json: true } : {}),
+        ...(opts.signal ? { signal: opts.signal } : {}),
+      });
+    }
+
+    return result;
+  }
+
+  /**
+   * Wait for Chrome's SingletonLock to be released.
+   *
+   * Returns true when the lock file disappears (or was never present), false if
+   * the timeout expires while the lock is still held. Polls every 500ms.
+   */
+  private async waitForProfileLock(
+    timeoutMs: number,
+    signal?: AbortSignal,
+  ): Promise<boolean> {
+    if (!this.sessionProfile) {
+      // No profile configured — can't check the lock. Assume it's clear.
+      return true;
+    }
+
+    const { existsSync } = await import('node:fs');
+    const { join } = await import('node:path');
+    const lockPath = join(this.sessionProfile, 'SingletonLock');
+
+    const start = Date.now();
+    while (Date.now() - start < timeoutMs) {
+      if (signal?.aborted) return false;
+      if (!existsSync(lockPath)) return true;
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+    return false;
   }
 
   /**
