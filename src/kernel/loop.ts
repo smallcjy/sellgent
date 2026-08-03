@@ -8,7 +8,7 @@ import type { OperationLog } from '../logging/operationLog.js';
 import type { Gate } from '../gate/gate.js';
 import { isAbortError } from '../agent/interrupt.js';
 import { renderVerdict } from './judge.js';
-import { BROWSER_TOOL_NAME, FINISH_TOOL_NAME, KNOWLEDGE_TOOL_NAME, TOOLS } from './tools.js';
+import { BROWSER_TOOL_NAME, BROWSER_BATCH_TOOL_NAME, FINISH_TOOL_NAME, KNOWLEDGE_TOOL_NAME, TOOLS } from './tools.js';
 import { classify } from '../channel/verbs.js';
 import { annotateColumns, resolveColumns } from '../perception/columnLabels.js';
 import {
@@ -512,10 +512,85 @@ export class Kernel {
             continue;
           }
 
+          if (call.name === BROWSER_BATCH_TOOL_NAME) {
+            const parsed = parseBrowserBatchCall(call.rawArguments);
+            if (!parsed.ok) {
+              session.addToolResult(call.id, parsed.message);
+              continue;
+            }
+
+            const batchPurpose = parsed.purpose || `batch ${parsed.commands.length} writes`;
+            this.deps.ui.onProgress(batchPurpose, ['batch', `${parsed.commands.length}`]);
+            trajectory.steps.push(batchPurpose);
+
+            // Capture arrival snapshot once for the whole batch, before any write.
+            if (this.deps.memory?.offerRoute) {
+              const arrival = await this.captureArrival(signal);
+              if (arrival) {
+                trajectory.snapshotBeforeLastWrite = arrival.snapshot;
+                trajectory.urlBeforeLastWrite = arrival.url;
+              }
+            }
+
+            const outcomes = await this.deps.gate.requestBatchWrite(
+              parsed.commands,
+              parsed.purpose,
+              signal,
+            );
+
+            // Count writes that reached the gate (non-refused outcomes).
+            trajectory.writes += outcomes.filter((o) => o.kind === 'ran').length;
+
+            const allOk = outcomes.every(
+              (o) => o.kind === 'ran' && (o.verdict == null || o.verdict.ok),
+            );
+            this.deps.ui.onProgressDone?.(allOk);
+
+            // Record each outcome to the audit log.
+            for (let i = 0; i < outcomes.length; i++) {
+              const outcome = outcomes[i]!;
+              const command = parsed.commands[i]!;
+              await this.record(
+                { command: command as string[], purpose: batchPurpose },
+                outcome,
+                instruction,
+                trajectory.knowledgeUsed,
+              );
+            }
+
+            // Build one combined result for the model.
+            const summary = outcomes
+              .map((o, idx) => {
+                const cmd = parsed.commands[idx]!;
+                const target = cmd[1] ?? '?';
+                if (o.kind === 'refused') {
+                  return `[${idx + 1}] ${target}: refused — ${o.message}`;
+                }
+                const verdictText = o.verdict ? renderVerdict(o.verdict) : renderResult(o.result);
+                return `[${idx + 1}] ${target}: ${verdictText}`;
+              })
+              .join('\n\n');
+
+            session.addToolResult(call.id, summary);
+
+            // Warn on intent failure in the batch.
+            const intentFailures = outcomes.filter(
+              (o) => o.kind === 'ran' && o.verdict?.ok === false && o.verdict.failure === 'intent',
+            );
+            if (intentFailures.length > 0) {
+              this.deps.ui.onNotice(
+                `${intentFailures.length} write(s) in the batch did not land as approved.`,
+                'warning',
+              );
+            }
+
+            continue;
+          }
+
           if (call.name !== BROWSER_TOOL_NAME) {
             session.addToolResult(
               call.id,
-              `There is no tool named "${call.name}". Use "${BROWSER_TOOL_NAME}", "${KNOWLEDGE_TOOL_NAME}", or "${FINISH_TOOL_NAME}".`,
+              `There is no tool named "${call.name}". Use "${BROWSER_TOOL_NAME}", "${BROWSER_BATCH_TOOL_NAME}", "${KNOWLEDGE_TOOL_NAME}", or "${FINISH_TOOL_NAME}".`,
             );
             continue;
           }
@@ -994,6 +1069,48 @@ function parseFinish(raw: string): { outcome: 'done' | 'blocked'; summary: strin
   } catch {
     return { outcome: 'done', summary: 'The turn finished without a summary.' };
   }
+}
+
+type ParsedBrowserBatchCall =
+  | { ok: true; commands: ReadonlyArray<readonly string[]>; purpose?: string }
+  | { ok: false; message: string };
+
+function parseBrowserBatchCall(raw: string): ParsedBrowserBatchCall {
+  let args: unknown;
+  try {
+    args = JSON.parse(raw || '{}');
+  } catch {
+    return { ok: false, message: 'Those arguments were not valid JSON. Send them again.' };
+  }
+
+  const commands = (args as { commands?: unknown }).commands;
+  if (!Array.isArray(commands) || commands.length < 2) {
+    return {
+      ok: false,
+      message: '"commands" must be an array of at least 2 commands.',
+    };
+  }
+
+  for (let i = 0; i < commands.length; i++) {
+    const cmd = commands[i];
+    if (
+      !Array.isArray(cmd) ||
+      cmd.length === 0 ||
+      !cmd.every((part): part is string => typeof part === 'string')
+    ) {
+      return {
+        ok: false,
+        message: `Command at index ${i} is not a valid array of strings.`,
+      };
+    }
+  }
+
+  const purpose = (args as { purpose?: unknown }).purpose;
+  return {
+    ok: true,
+    commands: commands as ReadonlyArray<readonly string[]>,
+    ...(typeof purpose === 'string' && purpose.trim() ? { purpose: purpose.trim() } : {}),
+  };
 }
 
 export type { ChatCompletionMessageParam };

@@ -1,10 +1,12 @@
 import type { Channel, ChannelOutcome } from '../channel/channel.js';
+import { classify } from '../channel/verbs.js';
 import { parseRefMap, type Perception } from '../perception/perception.js';
 import type { RiskLevel } from '../logging/operationLog.js';
 import type { PermissionLevel } from '../config/config.js';
 import { createCredential, type ApprovalMode } from './credential.js';
 import {
   askConfirmation,
+  askBatchConfirmation,
   type WriteIntent,
   type AskFn,
   type ConfirmStrength,
@@ -126,6 +128,181 @@ export class Gate {
     // Pages without column headers pay nothing: `resolveColumns` returns empty
     // and this is the plain ref map.
     this.witness.record(await this.perception.refMapWithColumns(signal));
+  }
+
+  /**
+   * Request a batch of writes. Shows one card for all N, but each write still
+   * gets its own credential, its own freshness check, its own readback.
+   *
+   * "Batch the ask, not the bind": one human decision covers every item, but
+   * each item is still individually checked and verified. The first failure
+   * stops the batch — no rollback, which matches the single-write path (see
+   * PRODUCT.md, the `intent` failure class).
+   *
+   * Only value-writing verbs (`fill`, `type`, `select`, `clear`, `upload`) are
+   * batchable. These are the verbs proven not to restructure the DOM mid-batch:
+   * 8 sequential `fill`s landed 8/8 with no intermediate snapshot, and a
+   * sibling row prepended mid-batch left already-held refs pointing at their
+   * original elements. `click` is excluded because it explores — opening
+   * dropdowns, expanding rows — which is exactly what reshuffles refs
+   * underneath a batch that assumes they hold still.
+   *
+   * `purpose` is optional and batch-wide; individual items do not carry their
+   * own purposes here (the batch card collapses repetition rather than showing
+   * forty near-identical lines).
+   */
+  async requestBatchWrite(
+    commands: ReadonlyArray<readonly string[]>,
+    purpose: string | undefined,
+    signal?: AbortSignal,
+  ): Promise<ChannelOutcome[]> {
+    if (commands.length === 0) {
+      return [];
+    }
+
+    // Only value-writing verbs are batchable. This is load-bearing: the
+    // measurement that says "refs hold still across a batch" only tested these
+    // five, and `click` is deliberately excluded (see the doc comment above).
+    const { VALUE_WRITING_VERBS } = await import('./refFreshness.js');
+    for (const cmd of commands) {
+      const verb = cmd[0];
+      if (!verb || !VALUE_WRITING_VERBS.has(verb)) {
+        return [
+          {
+            kind: 'refused',
+            message:
+              `Batch contains non-batchable verb "${verb}". Only fill, type, select, ` +
+              `clear, and upload can be batched. Run "${verb}" separately.`,
+          },
+        ];
+      }
+    }
+
+    // Pre-flight every item: freshness, type, probe for intent. Fail-fast on
+    // any pre-flight refusal — if the third item's ref is stale, telling the
+    // user "approved 2, refused 1, ignored 37" is asking them to re-derive what
+    // you should have checked before the card.
+    const intents: WriteIntent[] = [];
+    for (const command of commands) {
+      const freshness = await checkRefFreshness(command, this.witness, this.perception, signal);
+      if (!freshness.fresh) {
+        return [{ kind: 'refused', reason: 'stale_ref', message: freshness.reason }];
+      }
+
+      const validation = await validateElementType(command, this.perception, signal);
+      if (!validation.valid) {
+        const nearbyTextboxes = await findNearbyTextboxes(this.perception, signal);
+        let message = validation.reason;
+        if (validation.suggestions && validation.suggestions.length > 0) {
+          message += '\n\nSuggestions:\n' + validation.suggestions.map(s => `  - ${s}`).join('\n');
+        }
+        if (nearbyTextboxes.length > 0) {
+          message +=
+            '\n\nNearby textboxes you might have meant:\n' +
+            nearbyTextboxes.map(t => `  - ${t}`).join('\n');
+        }
+        return [{ kind: 'refused', reason: 'element_type_mismatch', message }];
+      }
+
+      const probeResult = await this.probeForIntent(command, undefined, signal);
+      if (!probeResult.ok) {
+        return [
+          {
+            kind: 'refused',
+            message: `Could not inspect page before write: ${probeResult.reason}`,
+          },
+        ];
+      }
+      intents.push(probeResult.intent);
+    }
+
+    // Decide whether to ask. Any sensitive item raises the whole batch to strong.
+    const anySensitive = intents.some((i) => i.sensitivity?.level === 'sensitive');
+    const decision = this.decide(anySensitive ? 'sensitive' : 'ordinary');
+    let approvalMode: ApprovalMode = 'auto';
+
+    if (decision.ask) {
+      approvalMode = 'human';
+      this.onBeforeAsk();
+
+      const result = await askBatchConfirmation(
+        intents,
+        purpose,
+        this.ask,
+        decision.strength!,
+      );
+
+      if (result.decision !== 'approved') {
+        if (result.correction) {
+          this.onCorrection(result.correction, batchSummary(intents, purpose));
+        }
+        const correction = result.correction ? ` The user typed: "${result.correction}"` : '';
+        return [
+          {
+            kind: 'refused',
+            reason: 'not_approved',
+            message:
+              'The user did not approve this batch, so the page was not touched. ' +
+              (correction
+                ? `${correction} — take that as an instruction.`
+                : 'Ask them what to do instead, or propose a different action.'),
+          },
+        ];
+      }
+    } else {
+      const summary = `${commands.length} writes (batch, auto-approved)`;
+      this.onAutoApproved(summary);
+    }
+
+    // Approved or auto-approved: issue one credential per item, execute, readback, judge.
+    const pageDigest = await this.getPageDigest(signal);
+    const outcomes: ChannelOutcome[] = [];
+
+    for (let i = 0; i < commands.length; i++) {
+      const command = commands[i]!;
+      const intent = intents[i]!;
+
+      const targetColumn = columnOf(this.witness, command[1]);
+      const boundTarget = intent.targetLabel ?? command.join(' ');
+
+      const credential = createCredential({
+        target: targetColumn
+          ? `${boundTarget} in column "${targetColumn}"`
+          : boundTarget,
+        columnVerified: targetColumn !== undefined,
+        pageDigest,
+        before: intent.before,
+        after: intent.after,
+        approvalMode,
+        permissionLevel: this.permissionLevel,
+        sensitivity: intent.sensitivity!.level,
+        ...(intent.sensitivity!.reason ? { sensitivityReason: intent.sensitivity!.reason } : {}),
+      });
+
+      const outcome = await this.channel.write(command, credential, signal);
+
+      if (outcome.kind === 'refused') {
+        outcomes.push(outcome);
+        break; // First failure stops the batch; no rollback.
+      }
+
+      const readback = await readbackTarget(this.perception, command, signal);
+      const verdict = judge(
+        command,
+        outcome.result,
+        { target: intent.targetLabel, before: intent.before, after: intent.after },
+        readback,
+      );
+
+      outcomes.push({ ...outcome, verdict });
+
+      // Stop on first failure. No rollback — same rule as the single-write path.
+      if (verdict && !verdict.ok) {
+        break;
+      }
+    }
+
+    return outcomes;
   }
 
   /**
@@ -469,3 +646,15 @@ function cardSummary(intent: WriteIntent): string {
   const after = intent.after !== undefined ? ` → ${display(intent.after)}` : '';
   return `${intent.verb} ${target}${after}`;
 }
+
+/**
+ * Batch summary for the correction listener.
+ *
+ * Same rule as `cardSummary`: the batch-wide `purpose` if present, else a
+ * mechanical description of what the batch proposed.
+ */
+function batchSummary(intents: readonly WriteIntent[], purpose: string | undefined): string {
+  if (purpose?.trim()) return purpose.trim();
+  return `batch: ${intents.length} writes`;
+}
+

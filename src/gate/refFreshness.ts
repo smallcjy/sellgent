@@ -62,8 +62,17 @@ const REF_PATTERN = /^@?(e\d+)$/;
  * refs churn most. Gating clicks on freshness therefore refuses hardest during
  * the normal operation of a page, which is what happened on the first version
  * of this: opening a colour dropdown became unreachable.
+ *
+ * Exported: it also bounds what a write batch (`Gate.requestBatchWrite`) may
+ * contain. A batch runs its items with no snapshot in between, which only
+ * holds because none of these verbs restructure the DOM — measured directly:
+ * 8 sequential `fill`s with no intermediate snapshot landed 8/8, and a sibling
+ * row prepended mid-batch left an already-held ref pointing at its original
+ * element. `click` stays out of both lists for the same reason it is excluded
+ * above: it is how a page is explored, and exploration is exactly what
+ * reshuffles refs underneath a batch that assumes they hold still.
  */
-const VALUE_WRITING_VERBS = new Set(['fill', 'type', 'select', 'clear', 'upload']);
+export const VALUE_WRITING_VERBS = new Set(['fill', 'type', 'select', 'clear', 'upload']);
 
 /**
  * What the model was looking at when it chose a target.

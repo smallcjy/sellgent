@@ -15,6 +15,8 @@ import type { ChatCompletionTool } from 'openai/resources/chat/completions';
 
 /** The channel. `command` is the model's subcommand as an argv array. */
 export const BROWSER_TOOL_NAME = 'browser';
+/** Batch of browser writes, approved with one card. */
+export const BROWSER_BATCH_TOOL_NAME = 'browser_batch';
 /** Ends the turn with an answer for the user. */
 export const FINISH_TOOL_NAME = 'finish';
 /**
@@ -61,6 +63,43 @@ export const TOOLS: ChatCompletionTool[] = [
           },
         },
         required: ['command'],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: BROWSER_BATCH_TOOL_NAME,
+      description:
+        'Run multiple browser writes with one approval. Pass an array of commands, each ' +
+        'formatted as in the `browser` tool. The user sees one card covering all writes. ' +
+        'Only fill, type, select, clear, and upload can be batched — these are the verbs ' +
+        'proven not to restructure the page mid-batch. The first failure stops the batch. ' +
+        'Use this when you have multiple values to fill on the same stable page: snapshot ' +
+        'once, then batch-fill every field. Do NOT re-snapshot between batch items.',
+      parameters: {
+        type: 'object',
+        properties: {
+          commands: {
+            type: 'array',
+            items: {
+              type: 'array',
+              items: { type: 'string' },
+              minItems: 1,
+            },
+            minItems: 2,
+            description:
+              'Array of commands, each as a separate array of strings. Example: ' +
+              '[["fill","@e22","V1"],["fill","@e23","V2"],["fill","@e24","V3"]].',
+          },
+          purpose: {
+            type: 'string',
+            description:
+              'One short line describing what this batch accomplishes. Shown to the user above the batch card.',
+          },
+        },
+        required: ['commands'],
         additionalProperties: false,
       },
     },

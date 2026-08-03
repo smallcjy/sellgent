@@ -110,6 +110,53 @@ export async function askConfirmation(
   return { decision: 'rejected', ...(correction ? { correction } : {}) };
 }
 
+/**
+ * Show one card for N writes and wait for a single answer.
+ *
+ * "Batch the ask, not the bind": one human decision covers every item, but each
+ * item still gets its own credential, its own before/after, its own readback —
+ * nothing here changes what a single write is checked against, only how many of
+ * them one approval releases.
+ *
+ * Same fail-closed rule as `askConfirmation`, at whichever strength the gate
+ * decided for the batch as a whole (see `Gate.requestBatchWrite`: any sensitive
+ * item raises every item to strong).
+ */
+export async function askBatchConfirmation(
+  intents: readonly WriteIntent[],
+  purpose: string | undefined,
+  ask: AskFn,
+  strength: ConfirmStrength,
+): Promise<ConfirmationResult> {
+  process.stdout.write('\n' + renderBatchCard(intents, purpose, strength) + '\n');
+
+  const sensitive = strength === 'strong';
+  const promptIcon = sensitive ? yellow(glyph.warn + ' ') : dim(glyph.prompt + ' ');
+
+  const answer = (
+    await ask(
+      sensitive
+        ? `  ${promptIcon}Type "${STRONG_CONFIRM_WORD}" to proceed with all ${intents.length}: `
+        : `  ${promptIcon}Approve all ${intents.length}? [y/N] `,
+    )
+  ).trim();
+
+  const approved =
+    strength === 'strong'
+      ? answer.toLowerCase() === STRONG_CONFIRM_WORD
+      : answer.toLowerCase() === 'y';
+
+  if (approved) {
+    process.stdout.write(dim('  Approved.\n'));
+    return { decision: 'approved' };
+  }
+
+  process.stdout.write(dim('  Not approved.\n'));
+
+  const correction = isCorrection(answer, strength) ? answer : undefined;
+  return { decision: 'rejected', ...(correction ? { correction } : {}) };
+}
+
 /** Short negatives are refusals; real sentences are instructions. */
 function isCorrection(answer: string, strength: ConfirmStrength): boolean {
   if (answer === '') return false;
@@ -137,8 +184,8 @@ function renderCard(intent: WriteIntent, strength: ConfirmStrength): string {
   // gray for ordinary ops so it reads as "routine but requires attention".
   const border = sensitive ? yellow : gray;
 
-  const rows: [string, string][] = [['Action', intent.verb]];
-  rows.push(['Target', intent.targetLabel ?? intent.args[1] ?? '(unspecified)']);
+  const fields: [string, string][] = [['Action', intent.verb]];
+  fields.push(['Target', intent.targetLabel ?? intent.args[1] ?? '(unspecified)']);
 
   const hasBefore = intent.before !== undefined && intent.before !== null;
   const hasAfter = intent.after !== undefined && intent.after !== null;
@@ -146,60 +193,142 @@ function renderCard(intent: WriteIntent, strength: ConfirmStrength): string {
   if (hasBefore && hasAfter) {
     // dim the current value, highlight the new one — the eye should land on the change.
     const changeRow = dim(display(intent.before)) + '  ' + glyph.arrow + '  ' + cyan(bold(display(intent.after)));
-    rows.push(['Change', changeRow]);
+    fields.push(['Change', changeRow]);
   } else if (hasAfter) {
-    rows.push(['Sets', cyan(bold(display(intent.after)))]);
+    fields.push(['Sets', cyan(bold(display(intent.after)))]);
   } else if (hasBefore) {
-    rows.push(['Currently', dim(display(intent.before))]);
+    fields.push(['Currently', dim(display(intent.before))]);
   }
 
   if (!hasAfter) {
     const extra = intent.args.slice(2).join(' ');
-    if (extra) rows.push(['Args', extra]);
+    if (extra) fields.push(['Args', extra]);
   }
 
   if (intent.sensitivity?.level === 'sensitive' && intent.sensitivity.reason) {
-    rows.push([sensitive ? yellow('Why') : 'Why', describeSensitivity(intent.sensitivity.reason)]);
+    fields.push([sensitive ? yellow('Why') : 'Why', describeSensitivity(intent.sensitivity.reason)]);
   }
 
-  const title = sensitive ? yellow('Strong confirmation required') : 'Confirmation required';
-  const titlePlain = sensitive ? 'Strong confirmation required' : 'Confirmation required';
-
-  const labelWidth = Math.max(...rows.map(([l]) => visibleWidth(l)));
+  const labelWidth = Math.max(...fields.map(([l]) => visibleWidth(l)));
   // Labels are dim; values keep their own colouring (set above per row).
-  const cells = rows.map(
+  const rows = fields.map(
     ([label, value]) =>
       dim(label + ' '.repeat(labelWidth - visibleWidth(label))) + '   ' + value,
   );
 
-  // Purpose sentence: bold and above the table so it reads first.
-  const purposeLines = intent.purpose
-    ? wrap(intent.purpose.trim(), 64).map((l) => bold(l))
-    : [];
+  const title = sensitive ? yellow('Strong confirmation required') : 'Confirmation required';
+  const titlePlain = sensitive ? 'Strong confirmation required' : 'Confirmation required';
 
-  // Content width is computed from visible (uncoloured) strings to avoid
-  // ANSI escape lengths inflating the measurement.
-  const plainCells = rows.map(
-    ([label, value]) => label + ' '.repeat(labelWidth - visibleWidth(label)) + '   ' + visibleWidth(value),
+  return drawCard(title, titlePlain, intent.purpose, rows, border);
+}
+
+/**
+ * Render one card for a batch of writes.
+ *
+ * The plan hiding in a batch is the write that does not match the others, and
+ * enumerating forty near-identical rows is how a human stops reading before
+ * reaching it. So: when one value dominates, the card collapses to "N of M →
+ * value (pattern)" plus an explicit, un-collapsed list of whatever deviates.
+ * Only when there is no dominant value does it fall back to listing everything
+ * — a small batch reads fine either way, and this never silently drops a row.
+ */
+function renderBatchCard(
+  intents: readonly WriteIntent[],
+  purpose: string | undefined,
+  strength: ConfirmStrength,
+): string {
+  const sensitive = strength === 'strong';
+  const border = sensitive ? yellow : gray;
+
+  const groups = new Map<string, WriteIntent[]>();
+  for (const intent of intents) {
+    const key = display(intent.after);
+    const arr = groups.get(key);
+    if (arr) arr.push(intent);
+    else groups.set(key, [intent]);
+  }
+  const [dominantKey, dominantItems] = [...groups.entries()].sort(
+    (a, b) => b[1].length - a[1].length,
+  )[0] ?? ['', []];
+  const isDominant = intents.length >= 3 && dominantItems.length / intents.length >= 0.6;
+
+  const rows: string[] = [];
+  if (isDominant) {
+    rows.push(`${dominantItems.length} of ${intents.length} writes → ${cyan(bold(dominantKey))} (pattern)`);
+    const exceptions = intents.filter((i) => display(i.after) !== dominantKey);
+    if (exceptions.length > 0) {
+      rows.push('');
+      rows.push(yellow(`${glyph.warn} ${exceptions.length} deviate from the pattern:`));
+      for (const ex of exceptions) {
+        const target = ex.targetLabel ?? ex.args[1] ?? '?';
+        rows.push(`  ${target} → ${cyan(bold(display(ex.after)))}`);
+      }
+    }
+  } else {
+    for (const intent of intents) {
+      const target = intent.targetLabel ?? intent.args[1] ?? '?';
+      const hasBefore = intent.before !== undefined && intent.before !== null;
+      const change = hasBefore
+        ? `${dim(display(intent.before))}  ${glyph.arrow}  ${cyan(bold(display(intent.after)))}`
+        : cyan(bold(display(intent.after)));
+      rows.push(`${target}   ${change}`);
+    }
+  }
+
+  const sensitiveReasons = new Set(
+    intents
+      .filter((i): i is WriteIntent & { sensitivity: SensitivityVerdict } =>
+        i.sensitivity?.level === 'sensitive' && i.sensitivity.reason !== undefined,
+      )
+      .map((i) => describeSensitivity(i.sensitivity.reason!)),
   );
+  if (sensitiveReasons.size > 0) {
+    rows.push('', yellow(`Why: ${[...sensitiveReasons].join('; ')}`));
+  }
+
+  const title = sensitive
+    ? yellow(`Strong confirmation required (${intents.length} writes)`)
+    : `Confirmation required (${intents.length} writes)`;
+  const titlePlain = `${sensitive ? 'Strong confirmation required' : 'Confirmation required'} (${intents.length} writes)`;
+
+  return drawCard(title, titlePlain, purpose, rows, border);
+}
+
+/**
+ * Draw the card frame — border, title, wrapped purpose, body rows — shared by
+ * the single-write and batch cards. Same box math either way; only the rows
+ * (and whether they are field pairs or free text) differ between callers.
+ */
+function drawCard(
+  title: string,
+  titlePlain: string,
+  purpose: string | undefined,
+  rows: string[],
+  border: (s: string) => string,
+): string {
+  // Purpose sentence: bold and above the rows so it reads first.
+  const purposeLines = purpose?.trim() ? wrap(purpose.trim(), 64).map((l) => bold(l)) : [];
+
   const contentWidth = Math.max(
-    ...cells.map((c) => visibleWidth(c)),
-    ...(intent.purpose ? wrap(intent.purpose.trim(), 64).map(visibleWidth) : [0]),
+    ...rows.map(visibleWidth),
+    ...purposeLines.map(visibleWidth),
     visibleWidth(titlePlain) + 2,
   );
 
   const hRule = '─';
+  const headerPlain =
+    '┌─ ' + titlePlain + ' ' + hRule.repeat(Math.max(1, contentWidth - visibleWidth(titlePlain))) + '┐';
   const top =
     border('┌─ ') +
     title +
     border(' ' + hRule.repeat(Math.max(1, contentWidth - visibleWidth(titlePlain))) + '┐');
-  const bodyWidth = visibleWidth('┌─ ' + titlePlain + ' ' + hRule.repeat(Math.max(1, contentWidth - visibleWidth(titlePlain))) + '┐') - 4;
-  const bot = border('└' + hRule.repeat(visibleWidth('┌─ ' + titlePlain + ' ' + hRule.repeat(Math.max(1, contentWidth - visibleWidth(titlePlain))) + '┐') - 2) + '┘');
+  const bodyWidth = visibleWidth(headerPlain) - 4;
+  const bot = border('└' + hRule.repeat(visibleWidth(headerPlain) - 2) + '┘');
 
   const lines: string[] = [];
   for (const line of purposeLines) lines.push(padBorder(line, bodyWidth, border));
   if (purposeLines.length > 0) lines.push(padBorder('', bodyWidth, border));
-  for (const cell of cells) lines.push(padBorder(cell, bodyWidth, border));
+  for (const row of rows) lines.push(padBorder(row, bodyWidth, border));
 
   return [top, ...lines, bot].join('\n');
 }

@@ -133,6 +133,58 @@ here, and it does not change what you do.
 A refusal comes back as plain text saying what happened — the user declined, or
 they typed a correction instead. If there is a correction, act on it.
 
+### Batching writes
+
+When you have **multiple values to fill on the same stable page**, use
+\`browser_batch\` to submit them with one approval. Only \`fill\`, \`type\`,
+\`select\`, \`clear\`, and \`upload\` can be batched — these are the verbs proven
+not to restructure the page mid-batch.
+
+**When to batch:**
+- You just took a snapshot and have 5+ fields to fill.
+- The page is stable (no popups opening, no rows being added between writes).
+- Every target is a value-writing verb (fill/type/select/clear/upload).
+
+**When NOT to batch:**
+- Any item is a \`click\` — clicking explores the page and reshuffles refs.
+- A popup or dropdown opens mid-batch — refs will renumber.
+- You are unsure whether the page will stay stable.
+
+**How to batch:**
+1. Take \`["snapshot", "-i"]\` once.
+2. Identify every target and its value.
+3. Call \`browser_batch\` with all commands at once:
+   \`\`\`
+   {
+     "commands": [
+       ["fill", "@e22", "Value1"],
+       ["fill", "@e23", "Value2"],
+       ["fill", "@e24", "Value3"]
+     ],
+     "purpose": "Fill product details for 3 SKUs"
+   }
+   \`\`\`
+4. Do NOT re-snapshot between batch items — the batch runs on the refs you
+   already have.
+
+The first failure stops the batch with no rollback. After the batch completes (or
+fails), take a new snapshot to see the result.
+
+**Example — filling a table:**
+  \`\`\`
+  ["snapshot", "-i"]    // See the 10 rows
+  {
+    "commands": [
+      ["fill", "@e5", "100"],
+      ["fill", "@e6", "200"],
+      ["fill", "@e7", "150"],
+      // ... 7 more
+    ],
+    "purpose": "Set inventory for 10 SKUs"
+  }
+  ["snapshot", "-i"]    // Verify all 10 landed
+  \`\`\`
+
 ### Anything else is refused
 
 Commands outside the two lists above are refused, including arbitrary
