@@ -8,7 +8,15 @@ import type { OperationLog } from '../logging/operationLog.js';
 import type { Gate } from '../gate/gate.js';
 import { isAbortError } from '../agent/interrupt.js';
 import { renderVerdict } from './judge.js';
-import { BROWSER_TOOL_NAME, BROWSER_BATCH_TOOL_NAME, FINISH_TOOL_NAME, KNOWLEDGE_TOOL_NAME, TOOLS } from './tools.js';
+import {
+  BROWSER_TOOL_NAME,
+  BROWSER_BATCH_TOOL_NAME,
+  BROWSER_CHOOSE_TOOL_NAME,
+  FINISH_TOOL_NAME,
+  KNOWLEDGE_TOOL_NAME,
+  TOOLS,
+} from './tools.js';
+import type { ChooseSpec } from '../gate/gate.js';
 import { classify } from '../channel/verbs.js';
 import { annotateColumns, resolveColumns } from '../perception/columnLabels.js';
 import {
@@ -587,10 +595,83 @@ export class Kernel {
             continue;
           }
 
+          if (call.name === BROWSER_CHOOSE_TOOL_NAME) {
+            const parsed = parseBrowserChooseCall(call.rawArguments);
+            if (!parsed.ok) {
+              session.addToolResult(call.id, parsed.message);
+              continue;
+            }
+
+            const choosePurpose =
+              parsed.purpose || `choose ${parsed.spec.option} from ${parsed.spec.trigger}`;
+            this.deps.ui.onProgress(choosePurpose, ['choose', parsed.spec.option]);
+            trajectory.steps.push(choosePurpose);
+
+            // Arrival is captured once for the whole composite, before the
+            // dropdown opens — the same reason as the batch: what a later
+            // session has to recognise is where the agent stood, not the
+            // half-open dialog it passed through.
+            if (this.deps.memory?.offerRoute) {
+              const arrival = await this.captureArrival(signal);
+              if (arrival) {
+                trajectory.snapshotBeforeLastWrite = arrival.snapshot;
+                trajectory.urlBeforeLastWrite = arrival.url;
+              }
+            }
+
+            const outcome = await this.deps.gate.requestChoose(
+              parsed.spec,
+              parsed.purpose,
+              signal,
+            );
+
+            if (outcome.kind === 'ran') trajectory.writes++;
+
+            const chooseOk =
+              outcome.kind === 'ran' && (outcome.verdict == null || outcome.verdict.ok);
+            this.deps.ui.onProgressDone?.(chooseOk);
+
+            await this.record(
+              { command: ['choose', parsed.spec.trigger, parsed.spec.option], purpose: choosePurpose },
+              outcome,
+              instruction,
+              trajectory.knowledgeUsed,
+            );
+
+            // The composite's own snapshots have renumbered every ref the model
+            // was holding. The gate re-witnessed the page and returned it, so
+            // the result carries the refs to use next — but the model has to be
+            // told that the old ones are void, or it will reuse them.
+            session.addToolResult(
+              call.id,
+              outcome.kind === 'refused'
+                ? outcome.message
+                : [
+                    renderResult(outcome.result),
+                    outcome.verdict ? renderVerdict(outcome.verdict) : '',
+                  ]
+                    .filter(Boolean)
+                    .join('\n\n'),
+            );
+
+            if (outcome.kind === 'ran' && outcome.verdict?.ok === false) {
+              if (outcome.verdict.failure === 'intent') {
+                this.deps.ui.onNotice(
+                  `The page did not end up as approved: ${outcome.verdict.observed}.`,
+                  'warning',
+                );
+              }
+            }
+
+            continue;
+          }
+
           if (call.name !== BROWSER_TOOL_NAME) {
             session.addToolResult(
               call.id,
-              `There is no tool named "${call.name}". Use "${BROWSER_TOOL_NAME}", "${BROWSER_BATCH_TOOL_NAME}", "${KNOWLEDGE_TOOL_NAME}", or "${FINISH_TOOL_NAME}".`,
+              `There is no tool named "${call.name}". Use "${BROWSER_TOOL_NAME}", ` +
+                `"${BROWSER_BATCH_TOOL_NAME}", "${BROWSER_CHOOSE_TOOL_NAME}", ` +
+                `"${KNOWLEDGE_TOOL_NAME}", or "${FINISH_TOOL_NAME}".`,
             );
             continue;
           }
@@ -1109,6 +1190,49 @@ function parseBrowserBatchCall(raw: string): ParsedBrowserBatchCall {
   return {
     ok: true,
     commands: commands as ReadonlyArray<readonly string[]>,
+    ...(typeof purpose === 'string' && purpose.trim() ? { purpose: purpose.trim() } : {}),
+  };
+}
+
+type ParsedBrowserChooseCall =
+  | { ok: true; spec: ChooseSpec; purpose?: string }
+  | { ok: false; message: string };
+
+function parseBrowserChooseCall(raw: string): ParsedBrowserChooseCall {
+  let args: unknown;
+  try {
+    args = JSON.parse(raw || '{}');
+  } catch {
+    return { ok: false, message: 'Those arguments were not valid JSON. Send them again.' };
+  }
+
+  const trigger = (args as { trigger?: unknown }).trigger;
+  if (typeof trigger !== 'string' || !trigger.trim()) {
+    return {
+      ok: false,
+      message: '"trigger" must be the dropdown\'s ref from a snapshot, e.g. "@e56".',
+    };
+  }
+
+  const option = (args as { option?: unknown }).option;
+  if (typeof option !== 'string' || !option.trim()) {
+    return {
+      ok: false,
+      message: '"option" must be the visible text of the option to choose, e.g. "普货".',
+    };
+  }
+
+  const confirm = (args as { confirm?: unknown }).confirm;
+  const spec: ChooseSpec = {
+    trigger: trigger.trim(),
+    option: option.trim(),
+    ...(typeof confirm === 'string' && confirm.trim() ? { confirm: confirm.trim() } : {}),
+  };
+
+  const purpose = (args as { purpose?: unknown }).purpose;
+  return {
+    ok: true,
+    spec,
     ...(typeof purpose === 'string' && purpose.trim() ? { purpose: purpose.trim() } : {}),
   };
 }

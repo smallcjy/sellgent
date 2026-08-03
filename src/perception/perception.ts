@@ -42,6 +42,37 @@ export interface RefIdentity {
   column?: string;
 }
 
+/**
+ * What one element's state reads right now — the checkable part of a click.
+ *
+ * Exactly one field is populated, decided by role. Both are optional because
+ * "we could not read it" has to be distinguishable from a value: `checked:
+ * false` and "this element has no checked state" are different observations,
+ * and merging them would let the judge report a failure it did not see.
+ */
+export interface ElementState {
+  /** For checkbox, radio, switch. */
+  checked?: boolean;
+  /**
+   * `aria-expanded` on a dropdown trigger, parsed.
+   *
+   * Absent — rather than `false` — when the attribute is missing, which is the
+   * case on every plain button. "This element has no expanded state" and "it is
+   * collapsed" are different observations, and collapsing them would report an
+   * unchanged button as a failed click.
+   */
+  expanded?: boolean;
+}
+
+/** Roles whose state lives in `checked` rather than in `aria-expanded`. */
+const CHECKED_ROLES = new Set([
+  'checkbox',
+  'radio',
+  'switch',
+  'menuitemcheckbox',
+  'menuitemradio',
+]);
+
 /** One observation. `text` is verbatim browser output. */
 export interface Observation {
   /** The command that produced this, for the audit trail. */
@@ -129,6 +160,66 @@ export class Perception {
       const outcome = await this.channel.probe(['get', 'box', target], signal);
       if (outcome.kind === 'refused') return undefined;
       return parseBox(outcome.result.stdout);
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * One element's observable state, read without taking a snapshot.
+   *
+   * This is what makes a click checkable. `value` answers for the verbs that
+   * set a value; nothing answered for `click`, `check`, and `uncheck`, so the
+   * judge saw `attempted: false` and passed every one of them. Measured on one
+   * real run: 96 clicks, 0 verified — and upstream returns
+   * `{"success":true,"error":null}` for a click that landed on nothing, so
+   * "it exited 0" was the only evidence there was. That is INVARIANTS #9.
+   *
+   * **A snapshot is deliberately not used here.** Taking one rebinds every
+   * `@eN` to document order (measured: after `snapshot`, a held `@e5` addressed
+   * a newly-prepended row rather than the element it was chosen for). A check
+   * that invalidated the refs around it would break the batch it is meant to
+   * protect. Per-element reads leave numbering alone.
+   *
+   * One probe per call, picked by role:
+   *   checkbox / radio / switch  → `is checked`      → `checked`
+   *   everything else            → `get attr aria-expanded` → `expanded`
+   *
+   * Returns undefined when nothing could be read — a plain button carries no
+   * state, and a click that navigated away leaves nothing to read at all. Both
+   * are "we could not look", which the judge must treat as unverified rather
+   * than as failure. Same rule as `value` and `box`.
+   */
+  async state(
+    target: string,
+    role: string | undefined,
+    signal?: AbortSignal,
+  ): Promise<ElementState | undefined> {
+    if (!/^@?e\d+$/.test(target.trim())) return undefined;
+
+    const checkedRole = CHECKED_ROLES.has((role ?? '').toLowerCase());
+    const command = checkedRole
+      ? ['is', 'checked', target]
+      : ['get', 'attr', target, 'aria-expanded'];
+
+    try {
+      const outcome = await this.channel.probe(command, signal);
+      if (outcome.kind === 'refused') return undefined;
+      if (outcome.result.exitCode !== 0 && outcome.result.exitCode !== null) {
+        return undefined;
+      }
+
+      if (checkedRole) {
+        const checked = parseChecked(outcome.result.stdout);
+        return checked === undefined ? undefined : { checked };
+      }
+
+      // `aria-expanded` is absent on plain buttons, and absent has to read as
+      // "nothing to judge" rather than as `false` — otherwise every button on
+      // the page reports an unchanged state and gets called a failure.
+      const expanded = extractValue(outcome.result.stdout);
+      if (expanded !== 'true' && expanded !== 'false') return undefined;
+      return { expanded: expanded === 'true' };
     } catch {
       return undefined;
     }
@@ -313,6 +404,27 @@ function extractValue(stdout: string): string {
   }
 
   return text;
+}
+
+/**
+ * Pull the boolean out of an `is checked` envelope.
+ *
+ * Undefined for anything that is not a boolean, including a missing key. The
+ * caller treats that as "we could not look", which is not the same observation
+ * as `false` — a checkbox that reads false did answer, and one whose state
+ * could not be read did not. Merging them would let an unreadable probe report
+ * a click as having failed to toggle anything.
+ */
+function parseChecked(stdout: string): boolean | undefined {
+  const text = stdout.trim();
+  if (!text) return undefined;
+  try {
+    const parsed = JSON.parse(text) as { data?: { checked?: unknown } };
+    const checked = parsed?.data?.checked;
+    return typeof checked === 'boolean' ? checked : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /**

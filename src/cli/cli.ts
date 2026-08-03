@@ -119,6 +119,20 @@ export class Cli {
   private readonly spinner = new Spinner();
   /** Whether this turn already streamed text, so we don't print it twice. */
   private streamed = false;
+  /**
+   * Whether the cursor is currently sitting at the end of a streamed text line.
+   *
+   * Distinct from `streamed`, which is true for the rest of the turn once any
+   * prose has arrived. A turn is not one text block: the model says something,
+   * calls a tool, then says something else. The spinner restarts after every
+   * tool call, and if the second block's first delta doesn't stop it, the
+   * spinner keeps writing `\r ⠋ Working…` over the prose every 80ms — which is
+   * how a paragraph turns into ` ⠏ Working…BLOCK2-deltaie `.
+   *
+   * Reset by anything that ends the block (tool call, notice, turn start), so
+   * each block stops the spinner and prints its own attribution.
+   */
+  private inTextBlock = false;
   /** Cancels the running turn. Rebuilt per turn so no stale signal leaks. */
   private controller: AbortController | null = null;
   /** Lines typed this session, appended on exit. */
@@ -188,16 +202,21 @@ export class Cli {
     const isTTY = Boolean(stdout.isTTY);
     return {
       onTextDelta: (delta) => {
-        if (!this.streamed) {
-          this.spinner.stop();
+        // Unconditional, not guarded by the flag below: text and a spinner must
+        // never share a line, and `stop()` is a no-op when nothing is running.
+        // Structure, not bookkeeping.
+        this.spinner.stop();
+        if (!this.inTextBlock) {
           this.lastProgressText = null;
           stdout.write('\n' + bold(cyan('Assistant')) + dim(' › '));
+          this.inTextBlock = true;
           this.streamed = true;
         }
         stdout.write(delta);
       },
       onProgress: (purpose, command) => {
         this.spinner.stop();
+        this.inTextBlock = false;
         this.lastProgressText = null;
         const text = `${purpose}${dim(`  ${command[0]}`)}`;
         // console.log adds a trailing \n, so the spinner starts on the line below.
@@ -218,6 +237,7 @@ export class Cli {
       },
       onNotice: (message, kind = 'info') => {
         this.spinner.stop();
+        this.inTextBlock = false;
         this.lastProgressText = null;
         const line = renderNotice(message, kind);
         console.log(line);
@@ -386,6 +406,7 @@ export class Cli {
         ctrlC.running = true;
         this.controller = new AbortController();
         this.streamed = false;
+        this.inTextBlock = false;
         this.spinner.start();
         try {
           const result = await kernel.runTurn(
@@ -395,7 +416,10 @@ export class Cli {
             templateContext,
           );
           this.spinner.stop();
-          if (this.streamed) stdout.write('\n');
+          // Only a text block leaves the cursor mid-line. After a tool call the
+          // spinner has already cleared its line and parked at column 0, so the
+          // turn-level `streamed` would add a blank line here for nothing.
+          if (this.inTextBlock) stdout.write('\n');
           this.report(result.stopReason, result.summary);
         } finally {
           this.spinner.stop();

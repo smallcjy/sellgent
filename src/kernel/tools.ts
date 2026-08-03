@@ -17,6 +17,28 @@ import type { ChatCompletionTool } from 'openai/resources/chat/completions';
 export const BROWSER_TOOL_NAME = 'browser';
 /** Batch of browser writes, approved with one card. */
 export const BROWSER_BATCH_TOOL_NAME = 'browser_batch';
+/**
+ * Pick an option out of a dropdown, as one action.
+ *
+ * The fourth tool, and the argument for it is the same one that admitted
+ * `knowledge`: it is O(1), not O(N). This does not wrap a browser capability —
+ * there is no `choose` verb upstream — it wraps a *shape of interaction* that
+ * recurs on every page ever built: click something open, read what appeared,
+ * click one of them, sometimes confirm. That shape does not multiply as the
+ * browser gains features, so it costs one tool once.
+ *
+ * Why it cannot be left to the model: the option's ref does not exist until the
+ * dropdown is open. So the model has to snapshot to learn it — and a snapshot is
+ * the one operation measured to renumber every ref it is holding. Four
+ * round-trips per selection, and the refs for the next row invalidated by the
+ * third. Measured on one real run: 96 clicks, most of them in exactly this
+ * pattern, 23.0s of latency each before the click even dispatched.
+ *
+ * Inside this tool the same snapshots still happen — they just happen in our
+ * code, between the two clicks, where they cost no model round-trip and no
+ * refs the model was relying on.
+ */
+export const BROWSER_CHOOSE_TOOL_NAME = 'browser_choose';
 /** Ends the turn with an answer for the user. */
 export const FINISH_TOOL_NAME = 'finish';
 /**
@@ -100,6 +122,49 @@ export const TOOLS: ChatCompletionTool[] = [
           },
         },
         required: ['commands'],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: BROWSER_CHOOSE_TOOL_NAME,
+      description:
+        'Choose an option from a dropdown, in one call. Give the dropdown\'s own ref and the ' +
+        'option as the text it shows on the page; if the dropdown is a modal that needs a ' +
+        'confirm button, name that too. The runtime opens the dropdown, finds the option, ' +
+        'clicks it, confirms, and returns a fresh snapshot — you do not snapshot in between. ' +
+        'Use this instead of click → snapshot → click → snapshot whenever you are picking a ' +
+        'listed option. Do not use it to open a menu you only want to look at: use `browser` ' +
+        'with ["click", ...] for that.',
+      parameters: {
+        type: 'object',
+        properties: {
+          trigger: {
+            type: 'string',
+            description:
+              "The dropdown's own element reference, from a snapshot. Example: \"@e56\".",
+          },
+          option: {
+            type: 'string',
+            description:
+              'The option to choose, exactly as the page shows it. Example: "普货". Not a ref — ' +
+              'the option does not exist until the dropdown opens.',
+          },
+          confirm: {
+            type: 'string',
+            description:
+              'Only for a dropdown that opens a dialog: the confirm button\'s visible text, ' +
+              'e.g. "确定". Leave this out when picking the option commits it directly.',
+          },
+          purpose: {
+            type: 'string',
+            description:
+              'One short line on what this selection is for. Shown to the user on the card.',
+          },
+        },
+        required: ['trigger', 'option'],
         additionalProperties: false,
       },
     },

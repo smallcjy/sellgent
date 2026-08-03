@@ -12,8 +12,8 @@ import {
   type ConfirmStrength,
 } from './confirmation.js';
 import { judge, type Verdict } from '../kernel/judge.js';
-import { readbackTarget } from './readback.js';
-import { classifySensitivity } from './sensitivity.js';
+import { readbackTarget, readbackState } from './readback.js';
+import { classifySensitivity, type SensitivityReason } from './sensitivity.js';
 import { validateElementType, findNearbyTextboxes } from './elementTypeValidation.js';
 import { RefWitness, checkRefFreshness } from './refFreshness.js';
 
@@ -54,6 +54,35 @@ export interface GateDeps {
   onCorrection?: (correction: string, proposed: string) => void;
   /** Initial permission level. Mutable; switchable at runtime. */
   permissionLevel: PermissionLevel;
+}
+
+/**
+ * One custom-dropdown selection, named the way a person would name it.
+ *
+ * The model supplies the trigger's ref and the option's *visible text* — not the
+ * option's ref, because that ref does not exist yet. The options are rendered by
+ * the click on the trigger, so any ref the model could name for them would come
+ * from a snapshot taken before they were on the page.
+ *
+ * That is what makes this a composite rather than three tool calls: the middle
+ * address is only knowable between the first click and the second, which is
+ * inside the sequence. Measured on the run this came from, that shape cost four
+ * model round-trips per row — click, snapshot, click, snapshot — and stages 4
+ * through 6 of the template are made of almost nothing else.
+ */
+export interface ChooseSpec {
+  /** The dropdown's own ref, from a snapshot the model has read: `@e56`. */
+  trigger: string;
+  /** The option's visible text, e.g. `普货`. Resolved after the dropdown opens. */
+  option: string;
+  /**
+   * A confirm button's visible text, for dropdowns that live in a modal.
+   *
+   * Absent for a plain dropdown, where picking the option commits it. Resolved
+   * by name like the option, and for the same reason — the dialog's buttons are
+   * not on the page until it opens.
+   */
+  confirm?: string;
 }
 
 export class Gate {
@@ -373,6 +402,9 @@ export class Gate {
 
     const intent = probeResult.intent;
     const sensitivity = intent.sensitivity!;
+    // The target's role, resolved once during the probe above. It decides
+    // whether this write has a readable state at all — see `readbackState`.
+    const role = probeResult.role;
 
     // Decide whether to ask, based on permission level and sensitivity.
     const decision = this.decide(sensitivity.level);
@@ -443,6 +475,21 @@ export class Gate {
       ...(sensitivity.reason ? { sensitivityReason: sensitivity.reason } : {}),
     });
 
+    // The target's own state, read immediately before the write.
+    //
+    // This is the click-family counterpart to `intent.before`, and it is read
+    // here rather than in `probeForIntent` so it describes the page as it stands
+    // at the moment of execution — the card may have sat on screen for a while.
+    //
+    // Two probes at most, and only for a stateful control: see
+    // `readbackState`. A plain button reads nothing and costs nothing.
+    const stateBefore = await readbackState(
+      this.perception,
+      command,
+      probeResult.role,
+      signal,
+    );
+
     const outcome = await this.channel.write(command, credential, signal);
 
     // Look at the page before reporting. A write that exits 0 has only told us
@@ -453,14 +500,387 @@ export class Gate {
     if (outcome.kind === 'refused') return outcome;
 
     const readback = await readbackTarget(this.perception, command, signal);
+
+    // The same state, read again. A click that reported success and moved
+    // nothing shows up as two identical readings — which is the one failure
+    // upstream cannot report: `fill` into a removed node and `click` that
+    // missed both come back `{"success":true,"error":null}`.
+    const stateAfter = stateBefore.attempted
+      ? await readbackState(this.perception, command, probeResult.role, signal)
+      : stateBefore;
+
+    // Judgeable only when *both* sides were read. A click that navigated away
+    // leaves nothing to read afterward, and "we could not look again" is not
+    // evidence the click failed — same fail-open rule as `value` and `box`.
+    const stateChange =
+      stateBefore.attempted && stateAfter.attempted
+        ? {
+            attempted: true,
+            ...(probeResult.role ? { role: probeResult.role } : {}),
+            before: stateBefore.state,
+            after: stateAfter.state,
+          }
+        : { attempted: false };
+
     const verdict = judge(
       command,
       outcome.result,
       { target: intent.targetLabel, before: intent.before, after: intent.after },
       readback,
+      stateChange,
     );
 
     return { ...outcome, verdict };
+  }
+
+  /**
+   * Choose an option from a custom dropdown: open it, pick by name, confirm.
+   *
+   * One model round-trip for what was four. The shape it replaces was measured
+   * on a real run: `click` trigger → `snapshot` → `click` option → `snapshot`,
+   * repeated per row, and `snapshot → click` alone averaged 23.0s across 72
+   * occurrences. Stage 8 of the AliExpress template is ten rows of exactly this.
+   *
+   * **Why this cannot be two model calls.** The option's ref does not exist
+   * until the dropdown is open, so the model cannot name it in the same
+   * response that opens it. That is not a limitation of the tool surface — it is
+   * the page. Which is why the snapshots here happen *inside* our code, where
+   * they cost one command each, instead of between model turns, where each one
+   * costs a full round-trip plus the context of a 21 KB snapshot.
+   *
+   * **The invariants are untouched, and the reason is the same as the batch
+   * card's:** one human decision releases N credentials, but each click still
+   * gets its own credential, bound to its own target and its own page state at
+   * issue time, void after one use. #1, #2, #3, #4 hold per click.
+   *
+   * **The option is addressed by name, and the address proves itself.** The
+   * model says "普货"; this resolves it against the open dropdown and requires
+   * exactly one match. Zero or several is a refusal, not a guess — an address
+   * that cannot verify itself is the thing `refFreshness` exists to catch, and
+   * inventing one here would walk around that check rather than satisfy it.
+   *
+   * **Refs are renumbered when this returns**, because the internal snapshots
+   * rebind every `@eN` to document order (measured against agent-browser 0.31.1:
+   * after `snapshot`, a held `@e5` addressed a freshly-prepended row rather than
+   * the element it was chosen for). So the fresh snapshot is re-witnessed here
+   * and handed back as the result — the model gets usable refs without paying
+   * for another look, and `RefWitness` agrees with what it was handed.
+   *
+   * First failure stops the sequence and nothing is rolled back, matching
+   * `requestBatchWrite` and PRODUCT.md's `intent` failure class.
+   */
+  async requestChoose(
+    spec: ChooseSpec,
+    purpose: string | undefined,
+    signal?: AbortSignal,
+  ): Promise<ChannelOutcome> {
+    const trigger = spec.trigger.trim();
+    if (!/^@?e\d+$/.test(trigger)) {
+      return {
+        kind: 'refused',
+        message:
+          `"${spec.trigger}" is not an element reference. Pass the dropdown's own ` +
+          `ref from a snapshot, e.g. {"trigger":"@e56","option":"普货"}.`,
+      };
+    }
+    if (!spec.option.trim()) {
+      return {
+        kind: 'refused',
+        message: 'Pass the option to choose as the text it shows on the page.',
+      };
+    }
+
+    // What the trigger is, for the card and for sensitivity. `click` is outside
+    // the freshness check by design (see refFreshness.ts: clicking is how a page
+    // is explored, and gating it made dropdowns unreachable), so this is a
+    // description, not a gate.
+    const description = await this.perception.describe(trigger, signal);
+    const triggerLabel = description?.label ?? trigger;
+
+    // Both halves are classified: a trigger reading "操作" with an option
+    // reading "删除" is a deletion, and only the option says so.
+    const triggerSensitivity = classifySensitivity({
+      verb: 'click',
+      args: ['click', trigger],
+      targetLabel: triggerLabel,
+    });
+    const optionSensitivity = classifySensitivity({
+      verb: 'click',
+      args: ['click', spec.option],
+      targetLabel: spec.option,
+    });
+    const sensitivity =
+      triggerSensitivity.level === 'sensitive' ? triggerSensitivity : optionSensitivity;
+
+    const intent: WriteIntent = {
+      verb: 'choose',
+      args: ['choose', trigger, spec.option],
+      targetLabel: triggerLabel,
+      before: description?.label ?? null,
+      after: spec.option,
+      purpose,
+      sensitivity,
+    };
+
+    const decision = this.decide(sensitivity.level);
+    let approvalMode: ApprovalMode = 'auto';
+
+    if (decision.ask) {
+      approvalMode = 'human';
+      this.onBeforeAsk();
+      const result = await askConfirmation(intent, this.ask, decision.strength!);
+      if (result.decision !== 'approved') {
+        if (result.correction) {
+          this.onCorrection(result.correction, cardSummary(intent));
+        }
+        const correction = result.correction
+          ? ` The user typed: "${result.correction}"`
+          : '';
+        return {
+          kind: 'refused',
+          reason: 'not_approved',
+          message:
+            'The user did not approve this change, so the page was not touched. ' +
+            (correction
+              ? `${correction} — take that as an instruction.`
+              : 'Ask them what to do instead, or propose a different action.'),
+        };
+      }
+    } else {
+      this.onAutoApproved(`choose ${triggerLabel} → ${spec.option}`);
+    }
+
+    const steps: string[] = [];
+
+    // (1) Open the dropdown. Its own credential, and its own verification: the
+    // trigger's `aria-expanded` should have moved. A trigger that reports
+    // success and stays closed is the silent failure step 2 added — upstream
+    // answers `{"success":true,"error":null}` either way.
+    const opened = await this.clickStep(
+      ['click', trigger],
+      triggerLabel,
+      spec.option,
+      approvalMode,
+      sensitivity,
+      description?.role,
+      signal,
+    );
+    steps.push(`open ${triggerLabel}`);
+    if (opened.kind === 'refused') return this.chooseFailed(steps, opened.message, signal);
+    if (opened.verdict && !opened.verdict.ok) {
+      return this.chooseFailed(steps, opened.verdict.observed, signal);
+    }
+
+    // (2) Resolve the option against the now-open dropdown. This is the
+    // snapshot that would otherwise have been a model round-trip.
+    const option = await this.resolveByName(spec.option, signal);
+    if (!option.ok) return this.chooseFailed(steps, option.reason, signal);
+
+    const picked = await this.clickStep(
+      ['click', `@${option.ref}`],
+      `option "${option.name}"`,
+      spec.option,
+      approvalMode,
+      sensitivity,
+      option.role,
+      signal,
+    );
+    steps.push(`pick ${option.name}`);
+    if (picked.kind === 'refused') return this.chooseFailed(steps, picked.message, signal);
+
+    // (3) The confirm button, when the dropdown is a modal. Resolved the same
+    // way and for the same reason: it did not exist until the dialog opened.
+    if (spec.confirm?.trim()) {
+      const confirm = await this.resolveByName(spec.confirm, signal);
+      if (!confirm.ok) return this.chooseFailed(steps, confirm.reason, signal);
+
+      const confirmed = await this.clickStep(
+        ['click', `@${confirm.ref}`],
+        `button "${confirm.name}"`,
+        spec.confirm,
+        approvalMode,
+        sensitivity,
+        confirm.role,
+        signal,
+      );
+      steps.push(`confirm ${confirm.name}`);
+      if (confirmed.kind === 'refused') {
+        return this.chooseFailed(steps, confirmed.message, signal);
+      }
+    }
+
+    // The page as it stands now, re-witnessed so the witness agrees with the
+    // refs the model is about to be handed. This is the observation the model
+    // judges the result by — it is why no separate readback is attempted on the
+    // trigger, whose ref the internal snapshots have already renumbered.
+    const fresh = await this.freshSnapshot(signal);
+
+    return {
+      kind: 'ran',
+      verbClass: 'write',
+      result: {
+        exitCode: 0,
+        stdout: [`✓ ${steps.join(' → ')}`, '', fresh].filter(Boolean).join('\n'),
+        stderr: '',
+      },
+      audit: {
+        credentialId: '(composite)',
+        columnVerified: false,
+        before: triggerLabel,
+        after: spec.option,
+        approvalMode,
+        permissionLevel: this.permissionLevel,
+        sensitivity: sensitivity.level,
+        ...(sensitivity.reason ? { sensitivityReason: sensitivity.reason } : {}),
+      },
+      verdict: {
+        ok: true,
+        observed: `${steps.join(', ')} — the snapshot below is the page as it now stands`,
+      },
+    };
+  }
+
+  /**
+   * One click inside a composite: its own credential, its own state check.
+   *
+   * Separate from `requestWrite` because the card was already answered for the
+   * whole sequence. Everything downstream of the card is identical — credential
+   * per click, bound to that click's target and the page digest at issue time,
+   * consumed once, then verified against the control's own state.
+   */
+  private async clickStep(
+    command: readonly string[],
+    boundTarget: string,
+    approvedValue: string,
+    approvalMode: ApprovalMode,
+    sensitivity: { level: 'ordinary' | 'sensitive'; reason?: SensitivityReason },
+    role: string | undefined,
+    signal?: AbortSignal,
+  ): Promise<ChannelOutcome> {
+    const credential = createCredential({
+      target: boundTarget,
+      pageDigest: await this.getPageDigest(signal),
+      before: null,
+      after: approvedValue,
+      approvalMode,
+      permissionLevel: this.permissionLevel,
+      sensitivity: sensitivity.level,
+      ...(sensitivity.reason ? { sensitivityReason: sensitivity.reason } : {}),
+    });
+
+    const stateBefore = await readbackState(this.perception, command, role, signal);
+    const outcome = await this.channel.write(command, credential, signal);
+    if (outcome.kind === 'refused') return outcome;
+
+    const stateAfter = stateBefore.attempted
+      ? await readbackState(this.perception, command, role, signal)
+      : stateBefore;
+
+    const verdict = judge(command, outcome.result, undefined, undefined, {
+      attempted: stateBefore.attempted && stateAfter.attempted,
+      ...(role ? { role } : {}),
+      ...(stateBefore.state ? { before: stateBefore.state } : {}),
+      ...(stateAfter.state ? { after: stateAfter.state } : {}),
+    });
+
+    return { ...outcome, verdict };
+  }
+
+  /**
+   * Find one element by the name it shows, and require it to be the only one.
+   *
+   * The self-verifying half of "the model names, code addresses". A name that
+   * matches nothing, or matches several, is refused — because the alternative is
+   * picking one and being right by luck, which is how a price lands in the wrong
+   * country's column. `count === 1` is the same judgement the address derivation
+   * uses, applied to a name instead of a position.
+   *
+   * Whitespace is normalised before comparing: the real page renders 「确 定」
+   * with a space inside it, and a check that failed on that would refuse the
+   * confirm button on every modal.
+   */
+  private async resolveByName(
+    name: string,
+    signal?: AbortSignal,
+  ): Promise<
+    | { ok: true; ref: string; name: string; role: string }
+    | { ok: false; reason: string }
+  > {
+    const wanted = squash(name);
+    const refs = await this.perception.refMap(signal);
+    if (refs.size === 0) {
+      return { ok: false, reason: 'The page could not be read after opening the dropdown.' };
+    }
+
+    const hits = [...refs].filter(([, id]) => squash(id.name) === wanted);
+
+    if (hits.length === 1) {
+      const [ref, id] = hits[0]!;
+      return { ok: true, ref, name: id.name, role: id.role };
+    }
+
+    if (hits.length === 0) {
+      const names = [...refs]
+        .map(([, id]) => id.name)
+        .filter((n) => n.trim())
+        .slice(0, 12);
+      return {
+        ok: false,
+        reason:
+          `Nothing on the page reads "${name}". What is showing: ` +
+          `${names.join(', ') || '(no named elements)'}. ` +
+          `Take ["snapshot","-i"] and choose from what is actually there.`,
+      };
+    }
+
+    return {
+      ok: false,
+      reason:
+        `"${name}" matches ${hits.length} elements, so there is no way to tell which ` +
+        `one you meant. Take ["snapshot","-i"] and click the one you want by its ref.`,
+    };
+  }
+
+  /**
+   * Report a composite that stopped partway, with the page as it now stands.
+   *
+   * The steps that did run are named, because the page is in whatever state
+   * they left it and the model has to reason from there rather than assume
+   * nothing happened. No rollback: PRODUCT.md's `intent` class says a page that
+   * moved somewhere unapproved is the user's call, not ours to undo.
+   */
+  private async chooseFailed(
+    steps: readonly string[],
+    reason: string,
+    signal?: AbortSignal,
+  ): Promise<ChannelOutcome> {
+    const done = steps.length > 0 ? `Completed: ${steps.join(' → ')}. ` : '';
+    const fresh = await this.freshSnapshot(signal);
+    return {
+      kind: 'refused',
+      reason: 'choose_failed',
+      message:
+        `${done}The sequence stopped: ${reason}` +
+        (fresh ? `\n\nThe page as it now stands:\n${fresh}` : ''),
+    };
+  }
+
+  /**
+   * A snapshot taken for the model, with the witness updated to match.
+   *
+   * Both halves matter. The model needs refs it can use, and `RefWitness` has to
+   * hold the same sighting or the next write is checked against a page nobody
+   * looked at. Returns '' when the page cannot be read — the caller's message is
+   * still true without it.
+   */
+  private async freshSnapshot(signal?: AbortSignal): Promise<string> {
+    try {
+      const observation = await this.perception.structure(signal);
+      await this.witnessPage(signal);
+      return observation.text.trim();
+    } catch {
+      return '';
+    }
   }
 
   /**
@@ -506,7 +926,7 @@ export class Gate {
     purpose: string | undefined,
     signal?: AbortSignal,
   ): Promise<
-    | { ok: true; intent: WriteIntent }
+    | { ok: true; intent: WriteIntent; role?: string }
     | { ok: false; reason: string }
   > {
     // Read the field's current value before asking. Two things depend on it:
@@ -534,6 +954,10 @@ export class Gate {
 
     return {
       ok: true,
+      // The role rides along so the caller can read the target's *state* before
+      // the write. `describe` already resolved it, so this costs nothing; asking
+      // again after the write would be asking about a page that has moved.
+      ...(description?.role ? { role: description.role } : {}),
       intent: {
         verb: command[0]!,
         args: command,
@@ -618,6 +1042,21 @@ export class Gate {
 function display(value: unknown): string {
   const text = String(value);
   return text.trim() === '' ? '(empty)' : text;
+}
+
+/**
+ * Collapse whitespace and case, for comparing a name the model typed against a
+ * name the page renders.
+ *
+ * The real page renders its confirm button as 「确 定」 — two characters with a
+ * space between them, which is a typographic convention, not part of the label.
+ * A model asked to name that button will write 「确定」, and an exact comparison
+ * would refuse the confirm on every modal. Inner whitespace goes entirely rather
+ * than being folded to one space, because CJK labels carry no word boundaries
+ * for a single space to mean anything.
+ */
+function squash(name: string): string {
+  return name.replace(/\s+/g, '').toLowerCase();
 }
 
 /**

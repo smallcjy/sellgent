@@ -170,6 +170,49 @@ not to restructure the page mid-batch.
 The first failure stops the batch with no rollback. After the batch completes (or
 fails), take a new snapshot to see the result.
 
+### Choosing from a dropdown
+
+When you need to **pick an option from a custom dropdown**, use \`browser_choose\`
+instead of click → snapshot → click → snapshot. The option's ref does not exist
+until the dropdown opens, so the normal flow costs four model round-trips per
+selection. \`browser_choose\` collapses that into one: you name the option by its
+visible text, and the runtime opens the dropdown, finds it, clicks it, and
+confirms.
+
+**When to use \`browser_choose\`:**
+- Picking a listed option from a custom dropdown (div-based, not native \`<select>\`).
+- The option is identified by the text it shows, e.g. "普货" or "Russia".
+- The dropdown may require a confirm button after selection (modal style).
+
+**When NOT to use \`browser_choose\`:**
+- Native \`<select>\` elements — use \`["select", "@eN", "value"]\` for those.
+- You only want to open a menu to see what's in it — use \`["click", ...]\` for that.
+- The "option" is actually a checkbox or toggle inside the dropdown — click it directly.
+
+**How to use it:**
+1. Take \`["snapshot", "-i"]\` to see the dropdown trigger.
+2. Call \`browser_choose\` with the trigger's ref and the option's visible text:
+   \`\`\`
+   {
+     "trigger": "@e56",
+     "option": "普货",
+     "purpose": "Set logistics attribute to 普货"
+   }
+   \`\`\`
+3. For modal dropdowns that need a confirm button, add \`"confirm": "确定"\`.
+4. The tool returns a fresh snapshot with updated refs — use them for the next action.
+
+**Example — filling a dropdown per row:**
+  \`\`\`
+  ["snapshot", "-i"]                          // See the table
+  { "trigger": "@e12", "option": "普货" }     // Row 1
+  { "trigger": "@e23", "option": "普货" }     // Row 2 (refs from the returned snapshot)
+  { "trigger": "@e34", "option": "普货" }     // Row 3
+  \`\`\`
+
+The refs are renumbered by the internal snapshots, so always use the snapshot
+each call returns for addressing the next one.
+
 **Example — filling a table:**
   \`\`\`
   ["snapshot", "-i"]    // See the 10 rows

@@ -50,12 +50,19 @@ export interface WriteClaim {
  * cases are deliberately not merged: "we looked and it is empty" is an
  * execution failure, while "we could not look" is not a failure at all, only
  * an unverified success. Reporting the second as the first would invent bugs.
+ *
+ * `stateChange` is the same idea for the verbs that set no value: a control's
+ * observable state on both sides of a `click`. It exists because the upstream
+ * browser reports `{"success":true,"error":null}` for a write that landed
+ * nowhere — measured, not inferred — so for clicks, exit 0 was the *only*
+ * evidence and INVARIANTS #9 was unmet on every one of them.
  */
 export function judge(
   command: readonly string[],
   result: ChannelResult,
   claim?: WriteClaim,
   readback?: { attempted: boolean; value?: unknown },
+  stateChange?: StateChange,
 ): Verdict {
   const failed = result.exitCode !== 0 && result.exitCode !== null;
   const text = `${result.stdout}\n${result.stderr}`;
@@ -70,7 +77,131 @@ export function judge(
     return judgeReadback(command, claim, readback.value);
   }
 
+  // No value to compare, but a control state that can be. Only reached for the
+  // click family on a stateful control — see `readbackState`.
+  if (stateChange?.attempted) {
+    return judgeStateChange(command, stateChange);
+  }
+
   return { ok: true, observed: firstLine(text) || 'the command reported success' };
+}
+
+/**
+ * A control's observable state before and after a click-family verb.
+ *
+ * `attempted` is false whenever this cannot decide anything: the verb has no
+ * state to read, the target is not a stateful control, or either probe failed.
+ * The two states are only ever compared when both were actually read.
+ */
+/**
+ * What a click-family verb can be judged on: one control's readable state.
+ *
+ * Only the two dimensions a per-element probe can answer without snapshotting —
+ * `is checked` and `aria-expanded`. Both optional, because "this element has no
+ * checked state" and `checked: false` are different observations and merging
+ * them would let a failure be reported that was never seen.
+ */
+export type ClickableState = { checked?: boolean; expanded?: boolean };
+
+export interface StateChange {
+  attempted: boolean;
+  /** The role that made this judgeable, for the message. */
+  role?: string;
+  before?: ClickableState;
+  after?: ClickableState;
+}
+
+/**
+ * Did the click do anything to the control it targeted?
+ *
+ * Three outcomes, and the middle one is the one exit 0 cannot reveal:
+ *
+ *   state changed          → it landed.
+ *   state identical        → the click was accepted and ignored. **execution.**
+ *   `check`/`uncheck` off  → the verb names the state it wanted; it is not that.
+ *
+ * Deliberately narrow. This runs only on roles that carry state a click is
+ * *supposed* to move (checkbox, radio, switch, combobox, a control with
+ * `aria-expanded`). A click on a plain button changes the page somewhere else —
+ * opening a dialog, submitting a form — and nothing about the button itself is
+ * evidence either way, so it stays unverified rather than being called a
+ * failure. Manufacturing failures out of verbs that worked is the specific
+ * mistake this file's header warns about.
+ */
+function judgeStateChange(
+  command: readonly string[],
+  change: StateChange,
+): Verdict {
+  const verb = command[0]!;
+  const target = command[1] ?? 'the target';
+  const before = change.before ?? {};
+  const after = change.after ?? {};
+
+  // `check` and `uncheck` name the state they want, so they are judged against
+  // it rather than against "something moved". A `check` on an already-checked
+  // box is a no-op that correctly ends up checked — the page is as asked.
+  if (verb === 'check' || verb === 'uncheck') {
+    const want = verb === 'check';
+    if (after.checked === undefined) {
+      return { ok: true, observed: `${target} was ${verb}ed; its state could not be read back` };
+    }
+    if (after.checked === want) {
+      return { ok: true, observed: `${target} is now ${want ? 'checked' : 'unchecked'}, as approved` };
+    }
+    return {
+      ok: false,
+      failure: 'execution',
+      observed:
+        `The command reported success, but ${target} is still ` +
+        `${after.checked ? 'checked' : 'unchecked'} instead of ${want ? 'checked' : 'unchecked'}`,
+      nextStep:
+        'The page accepted the command and ignored it. The control may be ' +
+        'disabled, covered by an overlay, or driven by a label elsewhere. ' +
+        'Snapshot the area and look for what actually toggles it; do not resend.',
+    };
+  }
+
+  if (sameState(before, after)) {
+    return {
+      ok: false,
+      failure: 'execution',
+      observed:
+        `The command reported success, but ${target} did not change: ` +
+        `it still reads ${describeState(after)}`,
+      nextStep:
+        'The click was accepted and had no effect on its target. Something is ' +
+        'blocking it — an overlay on top, a disabled control, or a handler that ' +
+        'needs the element scrolled into view first. Deal with that rather than ' +
+        'resending the same click.',
+    };
+  }
+
+  return {
+    ok: true,
+    observed: `${target} changed from ${describeState(before)} to ${describeState(after)}`,
+  };
+}
+
+/**
+ * Same on every dimension that was readable on both sides.
+ *
+ * A dimension only decides when both sides have it. `state()` populates exactly
+ * one field per call, so in practice one dimension decides and the rest are
+ * absent — and absent must not read as equal-by-default on a dimension that was
+ * never measured.
+ */
+function sameState(a: ClickableState, b: ClickableState): boolean {
+  if (a.checked !== undefined && b.checked !== undefined && a.checked !== b.checked) return false;
+  if (a.expanded !== undefined && b.expanded !== undefined && a.expanded !== b.expanded) return false;
+  return true;
+}
+
+/** A control's state in the words a refusal can use. */
+function describeState(s: ClickableState): string {
+  const parts: string[] = [];
+  if (s.checked !== undefined) parts.push(s.checked ? 'checked' : 'unchecked');
+  if (s.expanded !== undefined) parts.push(s.expanded ? 'open' : 'closed');
+  return parts.length > 0 ? parts.join(', ') : '(no readable state)';
 }
 
 /**

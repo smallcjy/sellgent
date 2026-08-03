@@ -161,14 +161,30 @@ them:
 - An action repeated two or three times before it took — say what finally
   worked and what did not. Repeated \`click\` on the same target, with the
   agent re-reading the page in between, is the clearest signal there is.
-- An error line like "@e183 is no longer the element you selected" means a
-  reference went stale — say when it happens and what to do ("第二行填完要重新
-  取引用").
 - Anything the user had to correct mid-session ("将第二行的清空再填写正确的值")
   is a pitfall they already paid for once.
 
 Only list things that would happen again. "分类选择要到第三级才能保存" is a
 pitfall. "这次网络慢了" is not.
+
+**Never write a "take a fresh snapshot" pitfall, and never write a pitfall
+about element references at all.** Lines like "@e183 is no longer the element
+you selected" are in the transcript, and the obvious lesson to draw from them
+is the wrong one. Measured: a reference survives the page mutating underneath
+it — rows inserted above it, values read off it — and what actually
+invalidates it is **taking another snapshot**, which renumbers every reference
+against document order. So a pitfall that says "重新取引用" or "每行填完要重新
+获取快照" instructs the next run to perform the one operation that causes the
+failure it is warning about, and it costs a full page read per row on top.
+
+Reference handling is the runtime's job, not the template's. It refuses a
+write whose target moved, and it batches writes so they land inside one
+reference window. A template that legislates about references overrides
+machinery that is measured; say nothing about them and it works.
+
+What *is* worth recording from those lines is the page behaviour underneath:
+"选颜色后页面会插入新的一行" is a fact about the site and belongs in the route.
+"所以要重新取引用" is a conclusion about our plumbing and does not.
 
 **Do NOT keep it when**:
 - The session was pure browsing with no data input
