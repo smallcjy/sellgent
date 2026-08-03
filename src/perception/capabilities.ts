@@ -50,10 +50,15 @@ one field.
 
     ["snapshot", "-i"]              interactive elements with their @eN refs — start here
     ["snapshot"]                    the full accessibility tree — large, ask deliberately
+    ["snapshot", "-c"]              compact (remove empty structural elements)
+    ["snapshot", "-d", "3"]         limit tree depth to reduce size
+    ["snapshot", "-s", "#main"]     scope to CSS selector (focus on one region)
     ["get", "text", "@e5"]          text of one element
     ["get", "value", "@e4"]         current value of one input
     ["get", "attr", "@e5", "data-id"]  arbitrary attribute (data-*, aria-*, etc)
     ["get", "count", ".product"]    count matching elements
+    ["get", "html", "@e5"]          raw HTML of element (debugging)
+    ["get", "box", "@e5"]           element position and size {x, y, width, height}
     ["get", "title"]                page title
     ["get", "url"]                  current URL
     ["is", "visible", "@e2"]        visibility — also "enabled", "checked"
@@ -62,18 +67,35 @@ one field.
     ["diff", "snapshot"]            what changed since the last snapshot
     ["screenshot"]                  save an image of the page
     ["console"]                     view browser console logs — critical for debugging JS errors
-    ["errors"]                      view page errors — see what broke
+    ["errors"]                      view page errors — see what broken
+
+**Finding elements by accessibility role or text:**
+
+When refs are unstable or you need a more reliable locator:
+    ["find", "role", "button", "click"]           find button and click it
+    ["find", "text", "Submit", "click"]           find by text content
+    ["find", "label", "Email", "fill", "user@example.com"]  find by label
+
+These are more robust than refs when the page structure changes frequently.
 
 Getting to a page and moving around it also runs immediately — reading a
 different page is still reading:
 
     ["open", "https://..."]          go to a URL
+    ["read", "https://..."]          fetch text without opening browser (fast)
     ["back"] / ["forward"]           history
     ["reload"]                       reload
     ["scroll", "down"]               scroll — also "up", or a target
     ["scrollintoview", "@e5"]        scroll element into view before acting on it
     ["hover", "@e2"]                 reveal a menu or dropdown
     ["tab", "list"]                  tabs — also "new", "select"
+
+**Utility commands:**
+
+    ["pdf", "./page.pdf"]            save page as PDF
+    ["highlight", "@e5"]             highlight element visually (helps user verify target)
+    ["clipboard", "read"]            read clipboard content
+    ["clipboard", "write", "text"]   write to clipboard
 
 Output is returned to you exactly as the browser produced it. Read it. If a
 command failed, the reason is in that output, and it usually tells you what to
@@ -106,15 +128,33 @@ When something doesn't work as expected:
 - ["errors"] — view page errors to understand what broke
 - Check the error output from your last command — it usually explains what to do
 
+**Advanced interaction:**
+
+When standard clicks don't work:
+- ["focus", "@e5"]                  focus without clicking — useful before keyboard input
+- ["mouse", "move", "100", "50"]    move mouse to coordinates
+- ["mouse", "down"]                 press mouse button
+- ["mouse", "up"]                   release mouse button
+- ["mouse", "wheel", "100"]         scroll with mouse wheel (dy, optional dx)
+
+The mouse commands let you click at exact coordinates when refs don't work.
+Sequence: move to position, down, up = one click.
+
+For typing without a specific target:
+- ["keyboard", "type", "text"]      type with real keystrokes (fires all events)
+- ["keyboard", "inserttext", "text"] insert text fast (no key events)
+
 **Closing popups and modals:**
 
 When a popup, modal, or dropdown appears and you need to dismiss it:
 - **First try:** ["press", "Escape"] — most modals respond to the Escape key.
 - **If Escape doesn't work:** look for a close button (×, "Close", "Cancel") in
   the snapshot and click it.
+- **Last resort:** Use mouse commands to click outside the modal at a coordinate
+  you know is safe (like 50, 50 in the top-left corner).
 
 Do NOT try to click "outside" a modal by clicking its overlay element — overlays
-often don't respond to clicks on their refs. Use Escape instead.
+often don't respond to clicks on their refs.
 
 **CRITICAL: Match the command to the element type.** The snapshot shows you each
 element's role — textbox, button, combobox, link, checkbox. Use that to choose

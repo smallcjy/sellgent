@@ -62,10 +62,10 @@ checks.push(
 
 // 1. Reading commands
 checks.push(
-  { command: 'read [url]', category: 'reading', inAgentBrowser: true, inSellgentDoc: false, notes: '⚠️  Fetch text without opening browser - useful for quick content extraction' },
-  { command: 'get html', category: 'reading', inAgentBrowser: true, inSellgentDoc: false, notes: '⚠️  Get raw HTML of element - debugging/scraping' },
+  { command: 'read [url]', category: 'reading', inAgentBrowser: true, inSellgentDoc: capabilities.includes('["read"'), notes: capabilities.includes('["read"') ? '✓ Now documented' : '⚠️  Fetch text without opening browser - useful for quick content extraction' },
+  { command: 'get html', category: 'reading', inAgentBrowser: true, inSellgentDoc: capabilities.includes('"html"'), notes: capabilities.includes('"html"') ? '✓ Now documented' : '⚠️  Get raw HTML of element - debugging/scraping' },
   { command: 'get attr <name>', category: 'reading', inAgentBrowser: true, inSellgentDoc: capabilities.includes('get attr') || capabilities.includes('get", "attr'), notes: capabilities.includes('get attr') || capabilities.includes('get", "attr') ? '✓ Now documented' : '⚠️  Read arbitrary attributes (data-*, aria-*, etc)' },
-  { command: 'get box', category: 'reading', inAgentBrowser: true, inSellgentDoc: false, notes: '⚠️  Element position/size - useful for scroll verification' },
+  { command: 'get box', category: 'reading', inAgentBrowser: true, inSellgentDoc: capabilities.includes('"box"'), notes: capabilities.includes('"box"') ? '✓ Now documented' : '⚠️  Element position/size - useful for scroll verification' },
   { command: 'get count', category: 'reading', inAgentBrowser: true, inSellgentDoc: capabilities.includes('get count') || capabilities.includes('get", "count'), notes: capabilities.includes('get count') || capabilities.includes('get", "count') ? '✓ Now documented' : '⚠️  Count matching elements - useful for "how many products?"' },
   { command: 'get styles', category: 'reading', inAgentBrowser: true, inSellgentDoc: false, notes: '⚠️  Computed CSS - useful for visibility detection' },
   { command: 'console', category: 'debugging', inAgentBrowser: true, inSellgentDoc: capabilities.includes('["console"]'), notes: capabilities.includes('["console"]') ? '✓ Now documented' : '⚠️  View console logs - critical for debugging JS errors' },
@@ -75,20 +75,20 @@ checks.push(
 // 2. Advanced interaction
 checks.push(
   { command: 'dblclick', category: 'write', inAgentBrowser: true, inSellgentDoc: capabilities.includes('["dblclick"'), notes: capabilities.includes('["dblclick"') ? '✓ Now documented' : '⚠️  Double-click - some UIs require this' },
-  { command: 'focus', category: 'interaction', inAgentBrowser: true, inSellgentDoc: false, notes: '⚠️  Focus element without clicking - useful for keyboard nav' },
+  { command: 'focus', category: 'interaction', inAgentBrowser: true, inSellgentDoc: capabilities.includes('["focus"'), notes: capabilities.includes('["focus"') ? '✓ Now documented' : '⚠️  Focus element without clicking - useful for keyboard nav' },
   { command: 'scrollintoview', category: 'navigation', inAgentBrowser: true, inSellgentDoc: capabilities.includes('scrollintoview'), notes: capabilities.includes('scrollintoview') ? '✓ Now documented' : '⚠️  Scroll to element before acting - fixes "not in viewport" errors' },
-  { command: 'keyboard type', category: 'write', inAgentBrowser: true, inSellgentDoc: false, notes: '⚠️  Type without selector - for non-standard inputs' },
-  { command: 'keyboard inserttext', category: 'write', inAgentBrowser: true, inSellgentDoc: false, notes: '⚠️  Insert text without key events - faster bulk entry' },
-  { command: 'mouse move/down/up', category: 'write', inAgentBrowser: true, inSellgentDoc: false, notes: '⚠️  Direct coordinate clicks - alternative to press Escape for modals' },
-  { command: 'mouse wheel', category: 'interaction', inAgentBrowser: true, inSellgentDoc: false, notes: '⚠️  Scroll with mouse wheel - some UIs only respond to this' },
+  { command: 'keyboard type', category: 'write', inAgentBrowser: true, inSellgentDoc: capabilities.includes('["keyboard", "type"'), notes: capabilities.includes('["keyboard", "type"') ? '✓ Now documented' : '⚠️  Type without selector - for non-standard inputs' },
+  { command: 'keyboard inserttext', category: 'write', inAgentBrowser: true, inSellgentDoc: capabilities.includes('["keyboard", "inserttext"'), notes: capabilities.includes('["keyboard", "inserttext"') ? '✓ Now documented' : '⚠️  Insert text without key events - faster bulk entry' },
+  { command: 'mouse move/down/up', category: 'write', inAgentBrowser: true, inSellgentDoc: capabilities.includes('["mouse", "move"'), notes: capabilities.includes('["mouse", "move"') ? '✓ Now documented' : '⚠️  Direct coordinate clicks - alternative to press Escape for modals' },
+  { command: 'mouse wheel', category: 'interaction', inAgentBrowser: true, inSellgentDoc: capabilities.includes('["mouse", "wheel"'), notes: capabilities.includes('["mouse", "wheel"') ? '✓ Now documented' : '⚠️  Scroll with mouse wheel - some UIs only respond to this' },
 );
 
 // 3. Advanced reading
 checks.push(
-  { command: 'find role/text/label', category: 'reading', inAgentBrowser: true, inSellgentDoc: false, notes: '⚠️  Find elements by accessibility role/text - more reliable than refs sometimes' },
-  { command: 'snapshot -c (compact)', category: 'reading', inAgentBrowser: true, inSellgentDoc: false, notes: '⚠️  Remove empty elements - cleaner output' },
-  { command: 'snapshot -d (depth)', category: 'reading', inAgentBrowser: true, inSellgentDoc: false, notes: '⚠️  Limit tree depth - reduce token usage' },
-  { command: 'snapshot -s (selector)', category: 'reading', inAgentBrowser: true, inSellgentDoc: false, notes: '⚠️  Scope to CSS selector - focus on one region' },
+  { command: 'find role/text/label', category: 'reading', inAgentBrowser: true, inSellgentDoc: capabilities.includes('["find", "role"'), notes: capabilities.includes('["find", "role"') ? '✓ Now documented' : '⚠️  Find elements by accessibility role/text - more reliable than refs sometimes' },
+  { command: 'snapshot -c (compact)', category: 'reading', inAgentBrowser: true, inSellgentDoc: capabilities.includes('"-c"'), notes: capabilities.includes('"-c"') ? '✓ Now documented' : '⚠️  Remove empty elements - cleaner output' },
+  { command: 'snapshot -d (depth)', category: 'reading', inAgentBrowser: true, inSellgentDoc: capabilities.includes('"-d"'), notes: capabilities.includes('"-d"') ? '✓ Now documented' : '⚠️  Limit tree depth - reduce token usage' },
+  { command: 'snapshot -s (selector)', category: 'reading', inAgentBrowser: true, inSellgentDoc: capabilities.includes('"-s"'), notes: capabilities.includes('"-s"') ? '✓ Now documented' : '⚠️  Scope to CSS selector - focus on one region' },
 );
 
 // 4. Media & downloads
@@ -105,8 +105,8 @@ checks.push(
   { command: 'set device', category: 'browser-control', inAgentBrowser: true, inSellgentDoc: false, notes: '⚠️  Emulate devices - test responsive design' },
   { command: 'set offline', category: 'browser-control', inAgentBrowser: true, inSellgentDoc: false, notes: '⚠️  Test offline behavior' },
   { command: 'set media (dark/light)', category: 'browser-control', inAgentBrowser: true, inSellgentDoc: false, notes: '⚠️  Test dark mode' },
-  { command: 'highlight', category: 'debugging', inAgentBrowser: true, inSellgentDoc: false, notes: '⚠️  Highlight element visually - helps user verify target' },
-  { command: 'clipboard read/write', category: 'interaction', inAgentBrowser: true, inSellgentDoc: false, notes: '⚠️  Clipboard operations - useful for copy/paste workflows' },
+  { command: 'highlight', category: 'debugging', inAgentBrowser: true, inSellgentDoc: capabilities.includes('["highlight"'), notes: capabilities.includes('["highlight"') ? '✓ Now documented' : '⚠️  Highlight element visually - helps user verify target' },
+  { command: 'clipboard read/write', category: 'interaction', inAgentBrowser: true, inSellgentDoc: capabilities.includes('["clipboard"'), notes: capabilities.includes('["clipboard"') ? '✓ Now documented' : '⚠️  Clipboard operations - useful for copy/paste workflows' },
 );
 
 // 6. Network
