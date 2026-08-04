@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <title>Modal Dropdown Test</title>
+  <style>
+    body { font-family: system-ui, sans-serif; padding: 20px; max-width: 900px; margin: 0 auto; }
+    table { border-collapse: collapse; width: 100%; margin-top: 20px; }
+    th, td { border: 1px solid #ddd; padding: 8px 12px; text-align: left; }
+    .trigger { padding: 6px 12px; border: 1px solid #ccc; background: #fff; cursor: pointer; min-width: 140px; text-align: left; }
+    .dialog { display: none; position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: rgba(0,0,0,.45); z-index: 1000; align-items: center; justify-content: center; }
+    .dialog.active { display: flex; }
+    .dialog-body { background: #fff; padding: 24px; border-radius: 6px; min-width: 320px; }
+    .option { display: block; width: 100%; margin: 4px 0; padding: 8px; border: 1px solid #eee; background: #fafafa; cursor: pointer; text-align: left; }
+    .option.selected { background: #e6f0ff; border-color: #99c0ff; }
+    .actions { margin-top: 16px; text-align: right; }
+    .actions button { padding: 6px 16px; margin-left: 8px; cursor: pointer; }
+    .loading { color: #888; padding: 8px 0; }
+  </style>
+</head>
+<body>
+  <h1>Modal Dropdown Test Page</h1>
+
+  <!--
+    Reproduces the shape that fails: trigger reads 请选择, clicking it opens a
+    *dialog* (not a listbox), the options render asynchronously, and committing
+    needs 确定.
+
+    Three properties are deliberate, each one a failure mode measured on real
+    admin pages:
+
+    1. The trigger sets no aria-expanded — a real JS-driven modal dropdown does
+       not, because the thing that expands is a dialog elsewhere in the DOM.
+    2. 确定 also exists in a second, hidden dialog (#other-dialog) that is
+       mounted from the start. Any whole-page name lookup therefore sees two.
+    3. The option text 普货 also exists in every other row's hidden dialog, so
+       the option name is not unique page-wide either.
+    4. Options render after a 350ms delay, so a snapshot taken immediately after
+       the trigger click does not contain them.
+  -->
+
+  <table>
+    <thead>
+      <tr><th>SKU</th><th>物流属性</th><th>自定义名称</th></tr>
+    </thead>
+    <tbody id="rows"></tbody>
+  </table>
+
+  <div id="status">nothing selected</div>
+
+  <!-- The dropdown dialog. One element, reused by whichever row opened it. -->
+  <div id="picker" class="dialog" role="dialog" aria-label="选择物流属性">
+    <div class="dialog-body">
+      <h2>选择物流属性</h2>
+      <div id="picker-options"><div class="loading">加载中...</div></div>
+      <div class="actions">
+        <button id="picker-cancel">取消</button>
+        <button id="picker-ok">确定</button>
+      </div>
+    </div>
+  </div>
+
+  <!--
+    A second dialog, mounted but never shown. Its 确定 is what makes a
+    whole-page lookup for the confirm button ambiguous. Real admin pages carry
+    several of these.
+  -->
+  <div id="other-dialog" class="dialog" role="dialog" aria-label="批量导入">
+    <div class="dialog-body">
+      <h2>批量导入</h2>
+      <input type="text" placeholder="文件名">
+      <div class="actions">
+        <button>取消</button>
+        <button>确定</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const OPTIONS = ['普货', '带电', '液体', '粉末'];
+    const ROWS = 3;
+    let openRow = null;
+    let pending = null;
+
+    // Each row keeps its own hidden option list. Mounted from the start, which
+    // is what makes 普货 non-unique page-wide before anything is opened.
+    const tbody = document.getElementById('rows');
+    for (let i = 1; i <= ROWS; i++) {
+      const tr = document.createElement('tr');
+      tr.innerHTML = `
+        <td>SKU-${i}</td>
+        <td>
+          <button class="trigger" id="trigger-${i}">请选择</button>
+          <div class="dialog" id="row-${i}-shadow" role="dialog" aria-label="行 ${i} 历史选项">
+            <div class="dialog-body">
+              ${OPTIONS.map((o) => `<button class="option">${o}</button>`).join('')}
+              <div class="actions"><button>确定</button></div>
+            </div>
+          </div>
+        </td>
+        <td><input type="text" placeholder="自定义名称"></td>`;
+      tbody.appendChild(tr);
+      tr.querySelector(`#trigger-${i}`).onclick = () => openPicker(i);
+    }
+
+    function openPicker(row) {
+      openRow = row;
+      pending = null;
+      const box = document.getElementById('picker-options');
+      box.innerHTML = '<div class="loading">加载中...</div>';
+      document.getElementById('picker').classList.add('active');
+
+      // Async render. A snapshot taken in the same tick as the click sees only
+      // "加载中...", which is the race that makes the failure intermittent
+      // rather than total.
+      setTimeout(() => {
+        if (openRow !== row) return;
+        box.innerHTML = '';
+        for (const name of OPTIONS) {
+          const b = document.createElement('button');
+          b.className = 'option';
+          b.textContent = name;
+          b.onclick = () => {
+            for (const el of box.querySelectorAll('.option')) el.classList.remove('selected');
+            b.classList.add('selected');
+            pending = name;
+          };
+          box.appendChild(b);
+        }
+      }, 350);
+    }
+
+    function closePicker() {
+      document.getElementById('picker').classList.remove('active');
+      openRow = null;
+    }
+
+    document.getElementById('picker-cancel').onclick = closePicker;
+    document.getElementById('picker-ok').onclick = () => {
+      // Committing requires a pending selection. Clicking 确定 with nothing
+      // picked leaves the trigger unchanged — the silent failure that the
+      // current code reports as success.
+      if (openRow !== null && pending) {
+        document.getElementById(`trigger-${openRow}`).textContent = pending;
+        document.getElementById('status').textContent = `row ${openRow} = ${pending}`;
+      }
+      closePicker();
+    };
+  </script>
+</body>
+</html>

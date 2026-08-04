@@ -16,6 +16,7 @@ import { readbackTarget, readbackState } from './readback.js';
 import { classifySensitivity, type SensitivityReason } from './sensitivity.js';
 import { validateElementType, findNearbyTextboxes } from './elementTypeValidation.js';
 import { RefWitness, checkRefFreshness } from './refFreshness.js';
+import { debugLog } from '../logging/debug.js';
 
 /**
  * The gate: intercepts write operations, shows confirmation cards, issues
@@ -652,10 +653,14 @@ export class Gate {
 
     const steps: string[] = [];
 
-    // (1) Open the dropdown. Its own credential, and its own verification: the
-    // trigger's `aria-expanded` should have moved. A trigger that reports
-    // success and stays closed is the silent failure step 2 added — upstream
-    // answers `{"success":true,"error":null}` either way.
+    // (1) Record what's on the page before the click, so we can tell what appeared.
+    // This is the "before" side of the diff that finds newly-opened elements.
+    const beforeIdentities = await this.snapshotIdentities(signal);
+    if (beforeIdentities.length === 0) {
+      return this.chooseFailed(steps, 'The page could not be read before opening.', signal);
+    }
+
+    // (2) Open the dropdown.
     const opened = await this.clickStep(
       ['click', trigger],
       triggerLabel,
@@ -667,14 +672,33 @@ export class Gate {
     );
     steps.push(`open ${triggerLabel}`);
     if (opened.kind === 'refused') return this.chooseFailed(steps, opened.message, signal);
-    if (opened.verdict && !opened.verdict.ok) {
-      return this.chooseFailed(steps, opened.verdict.observed, signal);
+
+    // (2) The open step's verdict used to check aria-expanded, which modal
+    // dropdowns do not set. Now we poll until the option appears, which handles
+    // both the "did it open?" check and the async rendering race. The dialog
+    // chrome (heading, buttons) may appear before the options, so we keep
+    // polling until we find the option or timeout.
+    const pollStart = Date.now();
+    const pollTimeout = 2000;
+    let appeared = await this.pollForNewElements(beforeIdentities, pollTimeout, signal);
+    let option = appeared.length > 0 ? this.resolveInNewElements(appeared, spec.option) : null;
+
+    while (!option?.ok && Date.now() - pollStart < pollTimeout) {
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      appeared = await this.pollForNewElements(beforeIdentities, 100, signal);
+      if (appeared.length > 0) {
+        option = this.resolveInNewElements(appeared, spec.option);
+      }
     }
 
-    // (2) Resolve the option against the now-open dropdown. This is the
-    // snapshot that would otherwise have been a model round-trip.
-    const option = await this.resolveByName(spec.option, signal);
-    if (!option.ok) return this.chooseFailed(steps, option.reason, signal);
+    if (!option || !option.ok) {
+      return this.chooseFailed(
+        steps,
+        option?.reason ??
+          'Nothing appeared after clicking the trigger. The dropdown may not have opened.',
+        signal,
+      );
+    }
 
     const picked = await this.clickStep(
       ['click', `@${option.ref}`],
@@ -688,10 +712,10 @@ export class Gate {
     steps.push(`pick ${option.name}`);
     if (picked.kind === 'refused') return this.chooseFailed(steps, picked.message, signal);
 
-    // (3) The confirm button, when the dropdown is a modal. Resolved the same
-    // way and for the same reason: it did not exist until the dialog opened.
+    // (4) The confirm button, resolved the same way: within the elements that
+    // appeared when the dropdown opened.
     if (spec.confirm?.trim()) {
-      const confirm = await this.resolveByName(spec.confirm, signal);
+      const confirm = this.resolveInNewElements(appeared, spec.confirm);
       if (!confirm.ok) return this.chooseFailed(steps, confirm.reason, signal);
 
       const confirmed = await this.clickStep(
@@ -865,6 +889,179 @@ export class Gate {
     };
   }
 
+  /**
+   * Capture the identity of every element on the page, in tree order.
+   *
+   * This is the "before" side of the diff that finds what appeared when a
+   * dropdown opened. Tree order matters: the diff algorithm needs a stable
+   * sequence to compare against, and ref IDs renumber across snapshots (measured:
+   * 18 of 19 refs kept their numbers but changed identity when a modal opened).
+   *
+   * Returns an array of `{ref, role, name}` in the order `snapshot -i` reports
+   * them, which is document order. Empty array when the page cannot be read.
+   */
+  private async snapshotIdentities(
+    signal?: AbortSignal,
+  ): Promise<Array<{ ref: string; role: string; name: string }>> {
+    try {
+      const outcome = await this.channel.probe(['snapshot', '-i'], signal);
+      if (outcome.kind === 'refused') return [];
+
+      // Probe returns JSON with data.snapshot holding the text form.
+      let snapshotText = '';
+      try {
+        const parsed = JSON.parse(outcome.result.stdout) as {
+          data?: { snapshot?: unknown };
+        };
+        if (parsed?.data?.snapshot && typeof parsed.data.snapshot === 'string') {
+          snapshotText = parsed.data.snapshot;
+        }
+      } catch {
+        // Not JSON, treat the whole stdout as the snapshot text.
+        snapshotText = outcome.result.stdout;
+      }
+
+      if (!snapshotText) return [];
+
+      const out: Array<{ ref: string; role: string; name: string }> = [];
+      for (const line of snapshotText.split('\n')) {
+        // Match the text form's ref annotation: `[ref=e4]` or `[level=1, ref=e1]`.
+        // Whitespace around the ref varies; attributes may precede it.
+        const refMatch = /\bref=(e\d+)\b/.exec(line);
+        if (!refMatch) continue;
+
+        // Role and name from the same line. Role is the first word after stripping
+        // leading dashes and whitespace; name is the quoted string, if any.
+        const trimmed = line.replace(/^\s*-?\s*/, '');
+        const roleMatch = /^([a-z]+)\b/.exec(trimmed);
+        const nameMatch = /"((?:[^"\\]|\\.)*)"/.exec(trimmed);
+
+        out.push({
+          ref: refMatch[1]!,
+          role: roleMatch?.[1] ?? '',
+          name: nameMatch ? nameMatch[1]!.replace(/\\(.)/g, '$1') : '',
+        });
+      }
+      return out;
+    } catch {
+      return [];
+    }
+  }
+
+  /**
+   * Poll until new elements appear, or the timeout expires.
+   *
+   * "New" means absent from `before`, compared by identity (role and name), not
+   * by ref ID — ref IDs renumber across snapshots, so a ref-ID diff would report
+   * most of the page as new when only the dropdown's contents actually appeared.
+   *
+   * Returns the newly-appeared elements, each with its current ref ID from the
+   * snapshot that found it. Empty array if nothing appeared within `timeoutMs`.
+   */
+  private async pollForNewElements(
+    before: Array<{ ref: string; role: string; name: string }>,
+    timeoutMs: number,
+    signal?: AbortSignal,
+  ): Promise<Array<{ ref: string; role: string; name: string }>> {
+    const start = Date.now();
+    const beforeSet = new Set(before.map((e) => `${e.role}\x00${e.name}`));
+
+    debugLog(`[pollForNewElements] starting poll, before has ${before.length} elements`);
+    let attempts = 0;
+    while (Date.now() - start < timeoutMs) {
+      if (signal?.aborted) return [];
+
+      const now = await this.snapshotIdentities(signal);
+      attempts++;
+
+      debugLog(`[pollForNewElements] attempt ${attempts}: got ${now.length} elements`);
+
+      // Empty snapshot means the page could not be read; keep trying rather than
+      // treating it as "nothing appeared".
+      if (now.length === 0) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        continue;
+      }
+
+      const appeared = now.filter((e) => !beforeSet.has(`${e.role}\x00${e.name}`));
+
+      debugLog(`[pollForNewElements] attempt ${attempts}: ${appeared.length} new elements`);
+      if (appeared.length > 0) {
+        debugLog(`[pollForNewElements] found ${appeared.length} new after ${attempts} attempts`);
+        return appeared;
+      }
+
+      // Poll every 100ms. Short enough to catch async renders, long enough not
+      // to flood the browser with snapshots.
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+
+    debugLog(`[pollForNewElements] timeout after ${attempts} attempts, found nothing new`);
+    return [];
+  }
+
+  /**
+   * Find one element by name within a scoped set, and require it to be unique.
+   *
+   * This replaces `resolveByName`'s whole-page lookup inside `requestChoose`.
+   * The scope is the set of elements that appeared when the dropdown opened, so
+   * row 1's trigger and cell — which now read the selected value — are excluded.
+   *
+   * Two-tier matching: exact first, then contains. The second tier handles
+   * options with suffixes ("普货（推荐）") or interior whitespace that the page
+   * renders but the model does not see in the label it was given.
+   */
+  private resolveInNewElements(
+    scope: Array<{ ref: string; role: string; name: string }>,
+    wanted: string,
+  ): { ok: true; ref: string; name: string; role: string } | { ok: false; reason: string } {
+    const normalized = squash(wanted);
+
+    // Exact match first.
+    const exact = scope.filter((e) => squash(e.name) === normalized);
+    if (exact.length === 1) {
+      return { ok: true, ref: exact[0]!.ref, name: exact[0]!.name, role: exact[0]!.role };
+    }
+
+    // Contains match as fallback, for options with suffixes or spacing variants.
+    const contains = scope.filter((e) => squash(e.name).includes(normalized));
+    if (contains.length === 1) {
+      return { ok: true, ref: contains[0]!.ref, name: contains[0]!.name, role: contains[0]!.role };
+    }
+
+    // Zero or multiple matches: refuse.
+    if (exact.length === 0 && contains.length === 0) {
+      const showing = scope
+        .map((e) => e.name)
+        .filter((n) => n.trim())
+        .slice(0, 12);
+      return {
+        ok: false,
+        reason:
+          `Nothing in the opened dropdown reads "${wanted}". What appeared: ` +
+          `${showing.join(', ') || '(no named elements)'}. ` +
+          `The dropdown may not have fully loaded, or the option may be spelled differently.`,
+      };
+    }
+
+    const hits = exact.length > 0 ? exact : contains;
+    return {
+      ok: false,
+      reason:
+        `"${wanted}" matches ${hits.length} elements in the dropdown: ` +
+        `${hits.map((e) => `@${e.ref} ${e.role} "${e.name}"`).join(', ')}. ` +
+        `There is no way to tell which one you meant.`,
+    };
+  }
+
+  /**
+   * Report a composite that stopped partway, with the page as it now stands.
+   *
+   * The steps that did run are named, because the page is in whatever state
+   * they left it and the model has to reason from there rather than assume
+   * nothing happened. No rollback: PRODUCT.md's `intent` class says a page that
+   * moved somewhere unapproved is the user's call, not ours to undo.
+   */
   /**
    * A snapshot taken for the model, with the witness updated to match.
    *
