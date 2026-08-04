@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <title>Select Dropdown Test</title>
+  <style>
+    body { font-family: system-ui, sans-serif; padding: 20px; max-width: 900px; margin: 0 auto; }
+    table { border-collapse: collapse; width: 100%; margin-top: 16px; }
+    th, td { border: 1px solid #ddd; padding: 8px 12px; text-align: left; }
+    .select {
+      border: 1px solid #ccc; border-radius: 4px; padding: 6px 10px;
+      min-width: 120px; cursor: pointer; background: #fff; user-select: none;
+    }
+    .select:hover { border-color: #99c0ff; }
+    .select-text { color: #333; }
+    .select-text.placeholder { color: #aaa; }
+    /* The popup. Positioned absolutely and appended to <body>, which is what
+       makes it a portal rather than a child of the row that opened it. */
+    .dropdown-panel {
+      display: none; position: absolute; z-index: 900;
+      background: #fff; border: 1px solid #e0e0e0; border-radius: 4px;
+      box-shadow: 0 2px 12px rgba(0,0,0,.12); min-width: 120px; padding: 4px 0;
+    }
+    .dropdown-panel ul { list-style: none; margin: 0; padding: 0; }
+    .dropdown-panel li { cursor: pointer; }
+    .dropdown-panel li:hover { background: #f2f7ff; }
+    .option-inner { padding: 8px 14px; }
+    .dropdown-panel li.selected .option-inner { color: #2a6fdb; font-weight: 600; }
+    #status { margin-top: 16px; padding: 10px; background: #f5f5f5; border-radius: 4px; }
+  </style>
+</head>
+<body>
+  <h1>SKU 信息填写</h1>
+
+  <!--
+    A dropdown, not a dialog. The shape reported from the real run: clicking the
+    trigger opens a `listbox` popup layer at the bottom of the page, and the
+    option is clicked directly — no 确定.
+
+    Five properties are deliberate. Each one is a mechanism measured or reported,
+    not a guess:
+
+    1. **The panel is appended to <body>**, not to the row. That is what a
+       portal-rendering select (Element UI, Ant Design) does, and it is why the
+       popup lands at the end of the DOM and `snapshot -i` renumbers: measured on
+       `modal-dropdown.html`, 18 of 19 refs kept their number and changed the
+       element they addressed when a body-level layer appeared.
+
+    2. **One panel, created on first open and reused.** Element UI caches it and
+       toggles `display`. A closed panel is `display:none`, and hidden subtrees
+       are absent from `snapshot -i` (measured) — so the popup exists in the DOM
+       between rows without being visible to a snapshot.
+
+    3. **The trigger displays the value it selected.** After row 1 is set to 是,
+       the page holds a 是 that is not an option. With only two options this is
+       the worst case for any name lookup: the value recurs by construction.
+
+    4. **The trigger carries no accessible name** (no aria-label, no label
+       element) — its text lives in a child span. That is what produces the
+       `generic "是"` reported from the real page alongside `option "是"`, and it
+       means the option's text and the trigger's text can share a role as well as
+       a name.
+
+    5. **`aria-expanded` is toggled correctly.** A page that gets this right is
+       the harder case for the option-resolution path, not the easier one: the
+       open step verifies cleanly, so any failure that remains is the option
+       lookup and cannot be blamed on a missed open.
+
+    `?slow` adds a 300ms delay before the options are painted, for the async
+    variant. Default is synchronous, which is what a cached panel does.
+  -->
+
+  <table>
+    <thead>
+      <tr><th>SKU</th><th>是否原箱</th><th>装箱数</th></tr>
+    </thead>
+    <tbody id="rows"></tbody>
+  </table>
+
+  <div id="status">nothing selected</div>
+
+  <script>
+    const OPTIONS = ['否', '是'];
+    const SKUS = ['1602A', '1602B', '1602C', '1602D'];
+    const SLOW = new URLSearchParams(location.search).has('slow');
+
+    /** The one popup layer, created on first open and reused after. */
+    let panel = null;
+    /** Which trigger the popup currently belongs to, or null when closed. */
+    let openTrigger = null;
+
+    const tbody = document.getElementById('rows');
+    SKUS.forEach((sku, i) => {
+      const tr = document.createElement('tr');
+      tr.innerHTML = `
+        <td>${sku}</td>
+        <td>
+          <div class="select" role="combobox" aria-haspopup="listbox"
+               aria-expanded="false" tabindex="0" data-row="${i + 1}">
+            <span class="select-text placeholder">请选择</span>
+          </div>
+        </td>
+        <td><input type="text" placeholder="装箱数"></td>`;
+      tbody.appendChild(tr);
+      tr.querySelector('.select').addEventListener('click', (e) => {
+        toggle(e.currentTarget);
+      });
+    });
+
+    /**
+     * Build the popup once and hang it off <body>.
+     *
+     * The nested `.option-inner` is not decoration: it is what makes the
+     * clickable text a node of its own in the accessibility tree, which is the
+     * `generic "是"` the real page shows next to `option "是"`.
+     */
+    function ensurePanel() {
+      if (panel) return panel;
+      panel = document.createElement('div');
+      panel.className = 'dropdown-panel';
+      panel.innerHTML =
+        '<ul role="listbox">' +
+        OPTIONS.map((o) => `<li role="option"><div class="option-inner">${o}</div></li>`).join('') +
+        '</ul>';
+      document.body.appendChild(panel);
+      for (const li of panel.querySelectorAll('li')) {
+        li.addEventListener('click', () => choose(li.textContent.trim()));
+      }
+      return panel;
+    }
+
+    function toggle(trigger) {
+      const p = ensurePanel();
+      if (openTrigger === trigger) return close();
+
+      close();
+      openTrigger = trigger;
+      trigger.setAttribute('aria-expanded', 'true');
+
+      const box = trigger.getBoundingClientRect();
+      p.style.top = `${box.bottom + window.scrollY + 4}px`;
+      p.style.left = `${box.left + window.scrollX}px`;
+
+      const current = trigger.querySelector('.select-text').textContent.trim();
+      for (const li of p.querySelectorAll('li')) {
+        li.classList.toggle('selected', li.textContent.trim() === current);
+      }
+
+      if (SLOW) {
+        setTimeout(() => { if (openTrigger === trigger) p.style.display = 'block'; }, 300);
+      } else {
+        p.style.display = 'block';
+      }
+    }
+
+    function choose(value) {
+      if (!openTrigger) return;
+      const text = openTrigger.querySelector('.select-text');
+      text.textContent = value;
+      text.classList.remove('placeholder');
+      document.getElementById('status').textContent =
+        `row ${openTrigger.dataset.row} = ${value}`;
+      close();
+    }
+
+    function close() {
+      if (panel) panel.style.display = 'none';
+      if (openTrigger) openTrigger.setAttribute('aria-expanded', 'false');
+      openTrigger = null;
+    }
+
+    // Clicking anywhere outside closes, as a real select does.
+    document.addEventListener('click', (e) => {
+      if (!openTrigger) return;
+      if (openTrigger.contains(e.target)) return;
+      if (panel && panel.contains(e.target)) return;
+      close();
+    }, true);
+  </script>
+</body>
+</html>
