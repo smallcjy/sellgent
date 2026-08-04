@@ -13,12 +13,13 @@ export interface TemplateMeta {
   name: string;
   /** One-line: what this template accomplishes. */
   goal: string;
-  /** Which account (Chrome profile name). */
-  account: string;
-  /** Which site's origin. */
-  origin: string;
-  /** When this was captured (ISO 8601). */
-  capturedAt: string;
+  /**
+   * Provenance: which account, which site, when. Optional because nothing reads
+   * them — see `parseFrontmatter` for why absence must not hide the template.
+   */
+  account?: string;
+  origin?: string;
+  capturedAt?: string;
 }
 
 /**
@@ -277,9 +278,23 @@ export function knowledgeRefs(body: string): string[] {
  * <body>
  * ```
  *
- * Returns undefined if frontmatter is missing or malformed.
+ * Only `name` and `goal` are required, because only they are read: the rendered
+ * prompt uses both (`inject.ts`) and the name is how the template is invoked.
+ * `account`, `origin`, and `capturedAt` are provenance — nothing dispatches on
+ * them, so a blank one must not be fatal.
+ *
+ * That distinction is the whole bug this comment exists for. Requiring all five
+ * meant a template whose `capturedAt` came out empty parsed as undefined, and
+ * undefined is indistinguishable from "no such template": `read` returned
+ * nothing, `list` skipped it, and `/ae-sku` answered "there is no template
+ * called ae-sku" about a file plainly sitting in the directory. Templates are
+ * advertised as hand-editable markdown, so a user deleting a provenance line
+ * must degrade that line, not the template.
+ *
+ * Returns undefined only when the frontmatter block is absent or genuinely
+ * unusable — no name, or no goal.
  */
-function parseFrontmatter(content: string): TemplateMeta | undefined {
+export function parseFrontmatter(content: string): TemplateMeta | undefined {
   const match = /^---\n([\s\S]+?)\n---/.exec(content);
   if (!match) return undefined;
 
@@ -299,14 +314,8 @@ function parseFrontmatter(content: string): TemplateMeta | undefined {
     if (key === 'capturedAt') fields.capturedAt = value;
   }
 
-  // All five fields are required
-  if (
-    !fields.name ||
-    !fields.goal ||
-    !fields.account ||
-    !fields.origin ||
-    !fields.capturedAt
-  ) {
+  // Only the two fields that are actually read are required.
+  if (!fields.name || !fields.goal) {
     return undefined;
   }
 

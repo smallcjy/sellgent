@@ -1,4 +1,5 @@
 import type { LlmClient } from '../llm/client.js';
+import { parseFrontmatter } from './templateStore.js';
 
 /**
  * Turn a teaching session into a reusable task template — or decide it is not one.
@@ -318,20 +319,50 @@ function parseTemplateVerdict(
   // Fill in the actual account, origin, and timestamp in frontmatter
   const filled = fillFrontmatter(markdown, account, origin);
 
+  // Read it back the way the store will. Everything above checks the document
+  // the model produced; this checks the document we are about to save, through
+  // the same parser that has to load it later. A template that saves but cannot
+  // be read is the worst outcome available here — the user is told it worked,
+  // names it, and it answers "there is no template called that".
+  if (!parseFrontmatter(filled)) {
+    return { keep: false, reason: 'the template frontmatter could not be read back' };
+  }
+
   return { keep: true, markdown: filled, suggestedName, stages: templateStages(filled) };
 }
 
 /**
- * Replace placeholder frontmatter fields with actual values.
+ * Set the three frontmatter fields the caller owns: account, origin, capturedAt.
  *
- * The LLM outputs placeholders because it doesn't know the account/origin.
- * This replaces them with the real values and adds the current timestamp.
+ * The LLM cannot know any of them, so it writes placeholders — but what it
+ * actually writes varies, and that used to decide whether they got filled at
+ * all. The previous version matched `/^account: .+$/`, which needs at least one
+ * character after the space, so a model that emitted a bare `account:` with an
+ * empty value got no replacement: not the placeholder, not the real value,
+ * silently. All three fields stayed blank, and a blank `capturedAt` was enough
+ * to make the saved template unreadable (see `parseFrontmatter`).
+ *
+ * So this no longer pattern-matches what the model wrote. It rewrites the
+ * frontmatter block, dropping any account/origin/capturedAt line the model
+ * produced and appending our own. These three values are ours, not the model's;
+ * whatever it put there carries no information worth preserving. "The model's
+ * formatting decides whether provenance lands" is now unexpressible.
  */
 function fillFrontmatter(markdown: string, account: string, origin: string): string {
   const now = new Date().toISOString();
+  const owned = [`account: ${account}`, `origin: ${origin}`, `capturedAt: ${now}`];
 
-  return markdown
-    .replace(/^account: .+$/m, `account: ${account}`)
-    .replace(/^origin: .+$/m, `origin: ${origin}`)
-    .replace(/^capturedAt: .+$/m, `capturedAt: ${now}`);
+  const match = /^---\n([\s\S]*?)\n---/.exec(markdown);
+  if (!match) {
+    // No frontmatter block. The caller rejects this case separately; leave the
+    // document untouched rather than inventing a block around it.
+    return markdown;
+  }
+
+  const kept = match[1]
+    .split('\n')
+    .filter((line) => !/^\s*(account|origin|capturedAt)\s*:/.test(line));
+
+  const block = ['---', ...kept, ...owned, '---'].join('\n');
+  return block + markdown.slice(match[0].length);
 }
