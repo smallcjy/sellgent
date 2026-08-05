@@ -12,6 +12,8 @@ export interface WriteIntent {
   args: readonly string[];
   /** Human-readable description of the target element, if available. */
   targetLabel?: string;
+  /** Repeated table values can be collapsed under this visible field name. */
+  groupLabel?: string;
   /** Value observed on the page before this write. */
   before: unknown;
   /** Value the write would set. Undefined for non-value writes like click. */
@@ -242,7 +244,7 @@ function renderBatchCard(
 
   const groups = new Map<string, WriteIntent[]>();
   for (const intent of intents) {
-    const key = display(intent.after);
+    const key = `${intent.groupLabel ?? ''}\u0000${display(intent.after)}`;
     const arr = groups.get(key);
     if (arr) arr.push(intent);
     else groups.set(key, [intent]);
@@ -254,8 +256,8 @@ function renderBatchCard(
 
   const rows: string[] = [];
   if (isDominant) {
-    rows.push(`${dominantItems.length} of ${intents.length} writes → ${cyan(bold(dominantKey))} (pattern)`);
-    const exceptions = intents.filter((i) => display(i.after) !== dominantKey);
+    rows.push(`${dominantItems.length} of ${intents.length} writes → ${cyan(bold(display(dominantItems[0]?.after)))} (pattern)`);
+    const exceptions = intents.filter((i) => `${i.groupLabel ?? ''}\u0000${display(i.after)}` !== dominantKey);
     if (exceptions.length > 0) {
       rows.push('');
       rows.push(yellow(`${glyph.warn} ${exceptions.length} deviate from the pattern:`));
@@ -265,7 +267,17 @@ function renderBatchCard(
       }
     }
   } else {
+    // Table plans often contain several equally-sized field patterns (for
+    // example 30 prices, 30 stocks, and 90 dimensions). Showing all 210 rows
+    // makes the confirmation less readable, not more. Collapse only groups the
+    // caller explicitly named; ordinary batches retain their item-by-item card.
+    const grouped = [...groups.values()].filter((items) => items[0]?.groupLabel && items.length >= 3);
+    const groupedItems = new Set(grouped.flat());
+    for (const items of grouped) {
+      rows.push(`${items.length} × ${items[0]!.groupLabel} → ${cyan(bold(display(items[0]!.after)))} (pattern)`);
+    }
     for (const intent of intents) {
+      if (groupedItems.has(intent)) continue;
       const target = intent.targetLabel ?? intent.args[1] ?? '?';
       const hasBefore = intent.before !== undefined && intent.before !== null;
       const change = hasBefore

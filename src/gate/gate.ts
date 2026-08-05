@@ -1,4 +1,4 @@
-import type { Channel, ChannelOutcome } from '../channel/channel.js';
+import type { Channel, ChannelOutcome, TableTextFillSpec } from '../channel/channel.js';
 import { classify } from '../channel/verbs.js';
 import { parseRefMap, type Perception } from '../perception/perception.js';
 import type { RiskLevel } from '../logging/operationLog.js';
@@ -333,6 +333,97 @@ export class Gate {
     }
 
     return outcomes;
+  }
+
+  /**
+   * Approve and execute one semantic text-only manifest for a virtual table.
+   *
+   * Unlike ref batches, this is addressed by the table's own row key and
+   * header-derived column identity. The model never receives the transient DOM
+   * references that disappear as the virtual viewport scrolls.
+   */
+  async requestTableTextFill(
+    spec: TableTextFillSpec,
+    purpose: string | undefined,
+    signal?: AbortSignal,
+  ): Promise<ChannelOutcome> {
+    const prepared = await this.channel.prepareTableTextFill(spec, signal);
+    if (!prepared.ok) return { kind: 'refused', reason: 'table-preflight-failed', message: prepared.message };
+
+    const { plan } = prepared;
+    if (plan.targets.length === 0) {
+      const skipped = plan.skips.length ? ` ${plan.skips.length} requested cells were skipped without clicking.` : '';
+      return { kind: 'refused', reason: 'no-supported-text-cells', message: `No writable text cells were found.${skipped}` };
+    }
+
+    const intents: WriteIntent[] = plan.targets.map((target) => {
+      const country = target.column.startsWith('country:') ? target.column.slice('country:'.length) : undefined;
+      const fieldLabel = country
+        ? `${country} country retail`
+        : target.column === 'package'
+          ? `package dimension ${target.slot + 1}`
+          : target.column;
+      const sensitivity = classifySensitivity({
+        verb: 'fill',
+        args: ['fill', target.column, target.after],
+        targetLabel: fieldLabel,
+      });
+      return {
+        verb: 'fill',
+        args: ['fill', target.column, target.after],
+        targetLabel: `${target.row} / ${fieldLabel}`,
+        ...(target.exact ? {} : { groupLabel: fieldLabel }),
+        before: target.before,
+        after: target.after,
+        sensitivity,
+      };
+    });
+    const intentional = plan.intentionalSkips;
+    const skipNote = [
+      intentional.length ? `Leaving these columns untouched without clicking: ${intentional.join(', ')}.` : '',
+      plan.skips.length ? `${plan.skips.length} requested non-text, readonly, or ambiguous cells will also be skipped without clicking.` : '',
+    ].filter(Boolean).join(' ');
+    const fullPurpose = [purpose?.trim() || `Fill text fields across ${plan.totalRows} table rows.`, skipNote]
+      .filter(Boolean)
+      .join(' ');
+
+    const anySensitive = intents.some((intent) => intent.sensitivity?.level === 'sensitive');
+    const decision = this.decide(anySensitive ? 'sensitive' : 'ordinary');
+    let approvalMode: ApprovalMode = 'auto';
+    if (decision.ask) {
+      approvalMode = 'human';
+      this.onBeforeAsk();
+      const result = await askBatchConfirmation(intents, fullPurpose, this.ask, decision.strength!);
+      if (result.decision !== 'approved') {
+        if (result.correction) this.onCorrection(result.correction, batchSummary(intents, fullPurpose));
+        return {
+          kind: 'refused',
+          reason: 'not_approved',
+          message: 'The user did not approve this table manifest, so the page was not touched.',
+        };
+      }
+    } else {
+      this.onAutoApproved(`${plan.targets.length} text-table writes (auto-approved)`);
+    }
+
+    // Page identity is checked once more after the card and then bound into the
+    // one credential. Channel.applyTableTextFill rejects a different manifest,
+    // page, reused credential, or a changed before value in any window.
+    const pageDigest = await this.getPageDigest(signal);
+    if (pageDigest !== plan.url) {
+      return { kind: 'refused', reason: 'page-changed-after-approval', message: 'The page changed after preflight. The table was not written.' };
+    }
+    const credential = createCredential({
+      target: `table-text-manifest:${plan.binding}`,
+      columnVerified: true,
+      pageDigest,
+      before: plan.targets.map((target) => ({ row: target.row, column: target.column, slot: target.slot, value: target.before })),
+      after: plan.targets.map((target) => ({ row: target.row, column: target.column, slot: target.slot, value: target.after })),
+      approvalMode,
+      permissionLevel: this.permissionLevel,
+      sensitivity: anySensitive ? 'sensitive' : 'ordinary',
+    });
+    return this.channel.applyTableTextFill(plan, credential, signal);
   }
 
   /**
@@ -1293,4 +1384,3 @@ function batchSummary(intents: readonly WriteIntent[], purpose: string | undefin
   if (purpose?.trim()) return purpose.trim();
   return `batch: ${intents.length} writes`;
 }
-

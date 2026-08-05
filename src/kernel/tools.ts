@@ -43,6 +43,8 @@ export const BROWSER_CHOOSE_TOOL_NAME = 'browser_choose';
 export const BROWSER_TABLE_SCAN_TOOL_NAME = 'browser_table_scan';
 /** Enumerate every rendered window of a virtual editable table without writing it. */
 export const BROWSER_TABLE_ENUMERATE_TOOL_NAME = 'browser_table_enumerate';
+/** Fill supported text fields across every row of the current virtual table. */
+export const BROWSER_TABLE_FILL_TEXT_TOOL_NAME = 'browser_table_fill_text';
 /** Ends the turn with an answer for the user. */
 export const FINISH_TOOL_NAME = 'finish';
 /**
@@ -98,12 +100,12 @@ export const TOOLS: ChatCompletionTool[] = [
     function: {
       name: BROWSER_BATCH_TOOL_NAME,
       description:
-        'Run multiple browser writes with one approval. Pass an array of commands, each ' +
-        'formatted as in the `browser` tool. The user sees one card covering all writes. ' +
-        'Only fill, type, select, clear, and upload can be batched — these are the verbs ' +
-        'proven not to restructure the page mid-batch. The first failure stops the batch. ' +
-        'Use this when you have multiple values to fill on the same stable page: snapshot ' +
-        'once, then batch-fill every field. Do NOT re-snapshot between batch items.',
+        'Run multiple writes to stable, non-table controls with one approval. Pass an array ' +
+        'of commands formatted as in the `browser` tool. The user sees one card covering all ' +
+        'writes. Only fill, type, select, clear, and upload can be batched; the first failure ' +
+        'stops the batch. Never use this for a table, data grid, SKU list, pricing matrix, or ' +
+        'virtualized rows — use the browser_table tools instead, even when those tools report ' +
+        'an unsupported control.',
       parameters: {
         type: 'object',
         properties: {
@@ -178,8 +180,9 @@ export const TOOLS: ChatCompletionTool[] = [
     function: {
       name: BROWSER_TABLE_SCAN_TOOL_NAME,
       description:
-        'Read the structure of the large editable table on the current page. Use this for a ' +
-        'virtualized SKU or pricing table when a full snapshot would omit rows or be too large. ' +
+        'Read the structure of the editable table on the current page. This is the first tool ' +
+        'for any table, data grid, SKU, inventory, or pricing request, especially when a full ' +
+        'snapshot would omit virtualized rows or be too large. ' +
         'It changes nothing. It returns detected columns, rendered rows with stable row keys, ' +
         'the page-reported total row count when available, and whether the table is virtualized. ' +
         'It only reports a table when row and column addresses are unambiguous.',
@@ -195,14 +198,111 @@ export const TOOLS: ChatCompletionTool[] = [
     function: {
       name: BROWSER_TABLE_ENUMERATE_TOOL_NAME,
       description:
-        'Read every window of the current virtualized editable table and return all unique row ' +
-        'keys. Use after browser_table_scan reports a virtual table and you need the complete ' +
-        'row set without writing values. It scrolls only the table viewport, never clicks or ' +
-        'edits the page. It reports success only when its unique row count exactly equals the ' +
-        'page-reported total; otherwise it returns an incomplete result.',
+        'Traverse every window of the current virtualized editable table and return all unique ' +
+        'row keys. Use after browser_table_scan whenever the user needs the complete table row ' +
+        'set; do not manually scroll and inspect snapshots or use browser_batch. It scrolls only ' +
+        'the table viewport, never clicks or edits the page. It reports success only when its ' +
+        'unique row count exactly equals the page-reported total; otherwise it returns an ' +
+        'incomplete result.',
       parameters: {
         type: 'object',
         properties: {},
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: BROWSER_TABLE_FILL_TEXT_TOOL_NAME,
+      description:
+        'The mandatory write tool for text inputs in every editable table, data grid, SKU, ' +
+        'inventory, or pricing matrix, including virtualized and regional-price tables. It first ' +
+        'reads every requested cell, shows one confirmation for the exact changes, writes only ' +
+        'supported textbox and textarea controls, and reads all written cells back. Unsupported ' +
+        'controls are skipped and reported; they are never clicked. Values are strings exactly ' +
+        'as the page should receive them. If this tool cannot prove full coverage or a control ' +
+        'is unsupported, report that exact limitation; never fall back to snapshot refs or ' +
+        'browser_batch for table cells. For different values per cell, use cells for sparse ' +
+        'changes or matrix for a dense grid. Use rowKey and columnKey exactly as the table ' +
+        'reader returned them. Every exact cell is bound individually before confirmation; ' +
+        'never invent row or column keys.',
+      parameters: {
+        type: 'object',
+        properties: {
+          values: {
+            type: 'object',
+            properties: {
+              retail: { type: 'string' },
+              declared: { type: 'string' },
+              stock: { type: 'string' },
+              weight: { type: 'string' },
+              package: {
+                type: 'array',
+                items: { type: 'string' },
+                minItems: 1,
+                maxItems: 3,
+              },
+            },
+            additionalProperties: false,
+            description: 'Optional uniform values for supported base-SKU columns only.',
+          },
+          cells: {
+            type: 'array',
+            minItems: 1,
+            description: 'Exact text cells. All cells must belong to one scanned table grid.',
+            items: {
+              type: 'object',
+              properties: {
+                rowKey: { type: 'string', description: 'Exact semantic row key returned by browser_table_scan.' },
+                columnKey: { type: 'string', description: 'Exact semantic column key returned by browser_table_scan, e.g. country:美国.' },
+                slot: { type: 'integer', minimum: 0, description: 'Zero-based text-input slot within the cell. Omit for ordinary single-input cells.' },
+                value: { type: 'string', description: 'Exact value for this one cell.' },
+              },
+              required: ['rowKey', 'columnKey', 'value'],
+              additionalProperties: false,
+            },
+          },
+          matrix: {
+            type: 'object',
+            description: 'Compact exact binding for a dense table such as SKU by country price.',
+            properties: {
+              columnKeys: {
+                type: 'array',
+                minItems: 1,
+                uniqueItems: true,
+                items: { type: 'string' },
+                description: 'Ordered semantic column keys returned by the table reader.',
+              },
+              rows: {
+                type: 'array',
+                minItems: 1,
+                items: {
+                  type: 'object',
+                  properties: {
+                    rowKey: { type: 'string', description: 'Exact semantic row key returned by the table reader.' },
+                    values: {
+                      type: 'array',
+                      minItems: 1,
+                      items: { type: 'string' },
+                      description: 'Values in exactly the same order and count as matrix.columnKeys.',
+                    },
+                  },
+                  required: ['rowKey', 'values'],
+                  additionalProperties: false,
+                },
+              },
+            },
+            required: ['columnKeys', 'rows'],
+            additionalProperties: false,
+          },
+          skipColumns: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Columns intentionally not handled, reported on the confirmation card and result.',
+          },
+          purpose: { type: 'string' },
+        },
         additionalProperties: false,
       },
     },

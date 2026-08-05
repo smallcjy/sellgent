@@ -111,6 +111,60 @@ export type ChannelOutcome =
     }
   | { kind: 'refused'; reason?: string; message: string };
 
+/** One semantic text cell chosen from keys returned by the table scanner. */
+export interface TableTextCellSpec {
+  rowKey: string;
+  columnKey: string;
+  slot: number;
+  value: string;
+}
+
+/** Values the model may request in one virtual table. */
+export interface TableTextFillSpec {
+  /** Optional uniform values for the supported base-SKU columns. */
+  values?: Partial<{
+    retail: string;
+    declared: string;
+    stock: string;
+    weight: string;
+    package: string[];
+  }>;
+  /** Exact row/column/value bindings, including regional-price cells. */
+  cells: readonly TableTextCellSpec[];
+  /** Columns the user deliberately asked this first text-only path to leave alone. */
+  skipColumns: readonly string[];
+}
+
+interface TableTextTarget {
+  id: string;
+  row: string;
+  column: string;
+  slot: number;
+  before: string;
+  after: string;
+  /** Exact model-selected cells must remain individually visible on the card. */
+  exact?: boolean;
+}
+
+interface TableTextSkip {
+  target: string;
+  reason: string;
+}
+
+const TABLE_TEXT_PLAN = Symbol('TableTextPlan');
+
+/** A preflighted table manifest. Only this channel can create a valid value. */
+export interface TableTextPlan {
+  readonly [TABLE_TEXT_PLAN]: true;
+  readonly binding: string;
+  readonly url: string;
+  readonly totalRows: number;
+  readonly rowOrder: readonly string[];
+  readonly targets: readonly TableTextTarget[];
+  readonly skips: readonly TableTextSkip[];
+  readonly intentionalSkips: readonly string[];
+}
+
 export class Channel {
   /** Profile set at construction time or later by the model via set-profile. */
   private sessionProfile: string | undefined;
@@ -255,19 +309,36 @@ export class Channel {
    * off as a full table.
    */
   async enumerateTable(signal?: AbortSignal): Promise<ChannelOutcome> {
-    const firstOutcome = await this.inspectTable(signal);
-    const first = tableScanFrom(firstOutcome);
-    if (!first) return tableOutcome({
+    const initialOutcome = await this.inspectTable(signal);
+    const initial = tableScanFrom(initialOutcome);
+    if (!initial) return tableOutcome({
       ok: false,
       reason: 'unreadable-table-scan',
       hint: 'The table scan did not return structured data. No scrolling was performed.',
     });
-    if (!first.ok) return firstOutcome;
-    if (!first.totalRows || first.totalRows < 1) return tableOutcome({
+    if (!initial.ok) return initialOutcome;
+    if (!initial.totalRows || initial.totalRows < 1) return tableOutcome({
       ok: false,
       reason: 'missing-total-row-count',
       hint: 'The page does not expose a total row count, so complete enumeration cannot be proven.',
     });
+
+    // Enumeration must not inherit the viewport left by a prior write. Starting
+    // at the bottom and then visiting 20%..100% skipped the first three rows on
+    // the real 30-row table.
+    const movedToStart = await this.run(['eval', tableScrollProgram(0)], {
+      json: true,
+      ...(signal ? { signal } : {}),
+    });
+    if (movedToStart.exitCode !== 0 && movedToStart.exitCode !== null) {
+      return tableOutcome({ ok: false, reason: 'table-scroll-failed', hint: movedToStart.stderr || movedToStart.stdout });
+    }
+    await pause(350, signal);
+    const firstOutcome = await this.inspectTable(signal);
+    const first = tableScanFrom(firstOutcome);
+    if (!first?.ok || first.url !== initial.url || first.totalRows !== initial.totalRows) {
+      return tableOutcome({ ok: false, reason: 'table-changed-before-enumeration', hint: 'The table identity changed while moving to its first window.' });
+    }
 
     const seen = new Map<string, string>();
     const collect = (scan: TableScan): string | undefined => {
@@ -344,6 +415,294 @@ export class Channel {
         ? {}
         : { hint: `Only ${seen.size} of ${first.totalRows} unique rows were observed.` }),
     }, complete ? 0 : 1);
+  }
+
+  /**
+   * Read every requested text cell before a table write is offered for approval.
+   *
+   * This resolves semantic row/column addresses afresh in each virtual window;
+   * no snapshot ref or DOM node survives between windows. Missing, ambiguous,
+   * readonly, and non-text controls become explicit skips and cannot enter the
+   * write manifest.
+   */
+  async prepareTableTextFill(
+    spec: TableTextFillSpec,
+    signal?: AbortSignal,
+  ): Promise<{ ok: true; plan: TableTextPlan } | { ok: false; message: string }> {
+    const firstOutcome = await this.inspectTable(signal);
+    const first = tableScanFrom(firstOutcome);
+    if (!first || !first.url || !first.totalRows || first.totalRows < 1) {
+      return { ok: false, message: 'The table must expose a stable URL and total row count before a batch can be prepared.' };
+    }
+    if (first.reason === 'duplicate-row-keys') {
+      return { ok: false, message: 'The table does not expose unique semantic row keys. Nothing was written.' };
+    }
+    const request = requestedTableValues(spec, first.columns ?? []);
+    if (!request.ok) return request;
+    const requested = request.values;
+
+    const targets = new Map<string, TableTextTarget>();
+    const skips = new Map<string, TableTextSkip>();
+    const rows = new Set<string>();
+    const collect = (window: TableTextWindow): string | undefined => {
+      if (window.url !== first.url || window.totalRows !== first.totalRows) {
+        return 'The page changed while the table was being prepared. Nothing was written.';
+      }
+      for (const row of window.rows) rows.add(row);
+      for (const skip of window.skips) {
+        const prior = skips.get(skip.target);
+        if (prior && prior.reason !== skip.reason) return `Ambiguous table target ${skip.target}.`;
+        skips.set(skip.target, skip);
+      }
+      for (const target of window.targets) {
+        const prior = targets.get(target.id);
+        if (prior && (prior.before !== target.before || prior.after !== target.after)) {
+          return `Ambiguous table target ${target.id}.`;
+        }
+        targets.set(target.id, target);
+      }
+      return undefined;
+    };
+
+    const movedToStart = await this.run(['eval', tableScrollProgram(0)], {
+      json: true,
+      ...(signal ? { signal } : {}),
+    });
+    if (movedToStart.exitCode !== 0 && movedToStart.exitCode !== null) {
+      return { ok: false, message: movedToStart.stderr || movedToStart.stdout || 'The virtual table did not accept the scroll.' };
+    }
+    await pause(350, signal);
+    const firstWindow = await this.readTableTextWindow(requested, signal);
+    if (!firstWindow.ok) return { ok: false, message: firstWindow.message };
+    const firstProblem = collect(firstWindow.window);
+    if (firstProblem) return { ok: false, message: firstProblem };
+
+    const rendered = Math.max(1, firstWindow.window.rows.length);
+    // Preflight does not know the complete row order yet, so it cannot seek a
+    // missing SKU by name. Sample at half-window intervals to ensure adjacent
+    // virtual windows overlap substantially; execution can then use the row
+    // order collected here for exact pending-row seeks.
+    const windows = Math.max(1, Math.ceil(first.totalRows / Math.max(1, Math.floor(rendered / 2))));
+    for (let step = 1; step <= windows && rows.size < first.totalRows; step++) {
+      const moved = await this.run(['eval', tableScrollProgram(step / windows)], {
+        json: true,
+        ...(signal ? { signal } : {}),
+      });
+      if (moved.exitCode !== 0 && moved.exitCode !== null) {
+        return { ok: false, message: moved.stderr || moved.stdout || 'The virtual table did not accept the scroll.' };
+      }
+      await pause(350, signal);
+      const next = await this.readTableTextWindow(requested, signal);
+      if (!next.ok) return next;
+      const problem = collect(next.window);
+      if (problem) return { ok: false, message: problem };
+    }
+
+    if (rows.size !== first.totalRows) {
+      return { ok: false, message: `Only ${rows.size} of ${first.totalRows} rows could be prepared. Nothing was written.` };
+    }
+    const missingRows = [...new Set(requested.flatMap((target) => target.row ? [target.row] : []))]
+      .filter((row) => !rows.has(row));
+    if (missingRows.length > 0) {
+      return { ok: false, message: `Requested table rows were not found: ${missingRows.join(', ')}. Nothing was written.` };
+    }
+    const expected = requested.reduce((count, target) => count + (target.row ? 1 : first.totalRows!), 0);
+    if (targets.size + skips.size !== expected) {
+      return { ok: false, message: 'The table did not provide one unambiguous result for every requested cell. Nothing was written.' };
+    }
+
+    const exactIds = new Set(spec.cells.map((cell) =>
+      `${cell.rowKey}\u0001${cell.columnKey}\u0001${cell.slot}`,
+    ));
+    const sortedTargets = [...targets.values()]
+      .map((target) => exactIds.has(target.id) ? { ...target, exact: true } : target)
+      .sort((a, b) => a.id.localeCompare(b.id));
+    const sortedSkips = [...skips.values()].sort((a, b) => a.target.localeCompare(b.target));
+    const intentionalSkips = [...new Set(spec.skipColumns)].sort();
+    const binding = tableManifestBinding(first.url, first.totalRows, sortedTargets, sortedSkips, intentionalSkips);
+    return {
+      ok: true,
+      plan: {
+        [TABLE_TEXT_PLAN]: true,
+        binding,
+        url: first.url,
+        totalRows: first.totalRows,
+        rowOrder: [...rows],
+        targets: sortedTargets,
+        skips: sortedSkips,
+        intentionalSkips,
+      },
+    };
+  }
+
+  /** Execute an approved preflighted manifest, then read every changed cell back. */
+  async applyTableTextFill(
+    plan: TableTextPlan,
+    credential: ApprovalCredential,
+    signal?: AbortSignal,
+  ): Promise<ChannelOutcome> {
+    if (!isTableTextPlan(plan)) {
+      return { kind: 'refused', message: 'Invalid table write manifest.' };
+    }
+    if (!isValidCredential(credential)) {
+      return { kind: 'refused', message: 'Invalid or already-used approval credential.' };
+    }
+    if (credential.target !== `table-text-manifest:${plan.binding}` || credential.pageDigest !== plan.url) {
+      return { kind: 'refused', message: 'The approval does not bind this table manifest and page.' };
+    }
+
+    const targets = new Map(plan.targets.map((target) => [target.id, target]));
+    const targetIdsByRow = new Map<string, string[]>();
+    for (const target of targets.values()) {
+      const ids = targetIdsByRow.get(target.row);
+      if (ids) ids.push(target.id);
+      else targetIdsByRow.set(target.row, [target.id]);
+    }
+    const rowOrder = new Set(plan.rowOrder);
+    if (rowOrder.size !== plan.totalRows || [...targetIdsByRow.keys()].some((row) => !rowOrder.has(row))) {
+      return { kind: 'refused', message: 'The prepared table manifest does not bind every target to the complete stable row order.' };
+    }
+    const coverPendingRows = async (
+      completed: Set<string>,
+      visitWindow: () => Promise<string | undefined>,
+      phase: 'write' | 'readback',
+    ): Promise<string | undefined> => {
+      let stalled = 0;
+      for (let attempt = 0; attempt < plan.totalRows + 4 && completed.size < targets.size; attempt++) {
+        const row = plan.rowOrder.find((candidate) =>
+          targetIdsByRow.get(candidate)!.some((id) => !completed.has(id)),
+        );
+        if (!row) break;
+        const rowIndex = plan.rowOrder.indexOf(row);
+        const fraction = plan.totalRows <= 1 ? 0 : rowIndex / (plan.totalRows - 1);
+        const moved = await this.run(['eval', tableScrollToRowProgram(row, fraction)], {
+          json: true,
+          ...(signal ? { signal } : {}),
+        });
+        if (moved.exitCode !== 0 && moved.exitCode !== null) {
+          return moved.stderr || moved.stdout || `The virtual table could not seek to ${row}.`;
+        }
+        await pause(500, signal);
+        const before = completed.size;
+        const problem = await visitWindow();
+        if (problem) return problem;
+        stalled = completed.size === before ? stalled + 1 : 0;
+        if (stalled >= 3) {
+          return `The ${phase} could not reach pending row ${row} after three semantic seeks.`;
+        }
+      }
+      return completed.size === targets.size
+        ? undefined
+        : `Only ${completed.size} of ${targets.size} approved text cells completed ${phase}.`;
+    };
+    const written = new Set<string>();
+    const writeWindow = async (): Promise<string | undefined> => {
+      const pending = [...targets.values()].filter((target) => !written.has(target.id));
+      if (pending.length === 0) return undefined;
+      const result = await this.run(['eval', tableTextProgram({ mode: 'write', targets: pending })], {
+        json: true,
+        ...(signal ? { signal } : {}),
+      });
+      const outcome = tableTextWindowFrom(result.stdout);
+      if (result.exitCode !== 0 && result.exitCode !== null) return result.stderr || result.stdout || 'The table write did not run.';
+      if (!outcome?.ok) return outcome?.error || outcome?.message || 'The table write failed.';
+      if (outcome.url !== plan.url || outcome.totalRows !== plan.totalRows) {
+        return 'The table identity changed while the approved write was running.';
+      }
+      for (const id of outcome.written) written.add(id);
+      return outcome.error;
+    };
+
+    const movedToStart = await this.run(['eval', tableScrollProgram(0)], {
+      json: true,
+      ...(signal ? { signal } : {}),
+    });
+    if (movedToStart.exitCode !== 0 && movedToStart.exitCode !== null) {
+      return { kind: 'refused', message: movedToStart.stderr || movedToStart.stdout || 'The virtual table did not accept the scroll.' };
+    }
+    await pause(350, signal);
+    consumeCredential(credential);
+    let failure = await writeWindow();
+    if (!failure && written.size < targets.size) {
+      failure = await coverPendingRows(written, writeWindow, 'write');
+    }
+
+    let observed: TableTextWindow | undefined;
+    const readBack = new Set<string>();
+    if (!failure && written.size === targets.size) {
+      const checkWindow = async (): Promise<string | undefined> => {
+        const pending = [...targets.values()].filter((target) => !readBack.has(target.id));
+        if (pending.length === 0) return undefined;
+        const result = await this.run(['eval', tableTextProgram({ mode: 'read', targets: pending })], {
+          json: true,
+          ...(signal ? { signal } : {}),
+        });
+        observed = tableTextWindowFrom(result.stdout);
+        if (result.exitCode !== 0 && result.exitCode !== null) return result.stderr || result.stdout || 'The table readback did not run.';
+        if (!observed?.ok) return observed?.error || observed?.message || 'The table readback failed.';
+        if (observed.url !== plan.url || observed.totalRows !== plan.totalRows) {
+          return 'The table identity changed before readback completed.';
+        }
+        for (const target of observed.targets) {
+          const expected = targets.get(target.id);
+          if (!expected || !tableTextValuesEqual(target.before, expected.after)) {
+            return `Readback did not match the approved value for ${target.id}: expected ${expected?.after ?? '(missing)'}, observed ${target.before}.`;
+          }
+          readBack.add(target.id);
+        }
+        return observed.error;
+      };
+      const movedToReadStart = await this.run(['eval', tableScrollProgram(0)], {
+        json: true,
+        ...(signal ? { signal } : {}),
+      });
+      if (movedToReadStart.exitCode !== 0 && movedToReadStart.exitCode !== null) {
+        failure = movedToReadStart.stderr || movedToReadStart.stdout || 'The virtual table did not accept the scroll.';
+      } else {
+        await pause(350, signal);
+        failure = await checkWindow();
+      }
+      if (!failure && readBack.size < targets.size) {
+        failure = await coverPendingRows(readBack, checkWindow, 'readback');
+      }
+    }
+
+    const complete = !failure && written.size === targets.size && readBack.size === targets.size;
+    const summary = {
+      ok: complete,
+      totalRows: plan.totalRows,
+      approvedTextCells: targets.size,
+      written: written.size,
+      verified: readBack.size,
+      skippedColumns: plan.intentionalSkips,
+      skipped: plan.skips,
+      ...(failure ? { error: failure } : {}),
+    };
+    return {
+      kind: 'ran',
+      verbClass: 'write',
+      result: { exitCode: complete ? 0 : 1, stdout: JSON.stringify(summary), stderr: '' },
+      audit: tableTextAudit(credential),
+      verdict: complete
+        ? { ok: true, observed: `${readBack.size} approved text cells read back across ${plan.totalRows} rows.` }
+        : { ok: false, failure: written.size > 0 ? 'intent' : 'execution', observed: failure || 'The complete table manifest was not verified.', nextStep: 'Stop. Inspect the table before any further write.' },
+    };
+  }
+
+  private async readTableTextWindow(
+    requested: readonly TableTextRequestedValue[],
+    signal?: AbortSignal,
+  ): Promise<{ ok: true; window: TableTextWindow } | { ok: false; message: string }> {
+    const result = await this.run(['eval', tableTextProgram({ mode: 'read', targets: requested })], {
+      json: true,
+      ...(signal ? { signal } : {}),
+    });
+    const window = tableTextWindowFrom(result.stdout);
+    if (result.exitCode !== 0 && result.exitCode !== null) {
+      return { ok: false, message: result.stderr || result.stdout || 'The table window could not be read.' };
+    }
+    if (!window?.ok) return { ok: false, message: window?.error || window?.message || 'The table window was not readable.' };
+    return { ok: true, window };
   }
 
   /**
@@ -640,6 +999,9 @@ const READ_ONLY_TABLE_SCAN = String.raw`(() => {
   if (grids.length === 0) {
     return JSON.stringify({ ok: false, reason: 'no-supported-table', hint: 'Open the SKU price and inventory table first.' });
   }
+  const totalMatch = /总sku数量\s*[:：]\s*(\d+)/i.exec((document.body && document.body.innerText) || '');
+  const totalRows = totalMatch ? Number(totalMatch[1]) : null;
+  const allColumns = [...new Map(grids.flatMap((grid) => grid.columns).map((column) => [column.key, column])).values()];
   const duplicateKeys = grids.map((grid) => {
     const seen = new Set(), duplicates = new Set();
     for (const row of grid.rows) {
@@ -663,14 +1025,15 @@ const READ_ONLY_TABLE_SCAN = String.raw`(() => {
   if (joinBy === 'unavailable' || renderedRows.length === 0) {
     return JSON.stringify({
       ok: false,
+      url: location.href,
+      totalRows,
       reason: duplicateKeys.some((keys) => keys.length > 0) ? 'duplicate-row-keys' : 'ambiguous-row-keys',
       grids: grids.map((grid) => ({ columns: grid.columns, renderedRows: grid.rows.length })),
+      columns: allColumns,
       duplicateKeys,
       hint: 'The visible table rows could not be joined by a stable SKU key.',
     });
   }
-  const totalMatch = /总sku数量\s*[:：]\s*(\d+)/i.exec((document.body && document.body.innerText) || '');
-  const totalRows = totalMatch ? Number(totalMatch[1]) : null;
   const holders = deepAll('.ait-table-tbody-virtual-holder,[class*="virtual-holder"]')
     .filter((el) => laidOut(el) && !/(-inner|_inner)\b/.test(String(el.className || '')));
   const virtual = (totalRows !== null && totalRows > renderedRows.length)
@@ -682,12 +1045,17 @@ const READ_ONLY_TABLE_SCAN = String.raw`(() => {
     totalRows,
     virtual,
     grids: grids.map((grid) => ({ columns: grid.columns, renderedRows: grid.rows.length })),
-    columns: [...new Map(grids.flatMap((grid) => grid.columns).map((column) => [column.key, column])).values()],
+    columns: allColumns,
     renderedRows,
   });
 })()`;
 
 interface TableScanRow {
+  key: string;
+  label: string;
+}
+
+interface TableScanColumn {
   key: string;
   label: string;
 }
@@ -698,6 +1066,7 @@ interface TableScan {
   url?: string;
   totalRows?: number | null;
   virtual?: boolean;
+  columns?: TableScanColumn[];
   renderedRows?: TableScanRow[];
 }
 
@@ -738,6 +1107,11 @@ function findTableScan(value: unknown): TableScan | undefined {
           ? { totalRows: candidate.totalRows as number | null }
           : {}),
         ...(typeof candidate.virtual === 'boolean' ? { virtual: candidate.virtual } : {}),
+        ...(Array.isArray(candidate.columns) && candidate.columns.every((column) => {
+          if (!column || typeof column !== 'object') return false;
+          const entry = column as Record<string, unknown>;
+          return typeof entry.key === 'string' && typeof entry.label === 'string';
+        }) ? { columns: candidate.columns as TableScanColumn[] } : {}),
         ...(Array.isArray(rows) ? { renderedRows: rows as TableScanRow[] } : {}),
       };
     }
@@ -747,6 +1121,379 @@ function findTableScan(value: unknown): TableScan | undefined {
     if (nested) return nested;
   }
   return undefined;
+}
+
+interface TableTextRequestedValue {
+  row?: string;
+  column: string;
+  slot: number;
+  after: string;
+}
+
+interface TableTextWindow {
+  ok: boolean;
+  url?: string;
+  totalRows?: number | null;
+  rows: string[];
+  targets: TableTextTarget[];
+  skips: TableTextSkip[];
+  written: string[];
+  error?: string;
+  message?: string;
+}
+
+function requestedTableValues(
+  spec: TableTextFillSpec,
+  columns: readonly TableScanColumn[],
+): { ok: true; values: TableTextRequestedValue[] } | { ok: false; message: string } {
+  const values: TableTextRequestedValue[] = [];
+  const uniform = new Set<string>();
+  for (const column of ['retail', 'declared', 'stock', 'weight'] as const) {
+    const value = spec.values?.[column];
+    if (typeof value === 'string') {
+      uniform.add(`${column}\u00010`);
+      values.push({ column, slot: 0, after: value });
+    }
+  }
+  for (const [slot, value] of (spec.values?.package ?? []).entries()) {
+    uniform.add(`package\u0001${slot}`);
+    values.push({ column: 'package', slot, after: value });
+  }
+  const knownColumns = new Set(columns.map((column) => column.key));
+  const exact = new Set<string>();
+  for (const cell of spec.cells) {
+    if (!cell.rowKey.trim() || !cell.columnKey.trim() || !Number.isInteger(cell.slot) || cell.slot < 0) {
+      return { ok: false, message: 'Every exact table cell needs a non-empty rowKey and columnKey plus a non-negative integer slot.' };
+    }
+    if (!knownColumns.has(cell.columnKey)) {
+      return { ok: false, message: `Requested table column was not detected: ${cell.columnKey}. Nothing was written.` };
+    }
+    const field = `${cell.columnKey}\u0001${cell.slot}`;
+    if (uniform.has(field)) {
+      return { ok: false, message: `Exact table cell overlaps a uniform value: ${cell.rowKey} / ${cell.columnKey}[${cell.slot + 1}].` };
+    }
+    const id = `${cell.rowKey}\u0001${field}`;
+    if (exact.has(id)) {
+      return { ok: false, message: `Exact table cell was requested more than once: ${cell.rowKey} / ${cell.columnKey}[${cell.slot + 1}].` };
+    }
+    exact.add(id);
+    values.push({ row: cell.rowKey, column: cell.columnKey, slot: cell.slot, after: cell.value });
+  }
+  return values.length > 0
+    ? { ok: true, values }
+    : { ok: false, message: 'Choose at least one uniform base value or exact text-table cell.' };
+}
+
+function tableManifestBinding(
+  url: string,
+  totalRows: number,
+  targets: readonly TableTextTarget[],
+  skips: readonly TableTextSkip[],
+  intentionalSkips: readonly string[],
+): string {
+  // This is an identity binding, not a secrecy boundary. JSON is used instead
+  // of an ad-hoc joined string so row labels cannot make two manifests collide.
+  return JSON.stringify({ url, totalRows, targets, skips, intentionalSkips: [...intentionalSkips].sort() });
+}
+
+function isTableTextPlan(value: unknown): value is TableTextPlan {
+  return typeof value === 'object' && value !== null && TABLE_TEXT_PLAN in value;
+}
+
+function tableTextAudit(credential: ApprovalCredential): WriteAudit {
+  return {
+    credentialId: credential.id,
+    columnVerified: credential.columnVerified,
+    before: credential.before,
+    after: credential.after,
+    approvalMode: credential.approvalMode,
+    permissionLevel: credential.permissionLevel,
+    sensitivity: credential.sensitivity,
+    ...(credential.sensitivityReason ? { sensitivityReason: credential.sensitivityReason } : {}),
+  };
+}
+
+function tableTextValuesEqual(observed: string, approved: string): boolean {
+  if (observed === approved) return true;
+  const left = observed.trim();
+  const right = approved.trim();
+  if (left === '' || right === '') return false;
+  const leftNumber = Number(left);
+  const rightNumber = Number(right);
+  return Number.isFinite(leftNumber) && Number.isFinite(rightNumber) && leftNumber === rightNumber;
+}
+
+function tableTextWindowFrom(value: unknown): TableTextWindow | undefined {
+  const found = findTableTextWindow(value);
+  if (!found) return undefined;
+  const rows = Array.isArray(found.rows) && found.rows.every((row) => typeof row === 'string') ? found.rows : [];
+  const targets = Array.isArray(found.targets) ? found.targets.filter(isTableTextTarget) : [];
+  const skips = Array.isArray(found.skips) ? found.skips.filter(isTableTextSkip) : [];
+  const written = Array.isArray(found.written) && found.written.every((id) => typeof id === 'string') ? found.written : [];
+  return {
+    ok: found.ok === true,
+    ...(typeof found.url === 'string' ? { url: found.url } : {}),
+    ...(typeof found.totalRows === 'number' || found.totalRows === null ? { totalRows: found.totalRows } : {}),
+    rows,
+    targets,
+    skips,
+    written,
+    ...(typeof found.error === 'string' ? { error: found.error } : {}),
+    ...(typeof found.message === 'string' ? { message: found.message } : {}),
+  };
+}
+
+function findTableTextWindow(value: unknown): Record<string, unknown> | undefined {
+  if (typeof value === 'string') {
+    try {
+      return findTableTextWindow(JSON.parse(value));
+    } catch {
+      const start = value.indexOf('{');
+      return start === -1 ? undefined : findTableTextWindow(value.slice(start));
+    }
+  }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const candidate = value as Record<string, unknown>;
+  if (typeof candidate.ok === 'boolean' && ('targets' in candidate || 'message' in candidate)) return candidate;
+  for (const key of ['data', 'result', 'value']) {
+    const nested = findTableTextWindow(candidate[key]);
+    if (nested) return nested;
+  }
+  return undefined;
+}
+
+function isTableTextTarget(value: unknown): value is TableTextTarget {
+  if (!value || typeof value !== 'object') return false;
+  const target = value as Record<string, unknown>;
+  return typeof target.id === 'string' && typeof target.row === 'string'
+    && typeof target.column === 'string' && typeof target.slot === 'number'
+    && typeof target.before === 'string' && typeof target.after === 'string';
+}
+
+function isTableTextSkip(value: unknown): value is TableTextSkip {
+  return !!value && typeof value === 'object'
+    && typeof (value as Record<string, unknown>).target === 'string'
+    && typeof (value as Record<string, unknown>).reason === 'string';
+}
+
+/**
+ * The closed DOM program for table preflight, write, and readback.
+ *
+ * The only dynamic part is JSON data made from the typed manifest. It never
+ * receives model code, selectors, or refs. Semantic row/column keys are
+ * matched against identities derived inside the page on every virtual window.
+ */
+function tableTextProgram(payload: {
+  mode: 'read' | 'write';
+  targets: readonly (TableTextRequestedValue | TableTextTarget)[];
+}): string {
+  return String.raw`(() => {
+  const data = ${JSON.stringify(payload)};
+  const text = (el) => ((el && el.textContent) || '').replace(/\s+/g, ' ').trim();
+  const box = (el) => { try { return el.getBoundingClientRect(); } catch { return null; } };
+  const laidOut = (el) => {
+    const r = box(el); if (!r || r.width <= 0 || r.height <= 0) return false;
+    const s = getComputedStyle(el); return s.display !== 'none' && s.visibility !== 'hidden';
+  };
+  const deepAll = (selector, root = document) => {
+    const out = [], seen = new Set();
+    const walk = (node) => {
+      if (!node || seen.has(node)) return; seen.add(node);
+      try { out.push(...node.querySelectorAll(selector)); } catch { return; }
+      let all = []; try { all = node.querySelectorAll('*'); } catch { return; }
+      for (const el of all) if (el.shadowRoot) walk(el.shadowRoot);
+    };
+    walk(root); return out;
+  };
+  const headerKey = (raw) => {
+    const value = raw.replace(/^[\s*✱＊]+/, '').replace(/\s+/g, ' ').trim();
+    const bare = value.replace(/\s*[（(]\s*CNY\s*[）)]\s*/gi, '').replace(/\s+/g, '');
+    if (/^零售价$/.test(bare)) return 'retail';
+    if (/^货值$/.test(bare)) return 'declared';
+    if (/^(商家仓库存|库存)$/.test(bare)) return 'stock';
+    if (/^重量/.test(bare)) return 'weight';
+    if (/^包装尺寸/.test(bare)) return 'package';
+    const country = /^(.+?)零售价$/.exec(bare);
+    if (country && country[1] && country[1].length <= 16) return 'country:' + country[1];
+    return null;
+  };
+  const controls = (cell) => deepAll('input:not([type=hidden]),textarea', cell).filter(laidOut);
+  const usable = (el) => {
+    if (el.disabled || el.readOnly) return false;
+    if (el.tagName === 'TEXTAREA') return true;
+    const type = String(el.type || 'text').toLowerCase();
+    return type === 'text' || type === 'number' || type === 'tel' || type === 'search';
+  };
+  const rowKey = (row) => {
+    const cells = [...row.children].filter(laidOut);
+    const first = cells.findIndex((cell) => {
+      try { return !!cell.querySelector('input:not([type=hidden]),textarea,[role=combobox],button'); } catch { return false; }
+    });
+    if (first > 0) {
+      const parts = cells.slice(0, first).map(text).filter(Boolean);
+      if (parts.length) return parts.join(' / ').slice(0, 120);
+    }
+    return text(row).slice(0, 120);
+  };
+  const wanted = data.targets;
+  const manifestMode = wanted.every((target) => typeof target.id === 'string');
+  // A prepared manifest contains one target per row, but a rendered row must
+  // visit each column/slot only once. Iterating the full manifest here wrote
+  // the first field, then immediately revisited it with the same approved
+  // before-value and stopped as stale.
+  const requestedFields = [...new Map(wanted.map((target) => [target.column + '\u0001' + (target.slot || 0), target])).values()];
+  const uniformRequests = manifestMode ? new Map() : new Map(wanted
+    .filter((target) => typeof target.row !== 'string')
+    .map((target) => [target.column + '\u0001' + (target.slot || 0), target]));
+  const exactRequests = manifestMode ? new Map() : new Map(wanted
+    .filter((target) => typeof target.row === 'string')
+    .map((target) => [target.row + '\u0001' + target.column + '\u0001' + (target.slot || 0), target]));
+  const wantedColumns = new Set(requestedFields.map((target) => target.column));
+  const totalMatch = /总sku数量\s*[:：]\s*(\d+)/i.exec((document.body && document.body.innerText) || '');
+  const totalRows = totalMatch ? Number(totalMatch[1]) : null;
+  const grids = [];
+  for (const root of deepAll('.ait-table,table,[role=grid]')) {
+    if (!laidOut(root) || grids.some((grid) => grid.root.contains(root))) continue;
+    const headers = deepAll('th,[role=columnheader],[class*=columnheader],[class*="table-th"],[class*="head-cell"],[class*="header-cell"]', root)
+      .filter(laidOut)
+      .filter((el, index, all) => !all.some((other, otherIndex) => otherIndex !== index && el.contains(other)))
+      .map((el) => ({ el, key: headerKey(text(el)), label: text(el) }));
+    const positions = new Map(); let duplicate = false;
+    headers.forEach((header, index) => {
+      if (!header.key) return;
+      if (positions.has(header.key)) duplicate = true;
+      positions.set(header.key, index);
+    });
+    if (!duplicate && [...wantedColumns].every((key) => positions.has(key))) grids.push({ root, headers, positions });
+  }
+  if (grids.length !== 1) return JSON.stringify({ ok: false, url: location.href, totalRows, message: grids.length === 0 ? 'Requested table columns could not be mapped by header order.' : 'More than one table matches the requested columns.' });
+  const grid = grids[0];
+  const headerBottom = Math.max(...grid.headers.map((header) => (box(header.el) || { bottom: -Infinity }).bottom));
+  const rows = [], seenRows = new Set(), targets = [], skips = [], written = [], assignments = [];
+  const planned = manifestMode ? new Map(wanted.map((target) => [target.id, target])) : new Map();
+  for (const row of deepAll('tr,[role=row],[class*="table-row"],[class*="tableRow"]', grid.root)) {
+    if (!laidOut(row)) continue;
+    try { if (row.querySelector('tr,[role=row],[class*="table-row"],[class*="tableRow"]')) continue; } catch { continue; }
+    const r = box(row); if (!r || r.bottom <= headerBottom + 1) continue;
+    const label = text(row);
+    if (!label || /^(——\s*到底了\s*——|没有更多|暂无数据|总sku数量)/.test(label)) continue;
+    const key = rowKey(row); if (!key || seenRows.has(key)) continue;
+    seenRows.add(key); rows.push(key);
+    const cells = [...row.children].filter(laidOut);
+    for (const requested of requestedFields) {
+      const slot = requested.slot || 0;
+      const id = key + '\u0001' + requested.column + '\u0001' + slot;
+      const target = planned.get(id);
+      if (manifestMode && !target) continue;
+      const request = target || exactRequests.get(id) || uniformRequests.get(requested.column + '\u0001' + slot);
+      if (!request) continue;
+      const index = grid.positions.get(requested.column);
+      const cell = typeof index === 'number' && cells.length === grid.headers.length ? cells[index] : null;
+      const field = cell ? controls(cell)[slot] : null;
+      if (!field || !usable(field)) {
+        if (data.mode === 'read' && !target) skips.push({ target: key + ' / ' + requested.column + '[' + (slot + 1) + ']', reason: !cell ? 'header-to-cell mapping was ambiguous' : 'control is not a writable text field' });
+        else if (target) return JSON.stringify({ ok: false, url: location.href, totalRows, rows, targets, skips, written, error: 'Approved target is no longer one writable text field: ' + id });
+        continue;
+      }
+      if (data.mode === 'write') {
+        if (String(field.value) !== target.before) return JSON.stringify({ ok: false, url: location.href, totalRows, rows, targets, skips, written, error: 'Current value changed before write: ' + id });
+        const proto = field.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+        const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+        if (!setter) return JSON.stringify({ ok: false, url: location.href, totalRows, rows, targets, skips, written, error: 'Native value setter unavailable: ' + id });
+        assignments.push({ id, row: key, column: requested.column, slot, field, setter, target });
+      } else if (target) {
+        targets.push({ id, row: key, column: requested.column, slot, before: String(field.value), after: target.after });
+      } else {
+        targets.push({ id, row: key, column: requested.column, slot, before: String(field.value), after: request.after });
+      }
+    }
+  }
+  // Resolve and validate the whole rendered window before its first mutation.
+  // Then write every value before blurring anything: Formily can re-render on
+  // blur, which would stale later controls in the same batch.
+  if (data.mode === 'write') {
+    for (const assignment of assignments) {
+      const { field, setter, target } = assignment;
+      try { field.focus({ preventScroll: true }); } catch { try { field.focus(); } catch {} }
+      setter.call(field, '');
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+      setter.call(field, target.after);
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+      field.dispatchEvent(new Event('change', { bubbles: true }));
+      targets.push({ id: assignment.id, row: assignment.row, column: assignment.column, slot: assignment.slot, before: String(field.value), after: target.after });
+      written.push(assignment.id);
+    }
+    for (const { field } of assignments) {
+      field.dispatchEvent(new Event('blur', { bubbles: false }));
+      field.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+      try { field.blur(); } catch {}
+    }
+  }
+  return JSON.stringify({ ok: true, url: location.href, totalRows, rows, targets, skips, written });
+})()`;
+}
+
+/** Seek each virtual holder toward one semantic SKU row, never a DOM ref. */
+function tableScrollToRowProgram(rowKey: string, fraction: number): string {
+  return String.raw`(() => {
+    const wanted = ${JSON.stringify(rowKey)};
+    const fraction = ${JSON.stringify(fraction)};
+    const text = (el) => ((el && el.textContent) || '').replace(/\s+/g, ' ').trim();
+    const box = (el) => { try { return el.getBoundingClientRect(); } catch { return null; } };
+    const laidOut = (el) => {
+      const r = box(el); if (!r || r.width <= 0 || r.height <= 0) return false;
+      const style = getComputedStyle(el); return style.display !== 'none' && style.visibility !== 'hidden';
+    };
+    const deepAll = (selector, root = document) => {
+      const found = [], seen = new Set();
+      const walk = (node) => {
+        if (!node || seen.has(node)) return; seen.add(node);
+        try { found.push(...node.querySelectorAll(selector)); } catch { return; }
+        let all = []; try { all = node.querySelectorAll('*'); } catch { return; }
+        for (const el of all) if (el.shadowRoot) walk(el.shadowRoot);
+      };
+      walk(root); return found;
+    };
+    const keyOf = (row) => {
+      const cells = [...row.children].filter(laidOut);
+      const first = cells.findIndex((cell) => {
+        try { return !!cell.querySelector('input:not([type=hidden]),textarea,[role=combobox],button'); } catch { return false; }
+      });
+      if (first > 0) {
+        const parts = cells.slice(0, first).map(text).filter(Boolean);
+        if (parts.length) return parts.join(' / ').slice(0, 120);
+      }
+      return text(row).slice(0, 120);
+    };
+    const holders = deepAll('.ait-table-tbody-virtual-holder,[class*="virtual-holder"]')
+      .filter((el) => laidOut(el) && !/(-inner|_inner)\b/.test(String(el.className || '')));
+    const moved = [];
+    for (const holder of holders) {
+      const rows = deepAll('tr,[role=row],[class*="table-row"],[class*="tableRow"]', holder)
+        .filter(laidOut)
+        .filter((row) => {
+          try { return !row.querySelector('tr,[role=row],[class*="table-row"],[class*="tableRow"]'); } catch { return false; }
+        });
+      const hit = rows.find((row) => keyOf(row) === wanted);
+      const max = Math.max(0, holder.scrollHeight - holder.clientHeight);
+      if (hit) {
+        const hr = box(holder), rr = box(hit);
+        if (hr && rr && (rr.top < hr.top + 4 || rr.bottom > hr.bottom - 4)) {
+          const delta = Math.round((rr.top + rr.bottom - hr.top - hr.bottom) / 2);
+          holder.scrollTop = Math.max(0, Math.min(max, holder.scrollTop + delta));
+          moved.push({ found: true, delta });
+        } else {
+          moved.push({ found: true, delta: 0 });
+        }
+      } else {
+        const to = Math.round(max * fraction);
+        const delta = to - Math.round(holder.scrollTop);
+        holder.scrollTop = to;
+        moved.push({ found: false, delta });
+      }
+    }
+    return JSON.stringify({ ok: true, row: wanted, holders: holders.length, moved });
+  })()`;
 }
 
 function tableScrollProgram(fraction: number): string {
