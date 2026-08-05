@@ -16,7 +16,7 @@ import { Gate } from './gate/gate.js';
 import { Perception } from './perception/perception.js';
 import { Kernel } from './kernel/loop.js';
 import { systemPrompt } from './kernel/prompt.js';
-import { Session, dropTrailingIncompleteTurn } from './agent/history.js';
+import { Session } from './agent/history.js';
 import { JsonlSessionStore } from './session/jsonlSessionStore.js';
 import { JsonlMemoryStore } from './memory/jsonlMemoryStore.js';
 import { TemplateStore } from './memory/templateStore.js';
@@ -180,14 +180,11 @@ async function main(): Promise<void> {
     memory,
   });
 
-  // Continue the last conversation when there is one. Restoring keeps the
-  // system prompt that history was produced under, so the model is not judged
-  // against rules it never saw.
-  const restored = await sessionStore.load();
-  const session =
-    restored && restored.length > 0
-      ? Session.restore(systemPrompt(), dropTrailingIncompleteTurn(restored))
-      : Session.create(systemPrompt());
+  // A startup begins a fresh conversation. `/resume` is an explicit CLI action:
+  // the user chooses which saved transcript becomes active, rather than the
+  // process silently reviving whichever file happened to be newest.
+  await sessionStore.create();
+  const session = Session.create(systemPrompt());
 
   // The browser outlives the process unless we say otherwise: agent-browser
   // keeps a daemon per session, and that daemon holds a Chrome. Nobody closed
@@ -196,7 +193,6 @@ async function main(): Promise<void> {
     await cli.start(
       kernel,
       session,
-      restored && restored.length > 0 ? true : false,
       sessionStore,
       {
         budget: contextBudget(config.session),

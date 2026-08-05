@@ -2,8 +2,9 @@ import { stdout } from 'node:process';
 import { readFile, appendFile, mkdir } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import type { ChatCompletionMessageParam } from 'openai/resources/chat/completions';
-import type { Session } from '../agent/history.js';
+import { Session } from '../agent/history.js';
 import type { Kernel, KernelUI } from '../kernel/loop.js';
+import { systemPrompt } from '../kernel/prompt.js';
 import type { PermissionLevel } from '../config/config.js';
 import { parsePermissionLevel } from '../config/config.js';
 import { resolveCtrlCAction, type CtrlCState } from '../agent/interrupt.js';
@@ -266,7 +267,6 @@ export class Cli {
   async start(
     kernel: Kernel,
     session: Session,
-    continuing = false,
     sessionStore?: SessionStore,
     context?: { budget: number; charsPerToken: number },
   ): Promise<void> {
@@ -279,9 +279,7 @@ export class Cli {
     }
     await this.loadPersistedHistory();
     console.log(this.banner());
-    if (continuing) {
-      console.log(dim(`Continuing the last conversation (${session.turnCount()} turns).\n`));
-    }
+    console.log(dim(`  ${glyph.prompt} /resume to continue a saved conversation.\n`));
 
     const ctrlC: CtrlCState = { running: false, lastCtrlCAt: null };
 
@@ -298,6 +296,7 @@ export class Cli {
     // Not cleared by a turn ending: what ends a turn is the model stopping to
     // ask something, which is the moment the template is most needed next.
     let templateContext: { name: string; data: string } | undefined;
+    let activeSession = session;
 
     this.input.start();
 
@@ -348,6 +347,15 @@ export class Cli {
         }
         if (instruction.startsWith('/profile')) {
           await this.handleProfile(instruction);
+          continue;
+        }
+        if (instruction === '/resume') {
+          const resumed = await this.resumeSession();
+          if (resumed) {
+            activeSession = resumed;
+            this.session = resumed;
+            templateContext = undefined;
+          }
           continue;
         }
 
@@ -410,7 +418,7 @@ export class Cli {
         this.spinner.start();
         try {
           const result = await kernel.runTurn(
-            session,
+            activeSession,
             actualInstruction,
             this.controller.signal,
             templateContext,
@@ -433,6 +441,57 @@ export class Cli {
       await this.persistNewInputLines();
       console.log('\n' + dim('Goodbye.'));
     }
+  }
+
+  /**
+   * `/resume` — select one saved conversation and make it the active transcript.
+   *
+   * Loading through the store also changes its active id, so the next completed
+   * turn appends to the selected JSONL file rather than creating a parallel one.
+   * The current turn is already persisted before the input box is shown, so an
+   * idle-time switch cannot discard completed work.
+   */
+  private async resumeSession(): Promise<Session | undefined> {
+    if (!this.sessionStore) {
+      console.log(dim('\nSaved conversations are not available in this build.\n'));
+      return undefined;
+    }
+
+    const sessions = (await this.sessionStore.list()).filter((session) => session.turnCount > 0);
+    if (sessions.length === 0) {
+      console.log(dim('\nThere are no saved conversations to resume.\n'));
+      return undefined;
+    }
+
+    console.log(`\n${bold('Past conversations:')}`);
+    for (const [index, saved] of sessions.entries()) {
+      const name = saved.name || '(unnamed conversation)';
+      const when = formatSessionTime(saved.lastActiveAt);
+      console.log(`  ${cyan(String(index + 1))}  ${when}  ${saved.turnCount} turns  ${name}`);
+    }
+
+    const answer = (await this.ask('Select a conversation number, or press Enter to cancel: ')).trim();
+    if (answer === '') {
+      console.log(dim('\nResume cancelled.\n'));
+      return undefined;
+    }
+
+    const selectedIndex = Number(answer) - 1;
+    if (!Number.isInteger(selectedIndex) || selectedIndex < 0 || selectedIndex >= sessions.length) {
+      console.log(dim('\nThat is not a conversation in the list.\n'));
+      return undefined;
+    }
+
+    const selected = sessions[selectedIndex]!;
+    const messages = await this.sessionStore.loadById(selected.id);
+    if (!messages) {
+      console.log(dim('\nThat conversation could not be read. The current conversation is unchanged.\n'));
+      return undefined;
+    }
+
+    const resumed = Session.restore(systemPrompt(), messages);
+    console.log(dim(`\nResumed "${selected.name || 'unnamed conversation'}" (${resumed.turnCount()} turns).\n`));
+    return resumed;
   }
 
   /**
@@ -894,7 +953,7 @@ export class Cli {
       console.log(dim('with /memory template.'));
     }
 
-    console.log(dim('\nCommands: /memory · /permission · /profile\n'));
+    console.log(dim('\nCommands: /memory · /permission · /profile · /resume\n'));
   }
 
   /**
@@ -974,4 +1033,11 @@ export class Cli {
 
     return renderBanner(permissionLines);
   }
+}
+
+/** Render a stable, compact timestamp for the conversation picker. */
+function formatSessionTime(value: string): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return date.toISOString().slice(0, 16).replace('T', ' ');
 }

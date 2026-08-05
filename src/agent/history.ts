@@ -37,6 +37,8 @@ export interface ViewOptions {
 export class Session {
   private full: ChatCompletionMessageParam[] = [];
   private readonly systemPrompt: string;
+  /** True only for a transcript loaded from disk into a new CLI process. */
+  private readonly restored: boolean;
   /** 落盘游标：full 中已落盘的消息数；append 之后前移。 */
   private persistedCount = 0;
 
@@ -44,6 +46,7 @@ export class Session {
     systemPrompt: string,
     restored?: ChatCompletionMessageParam[],
   ) {
+    this.restored = Boolean(restored && restored.length > 0);
     if (restored && restored.length > 0) {
       // 恢复路径：保留会话自己存下来的 system prompt。
       //
@@ -143,9 +146,11 @@ export class Session {
   viewForLlm(opts: ViewOptions): LlmView {
     const estOpts = { charsPerToken: opts.charsPerToken };
     const { messages: lived, collapsed } = collapseSupersededObservations(this.full);
+    const recoveryNote = this.restored ? resumedBrowserBoundary() : [];
+    const view = insertAfterSystem(lived, recoveryNote);
 
-    if (estimateTokens(lived, estOpts) <= opts.budget) {
-      return { view: lived, trimmed: false, collapsed };
+    if (estimateTokens(view, estOpts) <= opts.budget) {
+      return { view, trimmed: false, collapsed };
     }
 
     const turns = splitTurns(lived);
@@ -154,7 +159,7 @@ export class Session {
       content: this.systemPrompt,
     };
     const kept: ChatCompletionMessageParam[][] = [];
-    let used = estimateTokens([sys], estOpts);
+    let used = estimateTokens([sys, ...recoveryNote], estOpts);
 
     for (let i = turns.length - 1; i >= 0; i--) {
       const cost = estimateTokens(turns[i], estOpts);
@@ -168,11 +173,34 @@ export class Session {
     }
 
     return {
-      view: [sys, ...kept.flat()],
+      view: [sys, ...recoveryNote, ...kept.flat()],
       trimmed: kept.length < turns.length,
       collapsed,
     };
   }
+}
+
+/**
+ * A restored transcript describes a browser process that no longer exists.
+ * This message is derived at read time rather than persisted, so it cannot
+ * become a recursive part of the conversation or alter the saved history.
+ */
+function resumedBrowserBoundary(): ChatCompletionMessageParam[] {
+  return [{
+    role: 'system',
+    content:
+      'This conversation was resumed after the browser process ended. Any page observation or element reference from earlier turns may be stale. Before using an earlier reference or acting on the page, take a fresh snapshot of the current page. Do not continue an unfinished earlier action without a new user instruction.',
+  }];
+}
+
+/** Add runtime-only context immediately after the stored system prompt. */
+function insertAfterSystem(
+  messages: ChatCompletionMessageParam[],
+  extra: ChatCompletionMessageParam[],
+): ChatCompletionMessageParam[] {
+  if (extra.length === 0) return messages;
+  const at = messages[0]?.role === 'system' ? 1 : 0;
+  return [...messages.slice(0, at), ...extra, ...messages.slice(at)];
 }
 
 /**
