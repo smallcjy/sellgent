@@ -10,9 +10,6 @@ logs/
 sessions/
 # CLI 输入行历史（v0.4.1 P1，NF-4.2；只存用户敲的原始指令行，不做内容脱敏，故强制忽略）
 .input_history
-# 跨会话记忆：用户自己的偏好与站点经验，属运行期产物，同 sessions/ 处理
-# 前导 / 锚定到仓库根，否则会连 src/memory/ 的源码一起忽略
-/memory/
 # 默认 Chrome profile（持久登录态：含 cookie 与会话凭据，禁止入库 —— 同 NF-3.1）
 .sellgent/
 
