@@ -58,13 +58,13 @@ Template 可以引导模型到达目标页面，也可以说明某项能力会�
 - `[done]` 结果反馈：被召回的普通记忆会随任务成功或失败累计 outcome，低收益记忆可以停止出现。
 - `[done]` AliExpress 虚拟 SKU 表格已经有确定性扫描、完整枚举、批量文本写入、批准绑定和逐格回读能力；真实 30 行表格曾完成 30/30 枚举。
 - `[done]` 首个页面能力激活：普通页面的 LLM 工具集不再包含三个 AliExpress 表格工具；URL 与只读表格探测同时成立后才加入，并在执行入口重新验证。真实页面实时报告 20 行时完成了 20/20 枚举且没有写字段。
+- `[done]` 页面能力提示词同步披露：基础 browser prompt 不再讲解 AliExpress 表格工具；只读页面探测成立后，专用说明与三个工具同轮出现。真实运行中模型从通用感知直接转入 `browser_table_scan`，随后完成 20/20 枚举，没有把工具名误发成普通 browser command。
 
 AliExpress 实现仍直接识别中文表头、`.ait-table`、虚拟 holder 和 Formily 行为；动态披露已经成立，但代码归属还没有离开 core。
 
 ## 当前缺口
 
-- `[next]` 工具 schema 已动态披露，但全局 browser capability prompt 仍提前讲解 AliExpress 表格工具；未激活时模型会把工具名误当成普通 browser command。
-- `[later]` 没有通用 Capability registry：首个激活器仍硬编码在 `Channel` 与 `Kernel`，还不能从受信任的能力记录组成活动集合。
+- `[next]` 没有通用 Capability registry：首个激活器仍硬编码在 `Channel` 与 `Kernel`，还不能从受信任的能力记录组成活动集合。
 - `[later]` AliExpress 表格适配器仍在 core：领域 DOM、列语义和框架行为没有与通用批准事务分离。
 - `[later]` Capability 生命周期只有首个保守实现：每轮披露前及每次分发前重新检查，尚未形成可供多个能力复用的统一机制。
 - `[later]` Capability 来源与升级尚未落盘：缺少稳定 id、版本、来源、兼容范围和最近真实验证证据。
@@ -82,7 +82,7 @@ AliExpress 实现仍直接识别中文表头、`.ait-table`、虚拟 holder 和 
 
 ### 下一次改动的成功检查
 
-> 在普通网页上运行一轮，system context 与工具集都不出现 AliExpress 表格能力；进入已验证的 AliExpress SKU 发布表后，两者同时出现，模型直接调用 `browser_table_scan`，不再先把它误发成普通 browser command，并完整枚举页面实时报告的全部 SKU 行且不写字段。
+> 在真实浏览器依次经过普通页 → AliExpress SKU 表 → 普通页时，统一 Capability registry 报告活动集合 `[] → [aliexpress-sku-table] → []`，提示词与工具随集合同时出现和消失，AliExpress 阶段仍完整枚举页面实时报告的全部 SKU 行且不写字段。
 
 这个检查通过以前，不继续设计 Capability 自动生成、市场、依赖解析或通用表格 DSL。
 

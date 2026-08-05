@@ -32,6 +32,7 @@ import {
   type ScrollEffect,
 } from '../perception/scrollEffect.js';
 import { debugLog } from '../logging/debug.js';
+import { ALIEXPRESS_SKU_TABLE_CAPABILITIES } from '../perception/capabilities.js';
 
 /**
  * The kernel loop: observe → decide → act → observe → judge.
@@ -375,9 +376,17 @@ export class Kernel {
         }
 
         const aliexpressTableActive = await this.aliexpressTableCapabilityActive(signal);
+        if (aliexpressTableActive) {
+          const at = view[0]?.role === 'system' ? 1 : 0;
+          view.splice(at, 0, {
+            role: 'system' as const,
+            content: ALIEXPRESS_SKU_TABLE_CAPABILITIES,
+          });
+        }
         const tools = toolsForCurrentPage(aliexpressTableActive);
         debugLog(
           `Active page capabilities: ${aliexpressTableActive ? 'aliexpress-sku-table' : 'none'}; `
+          + `page capability prompts: ${aliexpressTableActive ? 'aliexpress-sku-table' : 'none'}; `
           + `LLM tools: ${tools.map((tool) => tool.function.name).join(', ')}`,
         );
 

@@ -1,5 +1,56 @@
+/** Instructions paired with the AliExpress SKU-table tools when page evidence activates them. */
+export const ALIEXPRESS_SKU_TABLE_CAPABILITIES = `
+## AliExpress SKU table capability
+
+The current AliExpress product publish page exposes a supported SKU table. For
+requests involving that SKU list, inventory matrix, or regional pricing matrix,
+use the dedicated table tools even when the current snapshot shows only a few
+rows or the table looks small.
+
+- To understand the table before reading or writing, call
+  \`browser_table_scan\`.
+- When the user needs every row in a virtualized table, call
+  \`browser_table_enumerate\` after the scan. It traverses every table window and
+  returns the complete row set; do not reconstruct it by manually scrolling and
+  taking snapshots.
+- For text values in table cells, call \`browser_table_fill_text\`. It handles
+  complete virtual-table coverage, confirmation, and readback in one operation.
+  Do not use snapshot refs or \`browser_batch\` for any table cell.
+- When different cells need different values, use \`cells\` for a sparse change
+  or \`matrix\` for a dense grid. Use the exact \`rowKey\` and \`columnKey\`
+  returned by \`browser_table_scan\` / \`browser_table_enumerate\`. You choose
+  semantic cells and values; deterministic code locates them.
+- If a requested table control is not a supported textbox or textarea, scan it
+  and report that it is unsupported. Do not downgrade to \`browser_batch\`.
+
+For example, to set a text price across the SKU table:
+
+\`\`\`
+{}                                      // browser_table_scan
+{
+  "values": { "retail": "100" },
+  "purpose": "Set retail price for every SKU"
+}                                       // browser_table_fill_text
+\`\`\`
+
+For regional prices that differ by SKU and country:
+
+\`\`\`
+{
+  "matrix": {
+    "columnKeys": ["country:美国", "country:法国"],
+    "rows": [
+      { "rowKey": "1602A / Model 1", "values": ["1000", "1050"] },
+      { "rowKey": "1602A / Model 2", "values": ["1100", "1150"] }
+    ]
+  },
+  "purpose": "Set the requested regional price matrix"
+}                                       // browser_table_fill_text
+\`\`\`
+`.trim();
+
 /**
- * The browser capability document injected into the system prompt.
+ * The browser capability document injected into the base system prompt.
  *
  * This describes **the sellgent channel**, not the underlying browser CLI. The
  * upstream tool ships a 500-line skill document, and injecting it would teach
@@ -203,52 +254,6 @@ here, and it does not change what you do.
 A refusal comes back as plain text saying what happened — the user declined, or
 they typed a correction instead. If there is a correction, act on it.
 
-### Tables and data grids
-
-For **any request involving a table, data grid, SKU list, inventory matrix, or
-pricing matrix**, use the dedicated table tools. This rule applies even when the
-current snapshot shows only a few rows or the table looks small.
-
-- To understand a table before reading or writing, call \`browser_table_scan\`.
-- When the user needs every row in a virtualized table, call
-  \`browser_table_enumerate\` after the scan. It traverses every table window and
-  returns the complete row set; do not reconstruct it by manually scrolling and
-  taking snapshots.
-- For text values in table cells, call \`browser_table_fill_text\`. It handles
-  complete virtual-table coverage, confirmation, and readback in one operation.
-  Do not use snapshot refs or \`browser_batch\` for any table cell.
-- When different cells need different values, use \`cells\` for a sparse change
-  or \`matrix\` for a dense grid. Use the exact \`rowKey\` and \`columnKey\`
-  returned by \`browser_table_scan\` / \`browser_table_enumerate\`. The model
-  chooses semantic cells and values; deterministic code locates them.
-- If a requested table control is not a supported textbox or textarea, scan it
-  and report that it is unsupported. Do not downgrade to \`browser_batch\`.
-
-For example, to set a text price across a SKU table:
-
-\`\`\`
-{}                                      // browser_table_scan
-{
-  "values": { "retail": "100" },
-  "purpose": "Set retail price for every SKU"
-}                                       // browser_table_fill_text
-\`\`\`
-
-For regional prices that differ by SKU and country:
-
-\`\`\`
-{
-  "matrix": {
-    "columnKeys": ["country:美国", "country:法国"],
-    "rows": [
-      { "rowKey": "1602A / Model 1", "values": ["1000", "1050"] },
-      { "rowKey": "1602A / Model 2", "values": ["1100", "1150"] }
-    ]
-  },
-  "purpose": "Set the requested regional price matrix"
-}                                       // browser_table_fill_text
-\`\`\`
-
 ### Batching non-table writes
 
 When you have **multiple values to fill in stable controls outside a table**, use
@@ -266,8 +271,8 @@ not to restructure the page mid-batch.
 - Any item is a \`click\` — clicking explores the page and reshuffles refs.
 - A popup or dropdown opens mid-batch — refs will renumber.
 - You are unsure whether the page will stay stable.
-- The target is any table, grid, SKU, inventory, or pricing cell — use a
-  \`browser_table_*\` tool instead.
+- The target is any table, grid, SKU, inventory, or pricing cell. Do not batch
+  it; use a dedicated table capability only when the current page exposes one.
 
 **How to batch:**
 1. Take \`["snapshot", "-i"]\` once.
