@@ -17,7 +17,8 @@ import {
   BROWSER_TABLE_FILL_TEXT_TOOL_NAME,
   FINISH_TOOL_NAME,
   KNOWLEDGE_TOOL_NAME,
-  TOOLS,
+  isAliExpressTableTool,
+  toolsForCurrentPage,
 } from './tools.js';
 import type { ChooseSpec } from '../gate/gate.js';
 import { classify } from '../channel/verbs.js';
@@ -30,6 +31,7 @@ import {
   scrollAnchor,
   type ScrollEffect,
 } from '../perception/scrollEffect.js';
+import { debugLog } from '../logging/debug.js';
 
 /**
  * The kernel loop: observe → decide → act → observe → judge.
@@ -372,7 +374,14 @@ export class Kernel {
           }
         }
 
-        const response = await this.deps.llm.chat(view, TOOLS, {
+        const aliexpressTableActive = await this.aliexpressTableCapabilityActive(signal);
+        const tools = toolsForCurrentPage(aliexpressTableActive);
+        debugLog(
+          `Active page capabilities: ${aliexpressTableActive ? 'aliexpress-sku-table' : 'none'}; `
+          + `LLM tools: ${tools.map((tool) => tool.function.name).join(', ')}`,
+        );
+
+        const response = await this.deps.llm.chat(view, tools, {
           ...(signal ? { signal } : {}),
           onTextDelta: (d) => this.deps.ui.onTextDelta(d),
         });
@@ -475,6 +484,20 @@ export class Kernel {
         }
 
         for (const call of response.toolCalls) {
+          // Tool availability is a model affordance, not authority. Re-check
+          // the live page at dispatch so a navigation in the same response, or
+          // a hallucinated tool name, cannot run a stale page capability.
+          if (
+            isAliExpressTableTool(call.name)
+            && !(await this.aliexpressTableCapabilityActive(signal))
+          ) {
+            session.addToolResult(
+              call.id,
+              'The AliExpress SKU table capability is not active on the current page. Navigate to the product publish page and expose its supported SKU table first.',
+            );
+            continue;
+          }
+
           if (call.name === FINISH_TOOL_NAME) {
             const { outcome, summary } = parseFinish(call.rawArguments);
             session.addToolResult(call.id, 'acknowledged');
@@ -874,6 +897,18 @@ export class Kernel {
         'error',
       );
       return this.stop(session, 'error', rounds, instruction, undefined, trajectory);
+    }
+  }
+
+  /** Page-grounded retrieval for the first installed procedural capability. */
+  private async aliexpressTableCapabilityActive(signal?: AbortSignal): Promise<boolean> {
+    try {
+      const url = await this.deps.perception.currentUrl(signal);
+      return url ? await this.deps.channel.hasAliExpressSkuTable(url, signal) : false;
+    } catch {
+      // Capability retrieval is optional acceleration. Failure removes the
+      // affordance and leaves the ordinary browser path intact.
+      return false;
     }
   }
 

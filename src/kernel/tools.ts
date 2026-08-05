@@ -64,7 +64,7 @@ export const FINISH_TOOL_NAME = 'finish';
  */
 export const KNOWLEDGE_TOOL_NAME = 'knowledge';
 
-export const TOOLS: ChatCompletionTool[] = [
+const ALL_TOOLS: ChatCompletionTool[] = [
   {
     type: 'function',
     function: {
@@ -358,3 +358,26 @@ export const TOOLS: ChatCompletionTool[] = [
     },
   },
 ];
+
+const ALIEXPRESS_TABLE_TOOL_NAMES = new Set([
+  BROWSER_TABLE_SCAN_TOOL_NAME,
+  BROWSER_TABLE_ENUMERATE_TOOL_NAME,
+  BROWSER_TABLE_FILL_TEXT_TOOL_NAME,
+]);
+
+const BASE_TOOLS = ALL_TOOLS.filter(
+  (tool) => !ALIEXPRESS_TABLE_TOOL_NAMES.has(tool.function.name),
+);
+
+const ALIEXPRESS_TABLE_TOOLS = ALL_TOOLS.filter(
+  (tool) => ALIEXPRESS_TABLE_TOOL_NAMES.has(tool.function.name),
+);
+
+/** The model only receives the AliExpress table affordances while that page capability is live. */
+export function toolsForCurrentPage(aliexpressTableActive: boolean): ChatCompletionTool[] {
+  return aliexpressTableActive ? [...BASE_TOOLS, ...ALIEXPRESS_TABLE_TOOLS] : BASE_TOOLS;
+}
+
+export function isAliExpressTableTool(name: string): boolean {
+  return ALIEXPRESS_TABLE_TOOL_NAMES.has(name);
+}

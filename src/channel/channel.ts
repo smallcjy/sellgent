@@ -301,6 +301,30 @@ export class Channel {
   }
 
   /**
+   * Whether the current page supports the installed AliExpress SKU-table
+   * capability. Origin and route are supplied from perception, then the fixed
+   * read-only scanner proves that the expected table dialect is present.
+   */
+  async hasAliExpressSkuTable(url: string, signal?: AbortSignal): Promise<boolean> {
+    let page: URL;
+    try {
+      page = new URL(url);
+    } catch {
+      return false;
+    }
+    if (
+      page.protocol !== 'https:'
+      || page.hostname !== 'csp.aliexpress.com'
+      || page.pathname !== '/ait/cn_pop/item_product/product_publish'
+    ) {
+      return false;
+    }
+
+    const scan = tableScanFrom(await this.inspectTable(signal));
+    return scan?.ok === true;
+  }
+
+  /**
    * Visit every window of the current virtual table and enumerate its row keys.
    *
    * Viewport scrolling is read-like: it changes no account data and is never
