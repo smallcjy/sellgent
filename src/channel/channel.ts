@@ -481,6 +481,26 @@ const READ_ONLY_TABLE_SCAN = String.raw`(() => {
     if (suffix) value = value.slice(0, suffix.index);
     return value.trim();
   };
+  const rowKey = (row, label) => {
+    // A SKU can be the combination of several sales attributes. On the live
+    // page the first cell holds a colour (for example 1602A) and the second
+    // holds its model; using only the first made five distinct rows share one
+    // apparent key. Every cell before the first editable control belongs to
+    // that identity prefix, so preserve the whole combination.
+    const cells = [...row.children].filter(laidOut);
+    const firstControl = cells.findIndex((cell) => {
+      try {
+        return !!cell.querySelector('input:not([type=hidden]),textarea,[role=combobox],button');
+      } catch {
+        return false;
+      }
+    });
+    if (firstControl > 0) {
+      const parts = cells.slice(0, firstControl).map(text).filter(Boolean);
+      if (parts.length > 0) return parts.join(' / ').slice(0, 120);
+    }
+    return skuKey(label);
+  };
   const rowSelector = 'tr,[role=row],[class*="table-row"],[class*="tableRow"]';
   const rows = (root, headers) => {
     const headerBottom = Math.max(...headers.map((h) => (box(h.el) || { bottom: -Infinity }).bottom));
@@ -492,8 +512,7 @@ const READ_ONLY_TABLE_SCAN = String.raw`(() => {
       if (!r || r.bottom <= headerBottom + 1) continue;
       const label = text(el);
       if (!label || /^(——\s*到底了\s*——|没有更多|暂无数据|总sku数量)/.test(label)) continue;
-      const firstCell = [...el.children].find(laidOut);
-      const key = skuKey(text(firstCell) || label);
+      const key = rowKey(el, label);
       if (!key) continue;
       out.push({ key, label: label.slice(0, 120) });
     }
@@ -521,7 +540,17 @@ const READ_ONLY_TABLE_SCAN = String.raw`(() => {
   if (grids.length === 0) {
     return JSON.stringify({ ok: false, reason: 'no-supported-table', hint: 'Open the SKU price and inventory table first.' });
   }
-  const allNamed = grids.every((grid) => grid.rows.length > 0 && grid.rows.every((row) => row.key));
+  const duplicateKeys = grids.map((grid) => {
+    const seen = new Set(), duplicates = new Set();
+    for (const row of grid.rows) {
+      if (seen.has(row.key)) duplicates.add(row.key);
+      seen.add(row.key);
+    }
+    return [...duplicates];
+  });
+  const allNamed = grids.every((grid, index) =>
+    grid.rows.length > 0 && grid.rows.every((row) => row.key) && duplicateKeys[index].length === 0,
+  );
   let joinBy = 'unavailable', renderedRows = [];
   if (grids.length === 1 && allNamed) {
     joinBy = 'sku';
@@ -534,8 +563,9 @@ const READ_ONLY_TABLE_SCAN = String.raw`(() => {
   if (joinBy === 'unavailable' || renderedRows.length === 0) {
     return JSON.stringify({
       ok: false,
-      reason: 'ambiguous-row-keys',
+      reason: duplicateKeys.some((keys) => keys.length > 0) ? 'duplicate-row-keys' : 'ambiguous-row-keys',
       grids: grids.map((grid) => ({ columns: grid.columns, renderedRows: grid.rows.length })),
+      duplicateKeys,
       hint: 'The visible table rows could not be joined by a stable SKU key.',
     });
   }
