@@ -569,9 +569,10 @@ export class Channel {
     ): Promise<string | undefined> => {
       let stalled = 0;
       for (let attempt = 0; attempt < plan.totalRows + 4 && completed.size < targets.size; attempt++) {
-        const row = plan.rowOrder.find((candidate) =>
-          targetIdsByRow.get(candidate)!.some((id) => !completed.has(id)),
-        );
+        const row = plan.rowOrder.find((candidate) => {
+          const ids = targetIdsByRow.get(candidate);
+          return ids?.some((id) => !completed.has(id)) ?? false;
+        });
         if (!row) break;
         const rowIndex = plan.rowOrder.indexOf(row);
         const fraction = plan.totalRows <= 1 ? 0 : rowIndex / (plan.totalRows - 1);
