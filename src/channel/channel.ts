@@ -247,6 +247,106 @@ export class Channel {
   }
 
   /**
+   * Visit every window of the current virtual table and enumerate its row keys.
+   *
+   * Viewport scrolling is read-like: it changes no account data and is never
+   * exposed as page-side JavaScript to the model. Every window is still scanned
+   * independently; a partial traversal is reported as incomplete, never passed
+   * off as a full table.
+   */
+  async enumerateTable(signal?: AbortSignal): Promise<ChannelOutcome> {
+    const firstOutcome = await this.inspectTable(signal);
+    const first = tableScanFrom(firstOutcome);
+    if (!first) return tableOutcome({
+      ok: false,
+      reason: 'unreadable-table-scan',
+      hint: 'The table scan did not return structured data. No scrolling was performed.',
+    });
+    if (!first.ok) return firstOutcome;
+    if (!first.totalRows || first.totalRows < 1) return tableOutcome({
+      ok: false,
+      reason: 'missing-total-row-count',
+      hint: 'The page does not expose a total row count, so complete enumeration cannot be proven.',
+    });
+
+    const seen = new Map<string, string>();
+    const collect = (scan: TableScan): string | undefined => {
+      for (const row of scan.renderedRows ?? []) {
+        const previous = seen.get(row.key);
+        if (previous !== undefined && previous !== row.label) {
+          return `Row key "${row.key}" described two different rows.`;
+        }
+        seen.set(row.key, row.label);
+      }
+      return undefined;
+    };
+    const firstProblem = collect(first);
+    if (firstProblem) return tableOutcome({ ok: false, reason: 'row-key-conflict', hint: firstProblem });
+
+    // Adjacent windows overlap by at least one row. Sampling one viewport-width
+    // at a time therefore covers all rows while keeping the number of page
+    // re-renders proportional to the table, rather than its cell count.
+    const rendered = Math.max(1, first.renderedRows?.length ?? 0);
+    const windows = Math.max(1, Math.ceil(first.totalRows / Math.max(1, rendered - 1)));
+    let scans = 1;
+
+    for (let step = 1; step <= windows && seen.size < first.totalRows; step++) {
+      const fraction = step / windows;
+      const moved = await this.run(['eval', tableScrollProgram(fraction)], {
+        json: true,
+        ...(signal ? { signal } : {}),
+      });
+      if (moved.exitCode !== 0 && moved.exitCode !== null) {
+        return tableOutcome({
+          ok: false,
+          reason: 'table-scroll-failed',
+          hint: moved.stderr || moved.stdout || 'The virtual table did not accept the scroll.',
+        });
+      }
+
+      // rc-virtual-list renders its next window asynchronously. A bounded wait
+      // in deterministic code is preferable to asking the model to guess when
+      // the new inputs exist.
+      await pause(350, signal);
+      const nextOutcome = await this.inspectTable(signal);
+      const next = tableScanFrom(nextOutcome);
+      scans++;
+      if (!next) return tableOutcome({
+        ok: false,
+        reason: 'unreadable-table-scan',
+        hint: 'A later table window did not return structured data.',
+      });
+      if (!next.ok) return nextOutcome;
+      if (next.url !== first.url) return tableOutcome({
+        ok: false,
+        reason: 'page-changed-during-enumeration',
+        hint: 'The page URL changed while the table was being read.',
+      });
+      if (next.totalRows !== first.totalRows) return tableOutcome({
+        ok: false,
+        reason: 'row-count-changed-during-enumeration',
+        hint: `The page reported ${first.totalRows} rows, then ${String(next.totalRows)}.`,
+      });
+      const problem = collect(next);
+      if (problem) return tableOutcome({ ok: false, reason: 'row-key-conflict', hint: problem });
+    }
+
+    const complete = seen.size === first.totalRows;
+    return tableOutcome({
+      ok: complete,
+      ...(complete ? {} : { reason: 'incomplete-enumeration' }),
+      totalRows: first.totalRows,
+      enumeratedRows: seen.size,
+      scans,
+      virtual: first.virtual,
+      rows: [...seen.entries()].map(([key, label]) => ({ key, label })),
+      ...(complete
+        ? {}
+        : { hint: `Only ${seen.size} of ${first.totalRows} unique rows were observed.` }),
+    }, complete ? 0 : 1);
+  }
+
+  /**
    * Close the browser session owned by this channel.
    *
    * Not routed through the gate: this is system-level cleanup, not a
@@ -577,6 +677,7 @@ const READ_ONLY_TABLE_SCAN = String.raw`(() => {
     || holders.some((holder) => holder.scrollHeight > holder.clientHeight + 2);
   return JSON.stringify({
     ok: true,
+    url: location.href,
     joinBy,
     totalRows,
     virtual,
@@ -585,3 +686,115 @@ const READ_ONLY_TABLE_SCAN = String.raw`(() => {
     renderedRows,
   });
 })()`;
+
+interface TableScanRow {
+  key: string;
+  label: string;
+}
+
+interface TableScan {
+  ok: boolean;
+  reason?: string;
+  url?: string;
+  totalRows?: number | null;
+  virtual?: boolean;
+  renderedRows?: TableScanRow[];
+}
+
+/** Pull the fixed scan program's JSON out of agent-browser's JSON envelope. */
+function tableScanFrom(outcome: ChannelOutcome): TableScan | undefined {
+  if (outcome.kind !== 'ran') return undefined;
+  return findTableScan(outcome.result.stdout);
+}
+
+function findTableScan(value: unknown): TableScan | undefined {
+  if (typeof value === 'string') {
+    try {
+      return findTableScan(JSON.parse(value));
+    } catch {
+      const start = value.indexOf('{');
+      return start === -1 ? undefined : findTableScan(value.slice(start));
+    }
+  }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const candidate = value as Record<string, unknown>;
+  const scanReason = typeof candidate.reason === 'string' && /table|row-key/.test(candidate.reason);
+  const scanShape = 'renderedRows' in candidate || 'totalRows' in candidate || scanReason;
+  if (typeof candidate.ok === 'boolean' && scanShape) {
+    const rows = candidate.renderedRows;
+    if (
+      rows === undefined ||
+      (Array.isArray(rows) && rows.every((row) => {
+        if (!row || typeof row !== 'object') return false;
+        const entry = row as Record<string, unknown>;
+        return typeof entry.key === 'string' && typeof entry.label === 'string';
+      }))
+    ) {
+      return {
+        ok: candidate.ok,
+        ...(typeof candidate.reason === 'string' ? { reason: candidate.reason } : {}),
+        ...(typeof candidate.url === 'string' ? { url: candidate.url } : {}),
+        ...(typeof candidate.totalRows === 'number' || candidate.totalRows === null
+          ? { totalRows: candidate.totalRows as number | null }
+          : {}),
+        ...(typeof candidate.virtual === 'boolean' ? { virtual: candidate.virtual } : {}),
+        ...(Array.isArray(rows) ? { renderedRows: rows as TableScanRow[] } : {}),
+      };
+    }
+  }
+  for (const key of ['data', 'result', 'value']) {
+    const nested = findTableScan(candidate[key]);
+    if (nested) return nested;
+  }
+  return undefined;
+}
+
+function tableScrollProgram(fraction: number): string {
+  return String.raw`(() => {
+    const fraction = ${JSON.stringify(fraction)};
+    const found = [], seen = new Set();
+    const walk = (root) => {
+      if (!root || seen.has(root)) return;
+      seen.add(root);
+      let hits = [];
+      try { hits = root.querySelectorAll('.ait-table-tbody-virtual-holder,[class*="virtual-holder"]'); } catch { return; }
+      found.push(...hits);
+      let all = [];
+      try { all = root.querySelectorAll('*'); } catch { return; }
+      for (const el of all) if (el.shadowRoot) walk(el.shadowRoot);
+    };
+    walk(document);
+    const holders = found.filter((el) => {
+      const style = getComputedStyle(el);
+      return style.display !== 'none' && style.visibility !== 'hidden'
+        && !/(-inner|_inner)\b/.test(String(el.className || ''));
+    });
+    for (const holder of holders) {
+      const max = Math.max(0, holder.scrollHeight - holder.clientHeight);
+      holder.scrollTop = Math.round(max * fraction);
+    }
+    return JSON.stringify({ ok: true, holders: holders.length, fraction });
+  })()`;
+}
+
+function tableOutcome(value: Record<string, unknown>, exitCode = 1): ChannelOutcome {
+  return {
+    kind: 'ran',
+    verbClass: 'read',
+    result: { exitCode, stdout: JSON.stringify(value), stderr: '' },
+  };
+}
+
+function pause(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new ChannelAbortError());
+      return;
+    }
+    const timer = setTimeout(resolve, ms);
+    signal?.addEventListener('abort', () => {
+      clearTimeout(timer);
+      reject(new ChannelAbortError());
+    }, { once: true });
+  });
+}

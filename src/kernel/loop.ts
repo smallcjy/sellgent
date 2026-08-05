@@ -13,6 +13,7 @@ import {
   BROWSER_BATCH_TOOL_NAME,
   BROWSER_CHOOSE_TOOL_NAME,
   BROWSER_TABLE_SCAN_TOOL_NAME,
+  BROWSER_TABLE_ENUMERATE_TOOL_NAME,
   FINISH_TOOL_NAME,
   KNOWLEDGE_TOOL_NAME,
   TOOLS,
@@ -542,6 +543,27 @@ export class Kernel {
             continue;
           }
 
+          if (call.name === BROWSER_TABLE_ENUMERATE_TOOL_NAME) {
+            if (!parseEmptyToolCall(call.rawArguments)) {
+              session.addToolResult(call.id, 'browser_table_enumerate does not take arguments. Call it with {}.');
+              continue;
+            }
+
+            const purpose = 'Enumerate every table window';
+            const command = ['table-enumerate'];
+            this.deps.ui.onProgress(purpose, command);
+            trajectory.steps.push(purpose);
+            const outcome = await this.deps.channel.enumerateTable(signal);
+            const ok = outcome.kind === 'ran' && outcome.result.exitCode === 0;
+            this.deps.ui.onProgressDone?.(ok);
+            await this.record({ command, purpose }, outcome, instruction, trajectory.knowledgeUsed);
+            session.addToolResult(
+              call.id,
+              outcome.kind === 'refused' ? outcome.message : renderResult(outcome.result),
+            );
+            continue;
+          }
+
           if (call.name === BROWSER_BATCH_TOOL_NAME) {
             const parsed = parseBrowserBatchCall(call.rawArguments);
             if (!parsed.ok) {
@@ -693,7 +715,7 @@ export class Kernel {
               call.id,
               `There is no tool named "${call.name}". Use "${BROWSER_TOOL_NAME}", ` +
                 `"${BROWSER_BATCH_TOOL_NAME}", "${BROWSER_CHOOSE_TOOL_NAME}", ` +
-                `"${BROWSER_TABLE_SCAN_TOOL_NAME}", ` +
+                `"${BROWSER_TABLE_SCAN_TOOL_NAME}", "${BROWSER_TABLE_ENUMERATE_TOOL_NAME}", ` +
                 `"${KNOWLEDGE_TOOL_NAME}", or "${FINISH_TOOL_NAME}".`,
             );
             continue;

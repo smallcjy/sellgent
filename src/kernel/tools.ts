@@ -41,6 +41,8 @@ export const BROWSER_BATCH_TOOL_NAME = 'browser_batch';
 export const BROWSER_CHOOSE_TOOL_NAME = 'browser_choose';
 /** Read a large editable table without asking the model to enumerate its cells. */
 export const BROWSER_TABLE_SCAN_TOOL_NAME = 'browser_table_scan';
+/** Enumerate every rendered window of a virtual editable table without writing it. */
+export const BROWSER_TABLE_ENUMERATE_TOOL_NAME = 'browser_table_enumerate';
 /** Ends the turn with an answer for the user. */
 export const FINISH_TOOL_NAME = 'finish';
 /**
@@ -181,6 +183,23 @@ export const TOOLS: ChatCompletionTool[] = [
         'It changes nothing. It returns detected columns, rendered rows with stable row keys, ' +
         'the page-reported total row count when available, and whether the table is virtualized. ' +
         'It only reports a table when row and column addresses are unambiguous.',
+      parameters: {
+        type: 'object',
+        properties: {},
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: BROWSER_TABLE_ENUMERATE_TOOL_NAME,
+      description:
+        'Read every window of the current virtualized editable table and return all unique row ' +
+        'keys. Use after browser_table_scan reports a virtual table and you need the complete ' +
+        'row set without writing values. It scrolls only the table viewport, never clicks or ' +
+        'edits the page. It reports success only when its unique row count exactly equals the ' +
+        'page-reported total; otherwise it returns an incomplete result.',
       parameters: {
         type: 'object',
         properties: {},
