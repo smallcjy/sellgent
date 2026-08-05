@@ -39,6 +39,8 @@ export const BROWSER_BATCH_TOOL_NAME = 'browser_batch';
  * refs the model was relying on.
  */
 export const BROWSER_CHOOSE_TOOL_NAME = 'browser_choose';
+/** Read a large editable table without asking the model to enumerate its cells. */
+export const BROWSER_TABLE_SCAN_TOOL_NAME = 'browser_table_scan';
 /** Ends the turn with an answer for the user. */
 export const FINISH_TOOL_NAME = 'finish';
 /**
@@ -165,6 +167,23 @@ export const TOOLS: ChatCompletionTool[] = [
           },
         },
         required: ['trigger', 'option'],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: BROWSER_TABLE_SCAN_TOOL_NAME,
+      description:
+        'Read the structure of the large editable table on the current page. Use this for a ' +
+        'virtualized SKU or pricing table when a full snapshot would omit rows or be too large. ' +
+        'It changes nothing. It returns detected columns, rendered rows with stable row keys, ' +
+        'the page-reported total row count when available, and whether the table is virtualized. ' +
+        'It only reports a table when row and column addresses are unambiguous.',
+      parameters: {
+        type: 'object',
+        properties: {},
         additionalProperties: false,
       },
     },
