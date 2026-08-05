@@ -599,18 +599,16 @@ export class Channel {
     const writeWindow = async (): Promise<string | undefined> => {
       const pending = [...targets.values()].filter((target) => !written.has(target.id));
       if (pending.length === 0) return undefined;
-      const result = await this.run(['eval', tableTextProgram({ mode: 'write', targets: pending })], {
-        json: true,
-        ...(signal ? { signal } : {}),
-      });
-      const outcome = tableTextWindowFrom(result.stdout);
-      if (result.exitCode !== 0 && result.exitCode !== null) return result.stderr || result.stdout || 'The table write did not run.';
-      if (!outcome?.ok) return outcome?.error || outcome?.message || 'The table write failed.';
-      if (outcome.url !== plan.url || outcome.totalRows !== plan.totalRows) {
-        return 'The table identity changed while the approved write was running.';
+      const outcomes = await this.runTableTextPrograms('write', pending, signal);
+      if (!outcomes.ok) return outcomes.message;
+      for (const outcome of outcomes.windows) {
+        if (outcome.url !== plan.url || outcome.totalRows !== plan.totalRows) {
+          return 'The table identity changed while the approved write was running.';
+        }
+        for (const id of outcome.written) written.add(id);
+        if (outcome.error) return outcome.error;
       }
-      for (const id of outcome.written) written.add(id);
-      return outcome.error;
+      return undefined;
     };
 
     const movedToStart = await this.run(['eval', tableScrollProgram(0)], {
@@ -633,24 +631,23 @@ export class Channel {
       const checkWindow = async (): Promise<string | undefined> => {
         const pending = [...targets.values()].filter((target) => !readBack.has(target.id));
         if (pending.length === 0) return undefined;
-        const result = await this.run(['eval', tableTextProgram({ mode: 'read', targets: pending })], {
-          json: true,
-          ...(signal ? { signal } : {}),
-        });
-        observed = tableTextWindowFrom(result.stdout);
-        if (result.exitCode !== 0 && result.exitCode !== null) return result.stderr || result.stdout || 'The table readback did not run.';
-        if (!observed?.ok) return observed?.error || observed?.message || 'The table readback failed.';
-        if (observed.url !== plan.url || observed.totalRows !== plan.totalRows) {
-          return 'The table identity changed before readback completed.';
-        }
-        for (const target of observed.targets) {
-          const expected = targets.get(target.id);
-          if (!expected || !tableTextValuesEqual(target.before, expected.after)) {
-            return `Readback did not match the approved value for ${target.id}: expected ${expected?.after ?? '(missing)'}, observed ${target.before}.`;
+        const outcomes = await this.runTableTextPrograms('read', pending, signal);
+        if (!outcomes.ok) return outcomes.message;
+        for (const next of outcomes.windows) {
+          observed = next;
+          if (observed.url !== plan.url || observed.totalRows !== plan.totalRows) {
+            return 'The table identity changed before readback completed.';
           }
-          readBack.add(target.id);
+          for (const target of observed.targets) {
+            const expected = targets.get(target.id);
+            if (!expected || !tableTextValuesEqual(target.before, expected.after)) {
+              return `Readback did not match the approved value for ${target.id}: expected ${expected?.after ?? '(missing)'}, observed ${target.before}.`;
+            }
+            readBack.add(target.id);
+          }
+          if (observed.error) return observed.error;
         }
-        return observed.error;
+        return undefined;
       };
       const movedToReadStart = await this.run(['eval', tableScrollProgram(0)], {
         json: true,
@@ -693,16 +690,51 @@ export class Channel {
     requested: readonly TableTextRequestedValue[],
     signal?: AbortSignal,
   ): Promise<{ ok: true; window: TableTextWindow } | { ok: false; message: string }> {
-    const result = await this.run(['eval', tableTextProgram({ mode: 'read', targets: requested })], {
-      json: true,
-      ...(signal ? { signal } : {}),
-    });
-    const window = tableTextWindowFrom(result.stdout);
-    if (result.exitCode !== 0 && result.exitCode !== null) {
-      return { ok: false, message: result.stderr || result.stdout || 'The table window could not be read.' };
+    const outcomes = await this.runTableTextPrograms('read', requested, signal);
+    if (!outcomes.ok) return outcomes;
+    try {
+      return { ok: true, window: mergeTableTextWindows(outcomes.windows) };
+    } catch (error) {
+      return { ok: false, message: error instanceof Error ? error.message : 'The table changed while being read.' };
     }
-    if (!window?.ok) return { ok: false, message: window?.error || window?.message || 'The table window was not readable.' };
-    return { ok: true, window };
+  }
+
+  /**
+   * Keep the page program below the operating system's argv limit.
+   *
+   * Table targets are data embedded in the closed program, not separate CLI
+   * arguments. A large exact-cell request can therefore make one `eval`
+   * argument too large for spawn. Batching changes only transport: every
+   * target still comes from the approved manifest and is read back separately.
+   */
+  private async runTableTextPrograms(
+    mode: 'read' | 'write',
+    targets: readonly (TableTextRequestedValue | TableTextTarget)[],
+    signal?: AbortSignal,
+  ): Promise<{ ok: true; windows: TableTextWindow[] } | { ok: false; message: string }> {
+    const windows: TableTextWindow[] = [];
+    let chunks: (TableTextRequestedValue | TableTextTarget)[][];
+    try {
+      chunks = tableTextProgramChunks(mode, targets);
+    } catch (error) {
+      return { ok: false, message: error instanceof Error ? error.message : 'The table request was too large to send safely.' };
+    }
+    for (const chunk of chunks) {
+      const result = await this.run(['eval', tableTextProgram({ mode, targets: chunk })], {
+        json: true,
+        ...(signal ? { signal } : {}),
+      });
+      const window = tableTextWindowFrom(result.stdout);
+      const action = mode === 'write' ? 'write' : 'read';
+      if (result.exitCode !== 0 && result.exitCode !== null) {
+        return { ok: false, message: result.stderr || result.stdout || `The table ${action} did not run.` };
+      }
+      if (!window?.ok) {
+        return { ok: false, message: window?.error || window?.message || `The table ${action} failed.` };
+      }
+      windows.push(window);
+    }
+    return { ok: true, windows };
   }
 
   /**
@@ -1274,6 +1306,65 @@ function isTableTextSkip(value: unknown): value is TableTextSkip {
   return !!value && typeof value === 'object'
     && typeof (value as Record<string, unknown>).target === 'string'
     && typeof (value as Record<string, unknown>).reason === 'string';
+}
+
+// Windows imposes a 32 KiB command-line limit and other platforms have their
+// own argv budgets. Leave room for the browser binary's global flags and the
+// environment rather than depending on the current machine's larger limit.
+const MAX_TABLE_TEXT_EVAL_BYTES = 24 * 1024;
+
+function tableTextProgramChunks<T extends TableTextRequestedValue | TableTextTarget>(
+  mode: 'read' | 'write',
+  targets: readonly T[],
+): T[][] {
+  const chunks: T[][] = [];
+  let chunk: T[] = [];
+  for (const target of targets) {
+    const candidate = [...chunk, target];
+    if (chunk.length > 0 && tableTextProgramSize(mode, candidate) > MAX_TABLE_TEXT_EVAL_BYTES) {
+      chunks.push(chunk);
+      chunk = [target];
+    } else {
+      chunk = candidate;
+    }
+    if (tableTextProgramSize(mode, chunk) > MAX_TABLE_TEXT_EVAL_BYTES) {
+      throw new Error('One table cell is too large to send safely to the browser. Shorten its row label or value and try again.');
+    }
+  }
+  if (chunk.length > 0) chunks.push(chunk);
+  return chunks;
+}
+
+function tableTextProgramSize(
+  mode: 'read' | 'write',
+  targets: readonly (TableTextRequestedValue | TableTextTarget)[],
+): number {
+  return Buffer.byteLength(tableTextProgram({ mode, targets }), 'utf8');
+}
+
+function mergeTableTextWindows(windows: readonly TableTextWindow[]): TableTextWindow {
+  const first = windows[0];
+  if (!first) throw new Error('A table read produced no windows.');
+  const rows = new Set<string>();
+  const targets = new Map<string, TableTextTarget>();
+  const skips = new Map<string, TableTextSkip>();
+  const written = new Set<string>();
+  for (const window of windows) {
+    if (window.url !== first.url || window.totalRows !== first.totalRows) {
+      throw new Error('The table identity changed while the table window was being read.');
+    }
+    for (const row of window.rows) rows.add(row);
+    for (const target of window.targets) targets.set(target.id, target);
+    for (const skip of window.skips) skips.set(skip.target, skip);
+    for (const id of window.written) written.add(id);
+  }
+  return {
+    ...first,
+    rows: [...rows],
+    targets: [...targets.values()],
+    skips: [...skips.values()],
+    written: [...written],
+  };
 }
 
 /**
