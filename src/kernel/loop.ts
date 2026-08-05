@@ -860,7 +860,15 @@ export class Kernel {
       }
       return this.stop(session, 'max_rounds', rounds, instruction, undefined, trajectory);
     } catch (error) {
-      if (isAbortError(error)) return this.stop(session, 'aborted', rounds, instruction, undefined, trajectory);
+      if (isAbortError(error)) {
+        session.completePendingToolCalls(
+          'This tool call was cancelled. Its effect is unknown; inspect the current page before doing anything else.',
+        );
+        return this.stop(session, 'aborted', rounds, instruction, undefined, trajectory);
+      }
+      session.completePendingToolCalls(
+        'This tool call did not complete because this turn stopped unexpectedly. Inspect the current page before deciding what to do next.',
+      );
       this.deps.ui.onNotice(
         `This turn stopped on an error: ${error instanceof Error ? error.message : String(error)}`,
         'error',

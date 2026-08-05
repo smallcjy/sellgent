@@ -65,7 +65,7 @@ export class Session {
       this.systemPrompt =
         typeof sys.content === 'string' ? sys.content : systemPrompt;
       const nonSystem = restored.filter((m) => m.role !== 'system');
-      this.full = [sys, ...nonSystem];
+      this.full = repairToolCallPairs([sys, ...nonSystem]);
     } else {
       this.systemPrompt = systemPrompt;
       this.full.push({ role: 'system', content: systemPrompt });
@@ -104,6 +104,35 @@ export class Session {
   /** 追加工具结果，对应某次 tool_call。 */
   addToolResult(toolCallId: string, content: string): void {
     this.full.push({ role: 'tool', tool_call_id: toolCallId, content });
+  }
+
+  /**
+   * Close any tool calls an unexpected turn exit left open.
+   *
+   * The chat API rejects a transcript with even one unanswered tool call, so
+   * recording the failure is what lets the next user message recover instead
+   * of repeatedly failing before the model can see it.
+   */
+  completePendingToolCalls(content: string): number {
+    const answered = new Set<string>();
+    const pending: string[] = [];
+    for (const message of this.full) {
+      if (message.role === 'tool' && 'tool_call_id' in message) {
+        answered.add(message.tool_call_id);
+        continue;
+      }
+      if (message.role !== 'assistant' || !('tool_calls' in message) || !message.tool_calls) continue;
+      for (const call of message.tool_calls) pending.push(call.id);
+    }
+
+    let completed = 0;
+    for (const id of pending) {
+      if (answered.has(id)) continue;
+      this.addToolResult(id, content);
+      answered.add(id);
+      completed++;
+    }
+    return completed;
   }
 
   /** 全量历史（测试 / 审视用；循环改走 viewForLlm，不再直接发它）。 */
@@ -178,6 +207,50 @@ export class Session {
       collapsed,
     };
   }
+}
+
+/**
+ * Normalise a transcript loaded from older versions that could persist an
+ * interrupted tool call. Tool messages must immediately follow the assistant
+ * message that issued them; moving known results there and synthesising a
+ * failure for missing ones makes the protocol valid again without discarding
+ * the user's later messages.
+ */
+function repairToolCallPairs(
+  messages: ChatCompletionMessageParam[],
+): ChatCompletionMessageParam[] {
+  const results = new Map<string, ChatCompletionMessageParam>();
+  for (const message of messages) {
+    if (message.role === 'tool' && 'tool_call_id' in message && !results.has(message.tool_call_id)) {
+      results.set(message.tool_call_id, message);
+    }
+  }
+
+  const used = new Set<string>();
+  const repaired: ChatCompletionMessageParam[] = [];
+  for (const message of messages) {
+    if (message.role === 'tool' && 'tool_call_id' in message) {
+      // Tool results are emitted directly after their assistant instead.
+      continue;
+    }
+    repaired.push(message);
+    if (message.role !== 'assistant' || !('tool_calls' in message) || !message.tool_calls) continue;
+    for (const call of message.tool_calls) {
+      const result = results.get(call.id);
+      if (result && !used.has(call.id)) {
+        repaired.push(result);
+        used.add(call.id);
+      } else {
+        repaired.push({
+          role: 'tool',
+          tool_call_id: call.id,
+          content:
+            'This tool call did not complete because an earlier turn stopped unexpectedly. Inspect the current page before deciding what to do next.',
+        });
+      }
+    }
+  }
+  return repaired;
 }
 
 /**
