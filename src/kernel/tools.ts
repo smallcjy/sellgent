@@ -1,4 +1,6 @@
 import type { ChatCompletionTool } from 'openai/resources/chat/completions';
+import type { Channel } from '../channel/channel.js';
+import { ALIEXPRESS_SKU_TABLE_CAPABILITIES } from '../perception/capabilities.js';
 
 /**
  * The tool surface the model sees: one channel, plus finishing.
@@ -373,11 +375,67 @@ const ALIEXPRESS_TABLE_TOOLS = ALL_TOOLS.filter(
   (tool) => ALIEXPRESS_TABLE_TOOL_NAMES.has(tool.function.name),
 );
 
-/** The model only receives the AliExpress table affordances while that page capability is live. */
-export function toolsForCurrentPage(aliexpressTableActive: boolean): ChatCompletionTool[] {
-  return aliexpressTableActive ? [...BASE_TOOLS, ...ALIEXPRESS_TABLE_TOOLS] : BASE_TOOLS;
+/**
+ * A locally declared, trusted page capability. Page text can never add one:
+ * only this registry can expose a prompt, tools, or an activation predicate.
+ */
+export interface PageCapability {
+  readonly id: string;
+  readonly prompt: string;
+  readonly tools: readonly ChatCompletionTool[];
+  readonly isActive: (url: string, channel: Channel, signal?: AbortSignal) => Promise<boolean>;
 }
 
-export function isAliExpressTableTool(name: string): boolean {
-  return ALIEXPRESS_TABLE_TOOL_NAMES.has(name);
+async function isAliExpressSkuTableActive(
+  url: string,
+  channel: Channel,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  let page: URL;
+  try {
+    page = new URL(url);
+  } catch {
+    return false;
+  }
+  return (
+    page.protocol === 'https:'
+    && page.hostname === 'csp.aliexpress.com'
+    && page.pathname === '/ait/cn_pop/item_product/product_publish'
+    && await channel.hasScannableTable(signal)
+  );
+}
+
+/** All executable page capabilities, reviewed and shipped with the application. */
+export const PAGE_CAPABILITIES: readonly PageCapability[] = Object.freeze([
+  {
+    id: 'aliexpress-sku-table',
+    prompt: ALIEXPRESS_SKU_TABLE_CAPABILITIES,
+    tools: ALIEXPRESS_TABLE_TOOLS,
+    isActive: isAliExpressSkuTableActive,
+  },
+]);
+
+/** Resolve the capability records whose independent page evidence is live now. */
+export async function activePageCapabilities(
+  url: string,
+  channel: Channel,
+  signal?: AbortSignal,
+): Promise<readonly PageCapability[]> {
+  const active: PageCapability[] = [];
+  for (const capability of PAGE_CAPABILITIES) {
+    if (await capability.isActive(url, channel, signal)) active.push(capability);
+  }
+  return active;
+}
+
+/** Compose the model tool surface from the base channel and the active trusted records. */
+export function toolsForCapabilities(capabilities: readonly PageCapability[]): ChatCompletionTool[] {
+  return [...BASE_TOOLS, ...capabilities.flatMap((capability) => capability.tools)];
+}
+
+/** The capability whose private tool the model is attempting to invoke, if any. */
+export function capabilityForTool(name: string): PageCapability | undefined {
+  return PAGE_CAPABILITIES.find((capability) => (
+    capability.tools.some((tool) => tool.function.name === name)
+  ));
 }

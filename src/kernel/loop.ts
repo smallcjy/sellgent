@@ -17,8 +17,10 @@ import {
   BROWSER_TABLE_FILL_TEXT_TOOL_NAME,
   FINISH_TOOL_NAME,
   KNOWLEDGE_TOOL_NAME,
-  isAliExpressTableTool,
-  toolsForCurrentPage,
+  activePageCapabilities,
+  capabilityForTool,
+  toolsForCapabilities,
+  type PageCapability,
 } from './tools.js';
 import type { ChooseSpec } from '../gate/gate.js';
 import { classify } from '../channel/verbs.js';
@@ -32,7 +34,6 @@ import {
   type ScrollEffect,
 } from '../perception/scrollEffect.js';
 import { debugLog } from '../logging/debug.js';
-import { ALIEXPRESS_SKU_TABLE_CAPABILITIES } from '../perception/capabilities.js';
 
 /**
  * The kernel loop: observe → decide → act → observe → judge.
@@ -375,18 +376,20 @@ export class Kernel {
           }
         }
 
-        const aliexpressTableActive = await this.aliexpressTableCapabilityActive(signal);
-        if (aliexpressTableActive) {
+        const capabilities = await this.currentPageCapabilities(signal);
+        if (capabilities.length > 0) {
           const at = view[0]?.role === 'system' ? 1 : 0;
-          view.splice(at, 0, {
-            role: 'system' as const,
-            content: ALIEXPRESS_SKU_TABLE_CAPABILITIES,
-          });
+          view.splice(
+            at,
+            0,
+            ...capabilities.map(({ prompt }) => ({ role: 'system' as const, content: prompt })),
+          );
         }
-        const tools = toolsForCurrentPage(aliexpressTableActive);
+        const tools = toolsForCapabilities(capabilities);
+        const capabilityIds = capabilities.map(({ id }) => id).join(', ');
         debugLog(
-          `Active page capabilities: ${aliexpressTableActive ? 'aliexpress-sku-table' : 'none'}; `
-          + `page capability prompts: ${aliexpressTableActive ? 'aliexpress-sku-table' : 'none'}; `
+          `Capability registry active: [${capabilityIds}]; `
+          + `page capability prompts: [${capabilityIds}]; `
           + `LLM tools: ${tools.map((tool) => tool.function.name).join(', ')}`,
         );
 
@@ -496,13 +499,14 @@ export class Kernel {
           // Tool availability is a model affordance, not authority. Re-check
           // the live page at dispatch so a navigation in the same response, or
           // a hallucinated tool name, cannot run a stale page capability.
+          const capability = capabilityForTool(call.name);
           if (
-            isAliExpressTableTool(call.name)
-            && !(await this.aliexpressTableCapabilityActive(signal))
+            capability
+            && !(await this.currentPageCapabilities(signal)).some(({ id }) => id === capability.id)
           ) {
             session.addToolResult(
               call.id,
-              'The AliExpress SKU table capability is not active on the current page. Navigate to the product publish page and expose its supported SKU table first.',
+              `The ${capability.id} page capability is not active on the current page. Navigate to a page where it is supported, then inspect it before trying again.`,
             );
             continue;
           }
@@ -909,15 +913,15 @@ export class Kernel {
     }
   }
 
-  /** Page-grounded retrieval for the first installed procedural capability. */
-  private async aliexpressTableCapabilityActive(signal?: AbortSignal): Promise<boolean> {
+  /** Page-grounded retrieval from the trusted capability registry. */
+  private async currentPageCapabilities(signal?: AbortSignal): Promise<readonly PageCapability[]> {
     try {
       const url = await this.deps.perception.currentUrl(signal);
-      return url ? await this.deps.channel.hasAliExpressSkuTable(url, signal) : false;
+      return url ? await activePageCapabilities(url, this.deps.channel, signal) : [];
     } catch {
       // Capability retrieval is optional acceleration. Failure removes the
       // affordance and leaves the ordinary browser path intact.
-      return false;
+      return [];
     }
   }
 
