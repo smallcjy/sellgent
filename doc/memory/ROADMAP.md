@@ -61,28 +61,28 @@ Template 可以引导模型到达目标页面，也可以说明某项能力会�
 - `[done]` 页面能力提示词同步披露：基础 browser prompt 不再讲解 AliExpress 表格工具；只读页面探测成立后，专用说明与三个工具同轮出现。真实运行中模型从通用感知直接转入 `browser_table_scan`，随后完成 20/20 枚举，没有把工具名误发成普通 browser command。
 - `[done]` 统一 Capability registry：本地受信任记录持有 id、提示词、私有工具和独立激活条件；Kernel 只消费当前活动集合，并在每次分发前从同一 registry 重新验证。真实浏览器连续运行报告 `[] → [aliexpress-sku-table] → []`，中间阶段完成 20/20 只读枚举。
 - `[done]` AliExpress 表格适配器已离开 Channel/Kernel：Capability 模块持有 URL 指纹、中文列语义、虚拟列表和 Formily 的闭合 DOM 程序；Channel 只保留受控浏览器执行与通用的已批准事务编排。迁移后真实 SKU 表再次完成 20/20 只读枚举，没有写入。
+- `[done]` 统一 Capability 生命周期：会话级 Manager 缓存页面 generation 的不可变活动集合；prompt、tools 与私有工具分发共享它，导航或写入使它失效。候选页面在 DOM 仍加载时进入 `settling` 并在后续观察后重试，激活后保持 `reused stable`。真实浏览器由普通页进入 AliExpress 后从 `settling` 转为稳定的 `aliexpress-sku-table`，完成 20/20 枚举，再回普通页恢复空集合。
 
-AliExpress 实现仍直接识别中文表头、`.ait-table`、虚拟 holder 和 Formily 行为；动态披露已经成立，但代码归属还没有离开 core。
+AliExpress 的领域规则现集中在 Capability 模块；下一步是让该模块的来源、版本和验证证据成为可追溯记录。
 
 ## 当前缺口
 
-- `[next]` Capability 生命周期只有首个保守实现：每轮披露前及每次分发前重新检查，尚未形成可供多个能力复用的统一机制。
-- `[later]` Capability 来源与升级尚未落盘：缺少稳定 id、版本、来源、兼容范围和最近真实验证证据。
+- `[next]` Capability 来源与升级尚未落盘：缺少稳定 id、版本、来源、兼容范围和最近真实验证证据。
 - `[later]` Template 尚不能表达可选或必需的 Capability 依赖；即使未来表达，也必须由页面证据独立满足。
 - `[later]` 记忆注入仍在上下文裁剪之后发生；Template、路线和纠正可能挤占页面观察而不被预算计算看见。
 
-## 下一切入点：统一 Capability 生命周期
+## 下一切入点：Capability 来源与升级
 
 先迁移已经被真实任务证明有价值的能力，不先设计一个包罗万象的 Skill 框架。目标边界是：
 
-- core 保留 Capability 注册/分发、共享 Gate、批准凭据、执行后回读、归因和审计；
-- Capability 记录独立持有页面指纹、领域 DOM 适配、工具说明和参数 schema；
-- 每轮 prompt/tool 披露和每次私有工具分发应读取同一页状态下的一份活动集合，而不是各自重新探测；
-- 页面状态改变后，旧集合必须失效，私有工具仍在执行入口按新状态重验。
+- core 只接受本地受信任的 Capability 记录，不从页面或普通记忆加载可执行代码；
+- 每项记录应有稳定 id、版本、来源、兼容范围和最近一次真实验证证据；
+- 版本变化或兼容范围不满足时，旧记录不能进入活动集合；
+- Template 即使未来声明能力依赖，也只能引用这些记录，不能签发或升级它们。
 
 ### 下一次改动的成功检查
 
-> 在真实浏览器依次经过普通页 → AliExpress SKU 表 → 普通页时，每个稳定页面状态只解析一次活动 Capability 集合，日志仍报告 `[] → [aliexpress-sku-table] → []`，提示词、工具和分发重验均使用该集合，AliExpress 阶段保持 20/20 只读枚举。
+> 在真实 AliExpress SKU 页面激活能力并完成 20/20 只读枚举时，运行日志与审计记录同时显示该 Capability 的稳定 id、版本、来源、兼容范围和本次验证结果；普通页面仍不披露其私有工具。
 
 这个检查通过以前，不继续设计 Capability 自动生成、市场、依赖解析或通用表格 DSL。
 

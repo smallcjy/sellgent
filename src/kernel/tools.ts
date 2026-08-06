@@ -1,8 +1,10 @@
 import type { ChatCompletionTool } from 'openai/resources/chat/completions';
-import type { Channel } from '../channel/channel.js';
+import type { Channel, ChannelOutcome } from '../channel/channel.js';
+import { classify } from '../channel/verbs.js';
 import {
   ALIEXPRESS_SKU_TABLE_CAPABILITIES,
   isAliExpressSkuTableActive,
+  isAliExpressSkuTablePage,
 } from '../perception/capabilities.js';
 
 /**
@@ -386,7 +388,27 @@ export interface PageCapability {
   readonly id: string;
   readonly prompt: string;
   readonly tools: readonly ChatCompletionTool[];
+  readonly matches: (url: string) => boolean;
   readonly isActive: (url: string, channel: Channel, signal?: AbortSignal) => Promise<boolean>;
+}
+
+/** A capability set proved for one browser page generation. */
+export interface ActiveCapabilitySet {
+  readonly generation: number;
+  readonly url: string;
+  readonly capabilities: readonly PageCapability[];
+  readonly toolNames: ReadonlySet<string>;
+  readonly settling: boolean;
+}
+
+export type CapabilityResolution =
+  | { readonly kind: 'resolved'; readonly active: ActiveCapabilitySet }
+  | { readonly kind: 'reused'; readonly active: ActiveCapabilitySet }
+  | { readonly kind: 'unavailable'; readonly active: ActiveCapabilitySet };
+
+export interface CapabilityManagerDeps {
+  readonly channel: Channel;
+  readonly currentUrl: (signal?: AbortSignal) => Promise<string | undefined>;
 }
 
 /** All executable page capabilities, reviewed and shipped with the application. */
@@ -395,9 +417,107 @@ export const PAGE_CAPABILITIES: readonly PageCapability[] = Object.freeze([
     id: 'aliexpress-sku-table',
     prompt: ALIEXPRESS_SKU_TABLE_CAPABILITIES,
     tools: ALIEXPRESS_TABLE_TOOLS,
+    matches: isAliExpressSkuTablePage,
     isActive: isAliExpressSkuTableActive,
   },
 ]);
+
+/**
+ * Page-scoped working memory for installed procedural capabilities.
+ *
+ * The model gets prompts and tools from one immutable set. A private tool call
+ * made from that response consults the same set unless a navigation or write
+ * advanced the page generation, in which case the manager resolves a new one.
+ */
+export class CapabilityManager {
+  private generation = 0;
+  private active: ActiveCapabilitySet | undefined;
+  private stale = false;
+  private settling = false;
+
+  constructor(private readonly deps: CapabilityManagerDeps) {}
+
+  async resolve(signal?: AbortSignal): Promise<CapabilityResolution> {
+    let url: string | undefined;
+    try {
+      url = await this.deps.currentUrl(signal);
+    } catch {
+      return { kind: 'unavailable', active: this.emptySet() };
+    }
+
+    if (!url) return { kind: 'unavailable', active: this.emptySet() };
+    if (this.active?.url === url && !this.stale) return { kind: 'reused', active: this.active };
+
+    if (!this.stale) this.generation++;
+    try {
+      const capabilities = await activePageCapabilities(url, this.deps.channel, signal);
+      const candidates = PAGE_CAPABILITIES.filter((capability) => capability.matches(url));
+      const settling = capabilities.length < candidates.length;
+      this.active = {
+        generation: this.generation,
+        url,
+        capabilities,
+        toolNames: new Set(capabilities.flatMap((capability) => (
+          capability.tools.map((tool) => tool.function.name)
+        ))),
+        settling,
+      };
+      this.settling = settling;
+      this.stale = false;
+      return { kind: 'resolved', active: this.active };
+    } catch {
+      // An unavailable probe removes the affordance for this decision without
+      // turning capability retrieval into a dependency of the browser loop.
+      return { kind: 'unavailable', active: this.emptySet(url) };
+    }
+  }
+
+  /** Invalidates the page working memory after a known navigation or write. */
+  invalidate(): void {
+    this.generation++;
+    this.stale = true;
+  }
+
+  /** Record a browser outcome so the manager, not the kernel, owns invalidation policy. */
+  observe(command: readonly string[], outcome: ChannelOutcome): void {
+    if (outcome.kind !== 'ran') return;
+    if (
+      classify(command) === 'write'
+      || changesBrowsingContext(command)
+      || (this.settling && mayAdvancePageEvidence(command))
+    ) this.invalidate();
+  }
+
+  /**
+   * Reuses a response's active set while its generation is current; otherwise
+   * refreshes once and admits the private tool only if its owner is still live.
+   */
+  async allows(
+    disclosed: ActiveCapabilitySet,
+    toolName: string,
+    signal?: AbortSignal,
+  ): Promise<boolean> {
+    const current = await this.resolve(signal);
+    return current.active.toolNames.has(toolName)
+      && (current.active === disclosed || current.active.generation !== disclosed.generation);
+  }
+
+  private emptySet(url = ''): ActiveCapabilitySet {
+    return { generation: this.generation, url, capabilities: [], toolNames: new Set(), settling: false };
+  }
+}
+
+function changesBrowsingContext(command: readonly string[]): boolean {
+  const verb = command[0];
+  if (verb === 'tab') return command[1] === 'new' || command[1] === 'select';
+  return verb === 'open' || verb === 'goto' || verb === 'navigate'
+    || verb === 'back' || verb === 'forward' || verb === 'reload';
+}
+
+function mayAdvancePageEvidence(command: readonly string[]): boolean {
+  const verb = command[0];
+  return verb === 'snapshot' || verb === 'wait' || verb === 'scroll' || verb === 'scrollintoview';
+}
 
 /** Resolve the capability records whose independent page evidence is live now. */
 export async function activePageCapabilities(
@@ -407,6 +527,7 @@ export async function activePageCapabilities(
 ): Promise<readonly PageCapability[]> {
   const active: PageCapability[] = [];
   for (const capability of PAGE_CAPABILITIES) {
+    if (!capability.matches(url)) continue;
     if (await capability.isActive(url, channel, signal)) active.push(capability);
   }
   return active;

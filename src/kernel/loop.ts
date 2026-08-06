@@ -17,10 +17,9 @@ import {
   BROWSER_TABLE_FILL_TEXT_TOOL_NAME,
   FINISH_TOOL_NAME,
   KNOWLEDGE_TOOL_NAME,
-  activePageCapabilities,
+  CapabilityManager,
   capabilityForTool,
   toolsForCapabilities,
-  type PageCapability,
 } from './tools.js';
 import type { ChooseSpec } from '../gate/gate.js';
 import { classify } from '../channel/verbs.js';
@@ -237,7 +236,14 @@ export class Kernel {
    */
   private lastRef: string | undefined;
 
-  constructor(private readonly deps: KernelDeps) {}
+  private readonly capabilityManager: CapabilityManager;
+
+  constructor(private readonly deps: KernelDeps) {
+    this.capabilityManager = new CapabilityManager({
+      channel: deps.channel,
+      currentUrl: (signal) => deps.perception.currentUrl(signal),
+    });
+  }
 
   async runTurn(
     session: Session,
@@ -376,7 +382,8 @@ export class Kernel {
           }
         }
 
-        const capabilities = await this.currentPageCapabilities(signal);
+        const disclosure = await this.capabilityManager.resolve(signal);
+        const capabilities = disclosure.active.capabilities;
         if (capabilities.length > 0) {
           const at = view[0]?.role === 'system' ? 1 : 0;
           view.splice(
@@ -389,6 +396,8 @@ export class Kernel {
         const capabilityIds = capabilities.map(({ id }) => id).join(', ');
         debugLog(
           `Capability registry active: [${capabilityIds}]; `
+          + `lifecycle: generation ${disclosure.active.generation} ${disclosure.kind} `
+          + `${disclosure.active.settling ? 'settling' : 'stable'}; `
           + `page capability prompts: [${capabilityIds}]; `
           + `LLM tools: ${tools.map((tool) => tool.function.name).join(', ')}`,
         );
@@ -469,6 +478,7 @@ export class Kernel {
             );
 
             for (const { call, command, purpose, outcome } of settled) {
+              this.capabilityManager.observe(command, outcome);
               await this.record({ command, purpose }, outcome, instruction, trajectory.knowledgeUsed);
               session.addToolResult(
                 call.id,
@@ -502,7 +512,7 @@ export class Kernel {
           const capability = capabilityForTool(call.name);
           if (
             capability
-            && !(await this.currentPageCapabilities(signal)).some(({ id }) => id === capability.id)
+            && !(await this.capabilityManager.allows(disclosure.active, call.name, signal))
           ) {
             session.addToolResult(
               call.id,
@@ -614,6 +624,7 @@ export class Kernel {
             trajectory.steps.push(purpose);
             const outcome = await this.deps.gate.requestTableTextFill(parsed.spec, purpose, signal);
             if (outcome.kind === 'ran') trajectory.writes++;
+            if (outcome.kind === 'ran') this.capabilityManager.invalidate();
             const ok = outcome.kind === 'ran' && (outcome.verdict == null || outcome.verdict.ok);
             this.deps.ui.onProgressDone?.(ok);
             await this.record({ command, purpose }, outcome, instruction, trajectory.knowledgeUsed);
@@ -656,6 +667,7 @@ export class Kernel {
 
             // Count writes that reached the gate (non-refused outcomes).
             trajectory.writes += outcomes.filter((o) => o.kind === 'ran').length;
+            if (outcomes.some((outcome) => outcome.kind === 'ran')) this.capabilityManager.invalidate();
 
             const allOk = outcomes.every(
               (o) => o.kind === 'ran' && (o.verdict == null || o.verdict.ok),
@@ -734,6 +746,7 @@ export class Kernel {
             );
 
             if (outcome.kind === 'ran') trajectory.writes++;
+            if (outcome.kind === 'ran') this.capabilityManager.invalidate();
 
             const chooseOk =
               outcome.kind === 'ran' && (outcome.verdict == null || outcome.verdict.ok);
@@ -856,6 +869,8 @@ export class Kernel {
             );
           }
 
+          this.capabilityManager.observe(parsed.command, outcome);
+
           // Signal completion so the progress line can update its glyph.
           const ok = outcome.kind === 'ran' && (outcome.verdict == null || outcome.verdict.ok);
           this.deps.ui.onProgressDone?.(ok);
@@ -910,18 +925,6 @@ export class Kernel {
         'error',
       );
       return this.stop(session, 'error', rounds, instruction, undefined, trajectory);
-    }
-  }
-
-  /** Page-grounded retrieval from the trusted capability registry. */
-  private async currentPageCapabilities(signal?: AbortSignal): Promise<readonly PageCapability[]> {
-    try {
-      const url = await this.deps.perception.currentUrl(signal);
-      return url ? await activePageCapabilities(url, this.deps.channel, signal) : [];
-    } catch {
-      // Capability retrieval is optional acceleration. Failure removes the
-      // affordance and leaves the ordinary browser path intact.
-      return [];
     }
   }
 

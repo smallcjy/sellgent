@@ -51,12 +51,8 @@ For regional prices that differ by SKU and country:
 \`\`\`
 `.trim();
 
-/** Independent URL and read-only page evidence for the installed AliExpress adapter. */
-export async function isAliExpressSkuTableActive(
-  url: string,
-  channel: Channel,
-  signal?: AbortSignal,
-): Promise<boolean> {
+/** Cheap candidate filter for the installed AliExpress adapter. */
+export function isAliExpressSkuTablePage(url: string): boolean {
   let page: URL;
   try {
     page = new URL(url);
@@ -67,8 +63,16 @@ export async function isAliExpressSkuTableActive(
     page.protocol === 'https:'
     && page.hostname === 'csp.aliexpress.com'
     && page.pathname === '/ait/cn_pop/item_product/product_publish'
-    && await channel.hasScannableTable(signal)
   );
+}
+
+/** Independent read-only page evidence for the installed AliExpress adapter. */
+export async function isAliExpressSkuTableActive(
+  url: string,
+  channel: Channel,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  return isAliExpressSkuTablePage(url) && await channel.hasScannableTable(signal);
 }
 
 /**
