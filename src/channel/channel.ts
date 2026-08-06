@@ -1,9 +1,7 @@
 import { execChannel, ChannelAbortError, type ChannelResult } from './exec.js';
 import {
-  aliexpressSkuTableReadProgram,
-  aliexpressSkuTableScrollProgram,
-  aliexpressSkuTableSeekProgram,
-  aliexpressSkuTableTextProgram,
+  INSTALLED_PAGE_CAPABILITIES,
+  renderCapabilityProgram,
 } from '../perception/capabilities.js';
 import { classify, unclassifiedMessage, type VerbClass } from './verbs.js';
 import {
@@ -159,6 +157,19 @@ interface TableTextSkip {
 
 const TABLE_TEXT_PLAN = Symbol('TableTextPlan');
 
+const LEGACY_TABLE_CAPABILITY = INSTALLED_PAGE_CAPABILITIES.find(
+  (capability) => capability.id === 'aliexpress-sku-table',
+);
+
+if (!LEGACY_TABLE_CAPABILITY) {
+  throw new Error('Installed legacy table capability is missing.');
+}
+
+function legacyTableProgram(path: string, values: Readonly<Record<string, unknown>> = {}): string {
+  if (!LEGACY_TABLE_CAPABILITY) throw new Error('Installed legacy table capability is missing.');
+  return renderCapabilityProgram(LEGACY_TABLE_CAPABILITY, path, values);
+}
+
 /** A preflighted table manifest. Only this channel can create a valid value. */
 export interface TableTextPlan {
   readonly [TABLE_TEXT_PLAN]: true;
@@ -288,6 +299,15 @@ export class Channel {
     return { kind: 'ran', verbClass: 'read', result };
   }
 
+  /** Run a fixed installed capability page program as a browser read. */
+  async readCapabilityProgram(program: string, signal?: AbortSignal): Promise<ChannelOutcome> {
+    const result = await this.run(['eval', program], {
+      json: true,
+      ...(signal ? { signal } : {}),
+    });
+    return { kind: 'ran', verbClass: 'read', result };
+  }
+
   /**
    * Inspect the current page's large editable table.
    *
@@ -299,11 +319,7 @@ export class Channel {
    * snapshot.
    */
   async inspectTable(signal?: AbortSignal): Promise<ChannelOutcome> {
-    const result = await this.run(['eval', aliexpressSkuTableReadProgram], {
-      json: true,
-      ...(signal ? { signal } : {}),
-    });
-    return { kind: 'ran', verbClass: 'read', result };
+    return this.readCapabilityProgram(legacyTableProgram('operations/scan.page.js'), signal);
   }
 
   /** Whether the fixed read-only scanner can prove a supported editable table is present. */
@@ -338,7 +354,7 @@ export class Channel {
     // Enumeration must not inherit the viewport left by a prior write. Starting
     // at the bottom and then visiting 20%..100% skipped the first three rows on
     // the real 30-row table.
-    const movedToStart = await this.run(['eval', aliexpressSkuTableScrollProgram(0)], {
+    const movedToStart = await this.run(['eval', legacyTableProgram('operations/scroll.page.js', { __SELLGENT_FRACTION__: 0 })], {
       json: true,
       ...(signal ? { signal } : {}),
     });
@@ -375,7 +391,7 @@ export class Channel {
 
     for (let step = 1; step <= windows && seen.size < first.totalRows; step++) {
       const fraction = step / windows;
-      const moved = await this.run(['eval', aliexpressSkuTableScrollProgram(fraction)], {
+      const moved = await this.run(['eval', legacyTableProgram('operations/scroll.page.js', { __SELLGENT_FRACTION__: fraction })], {
         json: true,
         ...(signal ? { signal } : {}),
       });
@@ -476,7 +492,7 @@ export class Channel {
       return undefined;
     };
 
-    const movedToStart = await this.run(['eval', aliexpressSkuTableScrollProgram(0)], {
+    const movedToStart = await this.run(['eval', legacyTableProgram('operations/scroll.page.js', { __SELLGENT_FRACTION__: 0 })], {
       json: true,
       ...(signal ? { signal } : {}),
     });
@@ -496,7 +512,7 @@ export class Channel {
     // order collected here for exact pending-row seeks.
     const windows = Math.max(1, Math.ceil(first.totalRows / Math.max(1, Math.floor(rendered / 2))));
     for (let step = 1; step <= windows && rows.size < first.totalRows; step++) {
-      const moved = await this.run(['eval', aliexpressSkuTableScrollProgram(step / windows)], {
+      const moved = await this.run(['eval', legacyTableProgram('operations/scroll.page.js', { __SELLGENT_FRACTION__: step / windows })], {
         json: true,
         ...(signal ? { signal } : {}),
       });
@@ -588,7 +604,10 @@ export class Channel {
         if (!row) break;
         const rowIndex = plan.rowOrder.indexOf(row);
         const fraction = plan.totalRows <= 1 ? 0 : rowIndex / (plan.totalRows - 1);
-        const moved = await this.run(['eval', aliexpressSkuTableSeekProgram(row, fraction)], {
+        const moved = await this.run(['eval', legacyTableProgram('operations/seek.page.js', {
+          __SELLGENT_ROW_KEY__: row,
+          __SELLGENT_FRACTION__: fraction,
+        })], {
           json: true,
           ...(signal ? { signal } : {}),
         });
@@ -624,7 +643,7 @@ export class Channel {
       return undefined;
     };
 
-    const movedToStart = await this.run(['eval', aliexpressSkuTableScrollProgram(0)], {
+    const movedToStart = await this.run(['eval', legacyTableProgram('operations/scroll.page.js', { __SELLGENT_FRACTION__: 0 })], {
       json: true,
       ...(signal ? { signal } : {}),
     });
@@ -662,7 +681,7 @@ export class Channel {
         }
         return undefined;
       };
-      const movedToReadStart = await this.run(['eval', aliexpressSkuTableScrollProgram(0)], {
+      const movedToReadStart = await this.run(['eval', legacyTableProgram('operations/scroll.page.js', { __SELLGENT_FRACTION__: 0 })], {
         json: true,
         ...(signal ? { signal } : {}),
       });
@@ -728,12 +747,14 @@ export class Channel {
     const windows: TableTextWindow[] = [];
     let chunks: (TableTextRequestedValue | TableTextTarget)[][];
     try {
-      chunks = aliexpressSkuTableTextProgramChunks(mode, targets);
+      chunks = tableTextProgramChunks(mode, targets);
     } catch (error) {
       return { ok: false, message: error instanceof Error ? error.message : 'The table request was too large to send safely.' };
     }
     for (const chunk of chunks) {
-      const result = await this.run(['eval', aliexpressSkuTableTextProgram({ mode, targets: chunk })], {
+      const result = await this.run(['eval', legacyTableProgram('operations/text.page.js', {
+        __SELLGENT_PAYLOAD__: { mode, targets: chunk },
+      })], {
         json: true,
         ...(signal ? { signal } : {}),
       });
@@ -1148,7 +1169,7 @@ function isTableTextSkip(value: unknown): value is TableTextSkip {
 // environment rather than depending on the current machine's larger limit.
 const MAX_TABLE_TEXT_EVAL_BYTES = 24 * 1024;
 
-function aliexpressSkuTableTextProgramChunks<T extends TableTextRequestedValue | TableTextTarget>(
+function tableTextProgramChunks<T extends TableTextRequestedValue | TableTextTarget>(
   mode: 'read' | 'write',
   targets: readonly T[],
 ): T[][] {
@@ -1156,13 +1177,13 @@ function aliexpressSkuTableTextProgramChunks<T extends TableTextRequestedValue |
   let chunk: T[] = [];
   for (const target of targets) {
     const candidate = [...chunk, target];
-    if (chunk.length > 0 && aliexpressSkuTableTextProgramSize(mode, candidate) > MAX_TABLE_TEXT_EVAL_BYTES) {
+    if (chunk.length > 0 && tableTextProgramSize(mode, candidate) > MAX_TABLE_TEXT_EVAL_BYTES) {
       chunks.push(chunk);
       chunk = [target];
     } else {
       chunk = candidate;
     }
-    if (aliexpressSkuTableTextProgramSize(mode, chunk) > MAX_TABLE_TEXT_EVAL_BYTES) {
+    if (tableTextProgramSize(mode, chunk) > MAX_TABLE_TEXT_EVAL_BYTES) {
       throw new Error('One table cell is too large to send safely to the browser. Shorten its row label or value and try again.');
     }
   }
@@ -1170,11 +1191,13 @@ function aliexpressSkuTableTextProgramChunks<T extends TableTextRequestedValue |
   return chunks;
 }
 
-function aliexpressSkuTableTextProgramSize(
+function tableTextProgramSize(
   mode: 'read' | 'write',
   targets: readonly (TableTextRequestedValue | TableTextTarget)[],
 ): number {
-  return Buffer.byteLength(aliexpressSkuTableTextProgram({ mode, targets }), 'utf8');
+  return Buffer.byteLength(legacyTableProgram('operations/text.page.js', {
+    __SELLGENT_PAYLOAD__: { mode, targets },
+  }), 'utf8');
 }
 
 function mergeTableTextWindows(windows: readonly TableTextWindow[]): TableTextWindow {

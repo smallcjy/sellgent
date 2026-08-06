@@ -1,38 +1,120 @@
 ---
 id: aliexpress-sku-table
-version: 1.0.0
+version: 1.1.0
 description: Read, enumerate, and fill the virtual SKU table on AliExpress CSP product publish pages.
 activation:
   urlPatterns:
     - https://csp.aliexpress.com/ait/cn_pop/item_product/product_publish
   probe:
-    kind: scannable-table
     operation: scan
+    assertions:
+      - pointer: /ok
+        equals: true
 compatibility:
   capabilityApi: 1
   browserPageApi: 1
 operations:
   - name: scan
-    tool: browser_table_scan
     effect: read
-    programs:
-      - operations/scan.page.js
+    progress: Scan the editable table
+    tool:
+      name: browser_table_scan
+      description: Read the supported editable table without writing it.
+      parameters:
+        type: object
+        additionalProperties: false
+    runtime:
+      kind: page-program
+      program: operations/scan.page.js
   - name: enumerate
-    tool: browser_table_enumerate
     effect: read
-    programs:
-      - operations/scan.page.js
-      - operations/scroll.page.js
+    progress: Enumerate every table window
+    tool:
+      name: browser_table_enumerate
+      description: Enumerate every row of the supported virtual editable table without writing it.
+      parameters:
+        type: object
+        additionalProperties: false
+    runtime:
+      kind: page-program
+      program: operations/enumerate.page.js
   - name: fill-text
-    tool: browser_table_fill_text
     effect: write
+    progress: Fill text fields across the table
+    tool:
+      name: browser_table_fill_text
+      description: Fill supported text fields across every row of the current virtual table after confirmation and readback.
+      parameters:
+        type: object
+        properties:
+          values:
+            type: object
+            properties:
+              retail: { type: string }
+              declared: { type: string }
+              stock: { type: string }
+              weight: { type: string }
+              package:
+                type: array
+                items: { type: string }
+                minItems: 1
+                maxItems: 3
+            additionalProperties: false
+          cells:
+            type: array
+            minItems: 1
+            items:
+              type: object
+              properties:
+                rowKey: { type: string }
+                columnKey: { type: string }
+                slot: { type: integer, minimum: 0 }
+                value: { type: string }
+              required: [rowKey, columnKey, value]
+              additionalProperties: false
+          matrix:
+            type: object
+            properties:
+              columnKeys:
+                type: array
+                minItems: 1
+                uniqueItems: true
+                items: { type: string }
+              rows:
+                type: array
+                minItems: 1
+                items:
+                  type: object
+                  properties:
+                    rowKey: { type: string }
+                    values:
+                      type: array
+                      minItems: 1
+                      items: { type: string }
+                  required: [rowKey, values]
+                  additionalProperties: false
+            required: [columnKeys, rows]
+            additionalProperties: false
+          skipColumns:
+            type: array
+            items: { type: string }
+          purpose: { type: string }
+        additionalProperties: false
     programs:
       - operations/text.page.js
       - operations/seek.page.js
       - operations/scroll.page.js
 verification:
   - operation: enumerate
-    kind: complete-table-enumeration
+    assertions:
+      - pointer: /ok
+        equals: true
+      - pointer: /enumeratedRows
+        equalsPointer: /totalRows
+    facts:
+      totalRows: /totalRows
+      enumeratedRows: /enumeratedRows
+      virtual: /virtual
 ---
 
 ## AliExpress SKU table capability

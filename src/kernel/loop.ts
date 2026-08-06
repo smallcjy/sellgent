@@ -12,8 +12,6 @@ import {
   BROWSER_TOOL_NAME,
   BROWSER_BATCH_TOOL_NAME,
   BROWSER_CHOOSE_TOOL_NAME,
-  BROWSER_TABLE_SCAN_TOOL_NAME,
-  BROWSER_TABLE_ENUMERATE_TOOL_NAME,
   BROWSER_TABLE_FILL_TEXT_TOOL_NAME,
   FINISH_TOOL_NAME,
   KNOWLEDGE_TOOL_NAME,
@@ -21,6 +19,7 @@ import {
   capabilityForTool,
   toolsForCapabilities,
 } from './tools.js';
+import { CapabilityRuntime } from '../capability/runtime.js';
 import type { ChooseSpec } from '../gate/gate.js';
 import { classify } from '../channel/verbs.js';
 import { annotateColumns, resolveColumns } from '../perception/columnLabels.js';
@@ -237,10 +236,12 @@ export class Kernel {
   private lastRef: string | undefined;
 
   private readonly capabilityManager: CapabilityManager;
+  private readonly capabilityRuntime: CapabilityRuntime;
 
   constructor(private readonly deps: KernelDeps) {
+    this.capabilityRuntime = new CapabilityRuntime(deps.channel);
     this.capabilityManager = new CapabilityManager({
-      channel: deps.channel,
+      runtime: this.capabilityRuntime,
       currentUrl: (signal) => deps.perception.currentUrl(signal),
     });
   }
@@ -524,6 +525,35 @@ export class Kernel {
             continue;
           }
 
+          if (capability) {
+            const resolved = this.capabilityRuntime.resolve(
+              capability,
+              call.name,
+              call.rawArguments,
+            );
+            if (!resolved.ok) {
+              session.addToolResult(call.id, resolved.message);
+              continue;
+            }
+            if (resolved.invocation.operation.effect === 'read') {
+              const { operation } = resolved.invocation;
+              const purpose = operation.progress;
+              const command = ['capability', capability.id, operation.name];
+              this.deps.ui.onProgress(purpose, command);
+              trajectory.steps.push(purpose);
+              const outcome = await this.capabilityRuntime.executeRead(resolved.invocation, signal);
+              const ok = outcome.kind === 'ran' && outcome.result.exitCode === 0;
+              this.deps.ui.onProgressDone?.(ok);
+              await this.capabilityManager.recordVerifiedOperation(capability, call.name, outcome);
+              await this.record({ command, purpose }, outcome, instruction, trajectory.knowledgeUsed);
+              session.addToolResult(
+                call.id,
+                outcome.kind === 'refused' ? outcome.message : renderResult(outcome.result),
+              );
+              continue;
+            }
+          }
+
           if (call.name === FINISH_TOOL_NAME) {
             const { outcome, summary } = parseFinish(call.rawArguments);
             session.addToolResult(call.id, 'acknowledged');
@@ -569,55 +599,6 @@ export class Kernel {
               trajectory.knowledgeUsed.push(name);
             }
             session.addToolResult(call.id, loaded.text);
-            continue;
-          }
-
-          if (call.name === BROWSER_TABLE_SCAN_TOOL_NAME) {
-            if (!parseEmptyToolCall(call.rawArguments)) {
-              session.addToolResult(call.id, 'browser_table_scan does not take arguments. Call it with {}.');
-              continue;
-            }
-
-            const purpose = 'Scan the editable table';
-            const command = ['table-scan'];
-            this.deps.ui.onProgress(purpose, command);
-            trajectory.steps.push(purpose);
-            const outcome = await this.deps.channel.inspectTable(signal);
-            const ok = outcome.kind === 'ran' && outcome.result.exitCode === 0;
-            this.deps.ui.onProgressDone?.(ok);
-            await this.record({ command, purpose }, outcome, instruction, trajectory.knowledgeUsed);
-            session.addToolResult(
-              call.id,
-              outcome.kind === 'refused' ? outcome.message : renderResult(outcome.result),
-            );
-            continue;
-          }
-
-          if (call.name === BROWSER_TABLE_ENUMERATE_TOOL_NAME) {
-            if (!parseEmptyToolCall(call.rawArguments)) {
-              session.addToolResult(call.id, 'browser_table_enumerate does not take arguments. Call it with {}.');
-              continue;
-            }
-
-            const purpose = 'Enumerate every table window';
-            const command = ['table-enumerate'];
-            this.deps.ui.onProgress(purpose, command);
-            trajectory.steps.push(purpose);
-            const outcome = await this.deps.channel.enumerateTable(signal);
-            const ok = outcome.kind === 'ran' && outcome.result.exitCode === 0;
-            this.deps.ui.onProgressDone?.(ok);
-            if (capability) {
-              await this.capabilityManager.recordVerifiedOperation(
-                capability,
-                call.name,
-                outcome,
-              );
-            }
-            await this.record({ command, purpose }, outcome, instruction, trajectory.knowledgeUsed);
-            session.addToolResult(
-              call.id,
-              outcome.kind === 'refused' ? outcome.message : renderResult(outcome.result),
-            );
             continue;
           }
 
@@ -802,8 +783,6 @@ export class Kernel {
               call.id,
               `There is no tool named "${call.name}". Use "${BROWSER_TOOL_NAME}", ` +
                 `"${BROWSER_BATCH_TOOL_NAME}", "${BROWSER_CHOOSE_TOOL_NAME}", ` +
-                `"${BROWSER_TABLE_SCAN_TOOL_NAME}", "${BROWSER_TABLE_ENUMERATE_TOOL_NAME}", ` +
-                `"${BROWSER_TABLE_FILL_TEXT_TOOL_NAME}", ` +
                 `"${KNOWLEDGE_TOOL_NAME}", or "${FINISH_TOOL_NAME}".`,
             );
             continue;
@@ -1277,16 +1256,6 @@ function parseKnowledgeCall(raw: string): string {
     return typeof args.name === 'string' && args.name.trim() ? args.name.trim() : '';
   } catch {
     return '';
-  }
-}
-
-/** `browser_table_scan` is intentionally argument-free: table identity comes from the live page. */
-function parseEmptyToolCall(raw: string): boolean {
-  try {
-    const args = JSON.parse(raw || '{}');
-    return !!args && typeof args === 'object' && !Array.isArray(args) && Object.keys(args).length === 0;
-  } catch {
-    return false;
   }
 }
 

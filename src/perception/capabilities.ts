@@ -2,21 +2,47 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { appendFile, mkdir } from 'node:fs/promises';
 import { dirname, join, relative, resolve } from 'node:path';
 import { load } from 'js-yaml';
-import type { Channel, ChannelOutcome } from '../channel/channel.js';
+import type { ChannelOutcome } from '../channel/channel.js';
 import { getBaseDir } from '../env/baseDir.js';
 
+export type JsonPrimitive = null | boolean | number | string;
+export type JsonValue = JsonPrimitive | readonly JsonValue[] | { readonly [key: string]: JsonValue };
+type JsonObject = { readonly [key: string]: JsonValue };
 type CapabilityEffect = 'read' | 'write';
+
+export interface CapabilityTool {
+  readonly name: string;
+  readonly description: string;
+  readonly parameters: JsonObject;
+}
+
+export interface CapabilityAssertion {
+  readonly pointer: string;
+  readonly equals?: JsonPrimitive;
+  readonly equalsPointer?: string;
+}
 
 export interface CapabilityOperation {
   readonly name: string;
-  readonly tool: string;
+  readonly tool: CapabilityTool;
   readonly effect: CapabilityEffect;
+  /** A read operation is exactly one fixed page program. */
+  readonly program?: string;
+  /** Temporary adapter programs for the pre-generic composite-write path. */
   readonly programs: readonly string[];
+  readonly progress: string;
+}
+
+export interface CapabilityActivation {
+  readonly urlPatterns: readonly string[];
+  readonly probeOperation: string;
+  readonly assertions: readonly CapabilityAssertion[];
 }
 
 export interface CapabilityVerification {
   readonly operation: string;
-  readonly kind: 'complete-table-enumeration';
+  readonly assertions: readonly CapabilityAssertion[];
+  readonly facts: Readonly<Record<string, string>>;
 }
 
 /**
@@ -32,10 +58,10 @@ export interface InstalledPageCapability {
   readonly description: string;
   readonly prompt: string;
   readonly source: 'filesystem';
+  readonly activation: CapabilityActivation;
   readonly operations: readonly CapabilityOperation[];
   readonly verifications: readonly CapabilityVerification[];
   matches(url: string): boolean;
-  isActive(url: string, channel: Channel, signal?: AbortSignal): Promise<boolean>;
   program(path: string): string;
 }
 
@@ -43,8 +69,7 @@ interface CapabilityFrontmatter {
   id: string;
   version: string;
   description: string;
-  urlPatterns: readonly string[];
-  probeOperation: string;
+  activation: CapabilityActivation;
   operations: readonly CapabilityOperation[];
   verifications: readonly CapabilityVerification[];
 }
@@ -69,6 +94,72 @@ function requiredStrings(value: unknown, field: string): readonly string[] {
   return value.map((item, index) => requiredString(item, `${field}[${index}]`));
 }
 
+function jsonValue(value: unknown, field: string): JsonValue {
+  if (value === null || typeof value === 'string' || typeof value === 'boolean') return value;
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (Array.isArray(value)) return value.map((item, index) => jsonValue(item, `${field}[${index}]`));
+  if (isRecord(value)) {
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, jsonValue(item, `${field}.${key}`)]));
+  }
+  throw new Error(`Capability frontmatter ${field} must be JSON-compatible.`);
+}
+
+function jsonObject(value: unknown, field: string): JsonObject {
+  const parsed = jsonValue(value, field);
+  if (!isRecord(parsed)) throw new Error(`Capability frontmatter ${field} must be an object.`);
+  return parsed;
+}
+
+function pointer(value: unknown, field: string): string {
+  const result = requiredString(value, field);
+  if (!result.startsWith('/')) throw new Error(`Capability frontmatter ${field} must be a JSON Pointer.`);
+  return result;
+}
+
+function assertions(value: unknown, field: string): readonly CapabilityAssertion[] {
+  if (!Array.isArray(value) || value.length === 0) {
+    throw new Error(`Capability frontmatter requires a non-empty ${field} list.`);
+  }
+  return value.map((raw, index) => {
+    if (!isRecord(raw)) throw new Error(`${field}[${index}] must be a mapping.`);
+    const equals = raw.equals;
+    const equalsPointer = raw.equalsPointer;
+    if ((equals === undefined) === (equalsPointer === undefined)) {
+      throw new Error(`${field}[${index}] must contain exactly one of equals or equalsPointer.`);
+    }
+    if (equals !== undefined) {
+      const expected = jsonValue(equals, `${field}[${index}].equals`);
+      if (typeof expected === 'object' && expected !== null) {
+        throw new Error(`${field}[${index}].equals must be a JSON primitive.`);
+      }
+      return { pointer: pointer(raw.pointer, `${field}[${index}].pointer`), equals: expected };
+    }
+    return {
+      pointer: pointer(raw.pointer, `${field}[${index}].pointer`),
+      equalsPointer: pointer(equalsPointer, `${field}[${index}].equalsPointer`),
+    };
+  });
+}
+
+function factPointers(value: unknown, field: string): Readonly<Record<string, string>> {
+  if (!isRecord(value) || Object.keys(value).length === 0) {
+    throw new Error(`Capability frontmatter requires a non-empty ${field} mapping.`);
+  }
+  return Object.fromEntries(Object.entries(value).map(([name, location]) => [
+    requiredString(name, `${field} key`),
+    pointer(location, `${field}.${name}`),
+  ]));
+}
+
+function tool(value: unknown, field: string): CapabilityTool {
+  if (!isRecord(value)) throw new Error(`Capability frontmatter ${field} must be a mapping.`);
+  return {
+    name: requiredString(value.name, `${field}.name`),
+    description: requiredString(value.description, `${field}.description`),
+    parameters: jsonObject(value.parameters, `${field}.parameters`),
+  };
+}
+
 function parseFrontmatter(content: string): { frontmatter: CapabilityFrontmatter; prompt: string } {
   const match = /^---\r?\n([\s\S]+?)\r?\n---\r?\n?/.exec(content);
   if (!match) throw new Error('Capability must start with YAML frontmatter.');
@@ -79,9 +170,7 @@ function parseFrontmatter(content: string): { frontmatter: CapabilityFrontmatter
   const activation = raw.activation;
   if (!isRecord(activation)) throw new Error('Capability frontmatter requires activation.');
   const probe = activation.probe;
-  if (!isRecord(probe) || requiredString(probe.kind, 'activation.probe.kind') !== 'scannable-table') {
-    throw new Error('Only the scannable-table activation probe is supported.');
-  }
+  if (!isRecord(probe)) throw new Error('Capability frontmatter requires activation.probe.');
 
   const rawOperations = raw.operations;
   if (!Array.isArray(rawOperations) || rawOperations.length === 0) {
@@ -98,14 +187,28 @@ function parseFrontmatter(content: string): { frontmatter: CapabilityFrontmatter
     if (effect !== 'read' && effect !== 'write') {
       throw new Error(`Capability operation ${name} must declare read or write effect.`);
     }
-    const tool = requiredString(rawOperation.tool, `operations[${index}].tool`);
-    if (tools.has(tool)) throw new Error(`Capability operation tool is duplicated: ${tool}.`);
-    tools.add(tool);
+    const toolDefinition = tool(rawOperation.tool, `operations[${index}].tool`);
+    if (tools.has(toolDefinition.name)) throw new Error(`Capability operation tool is duplicated: ${toolDefinition.name}.`);
+    tools.add(toolDefinition.name);
+    const runtime = rawOperation.runtime;
+    const readProgram = effect === 'read'
+      ? (() => {
+        if (!isRecord(runtime) || requiredString(runtime.kind, `operations[${index}].runtime.kind`) !== 'page-program') {
+          throw new Error(`Read capability operation ${name} must use one page-program runtime.`);
+        }
+        return requiredString(runtime.program, `operations[${index}].runtime.program`);
+      })()
+      : undefined;
+    const programs: readonly string[] = effect === 'read'
+      ? readProgram ? [readProgram] : (() => { throw new Error(`Read capability operation ${name} has no program.`); })()
+      : requiredStrings(rawOperation.programs, `operations[${index}].programs`);
     return {
       name,
-      tool,
+      tool: toolDefinition,
       effect,
-      programs: requiredStrings(rawOperation.programs, `operations[${index}].programs`),
+      ...(readProgram ? { program: readProgram } : {}),
+      programs,
+      progress: requiredString(rawOperation.progress, `operations[${index}].progress`),
     };
   });
 
@@ -128,11 +231,11 @@ function parseFrontmatter(content: string): { frontmatter: CapabilityFrontmatter
       throw new Error(`Capability verification is duplicated for operation: ${operation}.`);
     }
     verifiedOperations.add(operation);
-    const kind = requiredString(rawVerification.kind, `verification[${index}].kind`);
-    if (kind !== 'complete-table-enumeration') {
-      throw new Error(`Capability verification ${operation} has unsupported kind: ${kind}.`);
-    }
-    return { operation, kind };
+    return {
+      operation,
+      assertions: assertions(rawVerification.assertions, `verification[${index}].assertions`),
+      facts: factPointers(rawVerification.facts, `verification[${index}].facts`),
+    };
   });
 
   return {
@@ -140,8 +243,11 @@ function parseFrontmatter(content: string): { frontmatter: CapabilityFrontmatter
       id: requiredString(raw.id, 'id'),
       version: requiredString(raw.version, 'version'),
       description: requiredString(raw.description, 'description'),
-      urlPatterns: requiredStrings(activation.urlPatterns, 'activation.urlPatterns'),
-      probeOperation,
+      activation: {
+        urlPatterns: requiredStrings(activation.urlPatterns, 'activation.urlPatterns'),
+        probeOperation,
+        assertions: assertions(probe.assertions, 'activation.probe.assertions'),
+      },
       operations,
       verifications,
     },
@@ -190,13 +296,10 @@ function loadCapability(dir: string): InstalledPageCapability {
     description: frontmatter.description,
     prompt,
     source: 'filesystem' as const,
+    activation: frontmatter.activation,
     operations: Object.freeze(frontmatter.operations),
     verifications: Object.freeze(frontmatter.verifications),
-    matches: (url: string) => frontmatter.urlPatterns.some((pattern) => matchesUrlPattern(url, pattern)),
-    isActive: async (url: string, channel: Channel, signal?: AbortSignal) => (
-      frontmatter.urlPatterns.some((pattern) => matchesUrlPattern(url, pattern))
-      && await channel.hasScannableTable(signal)
-    ),
+    matches: (url: string) => frontmatter.activation.urlPatterns.some((pattern) => matchesUrlPattern(url, pattern)),
     program: (path: string) => {
       const program = programs.get(path);
       if (!program) throw new Error(`Capability ${frontmatter.id} has no program at ${path}.`);
@@ -215,39 +318,73 @@ export interface CapabilityExperience {
   };
   readonly verification: {
     readonly operation: string;
-    readonly kind: 'complete-table-enumeration';
-    readonly totalRows: number;
-    readonly enumeratedRows: number;
-    readonly virtual: boolean;
+    readonly facts: Readonly<Record<string, JsonValue>>;
     readonly wrote: false;
   };
 }
 
-function completeEnumeration(outcome: ChannelOutcome): {
-  totalRows: number;
-  enumeratedRows: number;
-  virtual: boolean;
-} | undefined {
-  if (
-    outcome.kind !== 'ran'
-    || outcome.verbClass !== 'read'
-    || outcome.result.exitCode !== 0
-  ) return undefined;
+function outcomeJson(outcome: ChannelOutcome): JsonValue | undefined {
+  if (outcome.kind !== 'ran' || outcome.verbClass !== 'read' || outcome.result.exitCode !== 0) return undefined;
   try {
-    const value: unknown = JSON.parse(outcome.result.stdout);
-    if (!isRecord(value) || value.ok !== true) return undefined;
-    const totalRows = value.totalRows;
-    const enumeratedRows = value.enumeratedRows;
-    if (
-      typeof totalRows !== 'number'
-      || !Number.isInteger(totalRows)
-      || totalRows < 1
-      || enumeratedRows !== totalRows
-    ) return undefined;
-    return { totalRows, enumeratedRows, virtual: value.virtual === true };
+    return jsonValue(JSON.parse(outcome.result.stdout), 'page-program result');
   } catch {
     return undefined;
   }
+}
+
+export function atPointer(value: JsonValue, location: string): JsonValue | undefined {
+  if (location === '/') return value;
+  let current: JsonValue | undefined = value;
+  for (const rawPart of location.slice(1).split('/')) {
+    const part = rawPart.replace(/~1/g, '/').replace(/~0/g, '~');
+    if (Array.isArray(current)) {
+      const index = Number(part);
+      current = Number.isInteger(index) && index >= 0 ? current[index] : undefined;
+    } else if (isRecord(current)) {
+      current = current[part];
+    } else {
+      return undefined;
+    }
+    if (current === undefined) return undefined;
+  }
+  return current;
+}
+
+export function matchesAssertions(value: JsonValue, expected: readonly CapabilityAssertion[]): boolean {
+  return expected.every((assertion) => {
+    const actual = atPointer(value, assertion.pointer);
+    if (assertion.equalsPointer) return actual === atPointer(value, assertion.equalsPointer);
+    return actual === assertion.equals;
+  });
+}
+
+export function pageProgramEvidence(
+  outcome: ChannelOutcome,
+  expected: readonly CapabilityAssertion[],
+): JsonValue | undefined {
+  const value = outcomeJson(outcome);
+  if (value === undefined) return undefined;
+  return pageProgramCandidates(value).find((candidate) => matchesAssertions(candidate, expected));
+}
+
+/** Agent-browser may wrap eval output once (or encode it as a JSON string). */
+function pageProgramCandidates(value: JsonValue, seen = new Set<JsonValue>()): readonly JsonValue[] {
+  if (seen.has(value)) return [];
+  seen.add(value);
+  const candidates: JsonValue[] = [value];
+  if (typeof value === 'string') {
+    try {
+      candidates.push(...pageProgramCandidates(jsonValue(JSON.parse(value), 'nested page-program result'), seen));
+    } catch {
+      // A normal non-JSON page-program string is still a legitimate result.
+    }
+  } else if (isRecord(value)) {
+    for (const key of ['data', 'result', 'value']) {
+      const nested = value[key];
+      if (nested !== undefined) candidates.push(...pageProgramCandidates(nested, seen));
+    }
+  }
+  return candidates;
 }
 
 /**
@@ -266,9 +403,13 @@ export function evaluateCapabilityOperation(
   const verification = capability.verifications.find(
     (candidate) => candidate.operation === operation,
   );
-  if (!verification || verification.kind !== 'complete-table-enumeration') return undefined;
-  const completed = completeEnumeration(outcome);
-  if (!completed) return undefined;
+  if (!verification) return undefined;
+  const value = pageProgramEvidence(outcome, verification.assertions);
+  if (!value) return undefined;
+  const facts = Object.fromEntries(Object.entries(verification.facts).map(([name, location]) => [
+    name,
+    atPointer(value, location) ?? null,
+  ]));
   return {
     recordType: 'capability_experience',
     timestamp: new Date().toISOString(),
@@ -279,8 +420,7 @@ export function evaluateCapabilityOperation(
     },
     verification: {
       operation,
-      kind: verification.kind,
-      ...completed,
+      facts,
       wrote: false,
     },
   };
@@ -300,50 +440,20 @@ export const INSTALLED_PAGE_CAPABILITIES: readonly InstalledPageCapability[] = O
     .map((entry) => loadCapability(join(CAPABILITIES_DIR, entry.name))),
 );
 
-function installedCapability(id: string): InstalledPageCapability {
-  const capability = INSTALLED_PAGE_CAPABILITIES.find((candidate) => candidate.id === id);
-  if (!capability) throw new Error(`Installed capability is missing: ${id}.`);
-  return capability;
-}
-
-const aliexpressSkuTableCapability = installedCapability('aliexpress-sku-table');
-
-function renderProgram(template: string, values: Readonly<Record<string, string>>): string {
-  let result = template;
+/** Render one fixed installed program with JSON literals supplied by deterministic code. */
+export function renderCapabilityProgram(
+  capability: InstalledPageCapability,
+  path: string,
+  values: Readonly<Record<string, unknown>>,
+): string {
+  let result = capability.program(path);
   for (const [token, value] of Object.entries(values)) {
     if (result.split(token).length !== 2) {
       throw new Error(`Capability program must contain exactly one ${token} placeholder.`);
     }
-    result = result.replace(token, value);
+    result = result.replace(token, JSON.stringify(value));
   }
   return result;
-}
-
-export const aliexpressSkuTableReadProgram = aliexpressSkuTableCapability.program(
-  'operations/scan.page.js',
-);
-
-export function aliexpressSkuTableTextProgram(payload: {
-  mode: 'read' | 'write';
-  targets: readonly unknown[];
-}): string {
-  return renderProgram(aliexpressSkuTableCapability.program('operations/text.page.js'), {
-    __SELLGENT_PAYLOAD__: JSON.stringify(payload),
-  });
-}
-
-/** Seek each virtual holder toward one semantic SKU row, never a DOM ref. */
-export function aliexpressSkuTableSeekProgram(rowKey: string, fraction: number): string {
-  return renderProgram(aliexpressSkuTableCapability.program('operations/seek.page.js'), {
-    __SELLGENT_ROW_KEY__: JSON.stringify(rowKey),
-    __SELLGENT_FRACTION__: JSON.stringify(fraction),
-  });
-}
-
-export function aliexpressSkuTableScrollProgram(fraction: number): string {
-  return renderProgram(aliexpressSkuTableCapability.program('operations/scroll.page.js'), {
-    __SELLGENT_FRACTION__: JSON.stringify(fraction),
-  });
 }
 
 /**
