@@ -1,11 +1,7 @@
 import type { ChatCompletionTool } from 'openai/resources/chat/completions';
 import type { Channel, ChannelOutcome } from '../channel/channel.js';
 import { classify } from '../channel/verbs.js';
-import {
-  ALIEXPRESS_SKU_TABLE_CAPABILITIES,
-  isAliExpressSkuTableActive,
-  isAliExpressSkuTablePage,
-} from '../perception/capabilities.js';
+import { INSTALLED_PAGE_CAPABILITIES } from '../perception/capabilities.js';
 
 /**
  * The tool surface the model sees: one channel, plus finishing.
@@ -366,26 +362,38 @@ const ALL_TOOLS: ChatCompletionTool[] = [
   },
 ];
 
-const ALIEXPRESS_TABLE_TOOL_NAMES = new Set([
-  BROWSER_TABLE_SCAN_TOOL_NAME,
-  BROWSER_TABLE_ENUMERATE_TOOL_NAME,
-  BROWSER_TABLE_FILL_TEXT_TOOL_NAME,
-]);
+const PRIVATE_CAPABILITY_TOOL_NAMES = new Set(
+  INSTALLED_PAGE_CAPABILITIES.flatMap((capability) => (
+    capability.operations.map((operation) => operation.tool)
+  )),
+);
 
 const BASE_TOOLS = ALL_TOOLS.filter(
-  (tool) => !ALIEXPRESS_TABLE_TOOL_NAMES.has(tool.function.name),
+  (tool) => !PRIVATE_CAPABILITY_TOOL_NAMES.has(tool.function.name),
 );
 
-const ALIEXPRESS_TABLE_TOOLS = ALL_TOOLS.filter(
-  (tool) => ALIEXPRESS_TABLE_TOOL_NAMES.has(tool.function.name),
-);
+function toolsForInstalledCapability(
+  capability: (typeof INSTALLED_PAGE_CAPABILITIES)[number],
+): readonly ChatCompletionTool[] {
+  const names = new Set(capability.operations.map((operation) => operation.tool));
+  const tools = ALL_TOOLS.filter((tool) => names.has(tool.function.name));
+  if (tools.length !== names.size) {
+    const available = new Set(tools.map((tool) => tool.function.name));
+    const missing = [...names].filter((name) => !available.has(name));
+    throw new Error(`Capability ${capability.id} requests unsupported tools: ${missing.join(', ')}.`);
+  }
+  return tools;
+}
 
 /**
- * A locally declared, trusted page capability. Page text can never add one:
- * only this registry can expose a prompt, tools, or an activation predicate.
+ * A trusted page capability discovered from a shipped filesystem artifact.
+ * Page text can never add one: the artifact provides only validated metadata
+ * and fixed programs loaded at startup.
  */
 export interface PageCapability {
   readonly id: string;
+  readonly version: string;
+  readonly source: 'filesystem';
   readonly prompt: string;
   readonly tools: readonly ChatCompletionTool[];
   readonly matches: (url: string) => boolean;
@@ -411,16 +419,18 @@ export interface CapabilityManagerDeps {
   readonly currentUrl: (signal?: AbortSignal) => Promise<string | undefined>;
 }
 
-/** All executable page capabilities, reviewed and shipped with the application. */
-export const PAGE_CAPABILITIES: readonly PageCapability[] = Object.freeze([
-  {
-    id: 'aliexpress-sku-table',
-    prompt: ALIEXPRESS_SKU_TABLE_CAPABILITIES,
-    tools: ALIEXPRESS_TABLE_TOOLS,
-    matches: isAliExpressSkuTablePage,
-    isActive: isAliExpressSkuTableActive,
-  },
-]);
+/** All executable page capabilities discovered from the shipped artifact directory. */
+export const PAGE_CAPABILITIES: readonly PageCapability[] = Object.freeze(
+  INSTALLED_PAGE_CAPABILITIES.map((capability) => ({
+    id: capability.id,
+    version: capability.version,
+    source: capability.source,
+    prompt: capability.prompt,
+    tools: toolsForInstalledCapability(capability),
+    matches: capability.matches,
+    isActive: capability.isActive,
+  })),
+);
 
 /**
  * Page-scoped working memory for installed procedural capabilities.

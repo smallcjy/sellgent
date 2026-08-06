@@ -394,8 +394,11 @@ export class Kernel {
         }
         const tools = toolsForCapabilities(capabilities);
         const capabilityIds = capabilities.map(({ id }) => id).join(', ');
+        const capabilityRefs = capabilities.map(
+          ({ id, version, source }) => `${id}@${version} (${source})`,
+        ).join(', ');
         debugLog(
-          `Capability registry active: [${capabilityIds}]; `
+          `Capability registry active: [${capabilityRefs}]; `
           + `lifecycle: generation ${disclosure.active.generation} ${disclosure.kind} `
           + `${disclosure.active.settling ? 'settling' : 'stable'}; `
           + `page capability prompts: [${capabilityIds}]; `
