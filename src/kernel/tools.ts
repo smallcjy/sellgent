@@ -1,7 +1,13 @@
 import type { ChatCompletionTool } from 'openai/resources/chat/completions';
 import type { Channel, ChannelOutcome } from '../channel/channel.js';
 import { classify } from '../channel/verbs.js';
-import { INSTALLED_PAGE_CAPABILITIES } from '../perception/capabilities.js';
+import {
+  appendCapabilityExperience,
+  evaluateCapabilityOperation,
+  INSTALLED_PAGE_CAPABILITIES,
+  type CapabilityVerification,
+} from '../perception/capabilities.js';
+import { debugLog } from '../logging/debug.js';
 
 /**
  * The tool surface the model sees: one channel, plus finishing.
@@ -396,6 +402,8 @@ export interface PageCapability {
   readonly source: 'filesystem';
   readonly prompt: string;
   readonly tools: readonly ChatCompletionTool[];
+  readonly operations: (typeof INSTALLED_PAGE_CAPABILITIES)[number]['operations'];
+  readonly verifications: readonly CapabilityVerification[];
   readonly matches: (url: string) => boolean;
   readonly isActive: (url: string, channel: Channel, signal?: AbortSignal) => Promise<boolean>;
 }
@@ -427,6 +435,8 @@ export const PAGE_CAPABILITIES: readonly PageCapability[] = Object.freeze(
     source: capability.source,
     prompt: capability.prompt,
     tools: toolsForInstalledCapability(capability),
+    operations: capability.operations,
+    verifications: capability.verifications,
     matches: capability.matches,
     isActive: capability.isActive,
   })),
@@ -510,6 +520,31 @@ export class CapabilityManager {
     const current = await this.resolve(signal);
     return current.active.toolNames.has(toolName)
       && (current.active === disclosed || current.active.generation !== disclosed.generation);
+  }
+
+  /**
+   * Persist only an operation outcome that its artifact explicitly declares
+   * verifiable. Failure to remember never interrupts the user's task.
+   */
+  async recordVerifiedOperation(
+    capability: PageCapability,
+    toolName: string,
+    outcome: ChannelOutcome,
+  ): Promise<void> {
+    const operation = capability.operations.find((candidate) => candidate.tool === toolName);
+    if (!operation) return;
+    const experience = evaluateCapabilityOperation(capability, operation.name, outcome);
+    if (!experience) return;
+    try {
+      await appendCapabilityExperience(experience);
+      debugLog(
+        `Capability experience recorded: ${experience.capability.id}@${experience.capability.version} `
+        + `${experience.verification.operation} `
+        + `${experience.verification.enumeratedRows}/${experience.verification.totalRows} read-only`,
+      );
+    } catch {
+      // Experience is an accelerant. Losing one sample cannot break the task.
+    }
   }
 
   private emptySet(url = ''): ActiveCapabilitySet {

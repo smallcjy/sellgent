@@ -1,7 +1,8 @@
 import { readFileSync, readdirSync } from 'node:fs';
-import { join, relative, resolve } from 'node:path';
+import { appendFile, mkdir } from 'node:fs/promises';
+import { dirname, join, relative, resolve } from 'node:path';
 import { load } from 'js-yaml';
-import type { Channel } from '../channel/channel.js';
+import type { Channel, ChannelOutcome } from '../channel/channel.js';
 import { getBaseDir } from '../env/baseDir.js';
 
 type CapabilityEffect = 'read' | 'write';
@@ -11,6 +12,11 @@ export interface CapabilityOperation {
   readonly tool: string;
   readonly effect: CapabilityEffect;
   readonly programs: readonly string[];
+}
+
+export interface CapabilityVerification {
+  readonly operation: string;
+  readonly kind: 'complete-table-enumeration';
 }
 
 /**
@@ -27,6 +33,7 @@ export interface InstalledPageCapability {
   readonly prompt: string;
   readonly source: 'filesystem';
   readonly operations: readonly CapabilityOperation[];
+  readonly verifications: readonly CapabilityVerification[];
   matches(url: string): boolean;
   isActive(url: string, channel: Channel, signal?: AbortSignal): Promise<boolean>;
   program(path: string): string;
@@ -39,6 +46,7 @@ interface CapabilityFrontmatter {
   urlPatterns: readonly string[];
   probeOperation: string;
   operations: readonly CapabilityOperation[];
+  verifications: readonly CapabilityVerification[];
 }
 
 const CAPABILITIES_DIR = join(getBaseDir(), 'capabilities');
@@ -80,6 +88,7 @@ function parseFrontmatter(content: string): { frontmatter: CapabilityFrontmatter
     throw new Error('Capability frontmatter requires at least one operation.');
   }
   const names = new Set<string>();
+  const tools = new Set<string>();
   const operations = rawOperations.map((rawOperation, index): CapabilityOperation => {
     if (!isRecord(rawOperation)) throw new Error(`operations[${index}] must be a mapping.`);
     const name = requiredString(rawOperation.name, `operations[${index}].name`);
@@ -89,9 +98,12 @@ function parseFrontmatter(content: string): { frontmatter: CapabilityFrontmatter
     if (effect !== 'read' && effect !== 'write') {
       throw new Error(`Capability operation ${name} must declare read or write effect.`);
     }
+    const tool = requiredString(rawOperation.tool, `operations[${index}].tool`);
+    if (tools.has(tool)) throw new Error(`Capability operation tool is duplicated: ${tool}.`);
+    tools.add(tool);
     return {
       name,
-      tool: requiredString(rawOperation.tool, `operations[${index}].tool`),
+      tool,
       effect,
       programs: requiredStrings(rawOperation.programs, `operations[${index}].programs`),
     };
@@ -101,6 +113,27 @@ function parseFrontmatter(content: string): { frontmatter: CapabilityFrontmatter
   if (!names.has(probeOperation)) {
     throw new Error(`Capability activation probe refers to unknown operation: ${probeOperation}.`);
   }
+  const rawVerifications = raw.verification ?? [];
+  if (!Array.isArray(rawVerifications)) {
+    throw new Error('Capability verification must be a list.');
+  }
+  const verifiedOperations = new Set<string>();
+  const verifications = rawVerifications.map((rawVerification, index): CapabilityVerification => {
+    if (!isRecord(rawVerification)) throw new Error(`verification[${index}] must be a mapping.`);
+    const operation = requiredString(rawVerification.operation, `verification[${index}].operation`);
+    if (!names.has(operation)) {
+      throw new Error(`Capability verification refers to unknown operation: ${operation}.`);
+    }
+    if (verifiedOperations.has(operation)) {
+      throw new Error(`Capability verification is duplicated for operation: ${operation}.`);
+    }
+    verifiedOperations.add(operation);
+    const kind = requiredString(rawVerification.kind, `verification[${index}].kind`);
+    if (kind !== 'complete-table-enumeration') {
+      throw new Error(`Capability verification ${operation} has unsupported kind: ${kind}.`);
+    }
+    return { operation, kind };
+  });
 
   return {
     frontmatter: {
@@ -110,6 +143,7 @@ function parseFrontmatter(content: string): { frontmatter: CapabilityFrontmatter
       urlPatterns: requiredStrings(activation.urlPatterns, 'activation.urlPatterns'),
       probeOperation,
       operations,
+      verifications,
     },
     prompt: content.slice(match[0].length).trim(),
   };
@@ -157,6 +191,7 @@ function loadCapability(dir: string): InstalledPageCapability {
     prompt,
     source: 'filesystem' as const,
     operations: Object.freeze(frontmatter.operations),
+    verifications: Object.freeze(frontmatter.verifications),
     matches: (url: string) => frontmatter.urlPatterns.some((pattern) => matchesUrlPattern(url, pattern)),
     isActive: async (url: string, channel: Channel, signal?: AbortSignal) => (
       frontmatter.urlPatterns.some((pattern) => matchesUrlPattern(url, pattern))
@@ -168,6 +203,94 @@ function loadCapability(dir: string): InstalledPageCapability {
       return program;
     },
   });
+}
+
+export interface CapabilityExperience {
+  readonly recordType: 'capability_experience';
+  readonly timestamp: string;
+  readonly capability: {
+    readonly id: string;
+    readonly version: string;
+    readonly source: 'filesystem';
+  };
+  readonly verification: {
+    readonly operation: string;
+    readonly kind: 'complete-table-enumeration';
+    readonly totalRows: number;
+    readonly enumeratedRows: number;
+    readonly virtual: boolean;
+    readonly wrote: false;
+  };
+}
+
+function completeEnumeration(outcome: ChannelOutcome): {
+  totalRows: number;
+  enumeratedRows: number;
+  virtual: boolean;
+} | undefined {
+  if (
+    outcome.kind !== 'ran'
+    || outcome.verbClass !== 'read'
+    || outcome.result.exitCode !== 0
+  ) return undefined;
+  try {
+    const value: unknown = JSON.parse(outcome.result.stdout);
+    if (!isRecord(value) || value.ok !== true) return undefined;
+    const totalRows = value.totalRows;
+    const enumeratedRows = value.enumeratedRows;
+    if (
+      typeof totalRows !== 'number'
+      || !Number.isInteger(totalRows)
+      || totalRows < 1
+      || enumeratedRows !== totalRows
+    ) return undefined;
+    return { totalRows, enumeratedRows, virtual: value.virtual === true };
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Convert one completed operation into a compact, externally verified
+ * experience. The evaluator consumes the operation outcome, not model prose,
+ * so a claimed completion can never become evidence by itself.
+ */
+export function evaluateCapabilityOperation(
+  capability: Pick<
+    InstalledPageCapability,
+    'id' | 'version' | 'source' | 'verifications'
+  >,
+  operation: string,
+  outcome: ChannelOutcome,
+): CapabilityExperience | undefined {
+  const verification = capability.verifications.find(
+    (candidate) => candidate.operation === operation,
+  );
+  if (!verification || verification.kind !== 'complete-table-enumeration') return undefined;
+  const completed = completeEnumeration(outcome);
+  if (!completed) return undefined;
+  return {
+    recordType: 'capability_experience',
+    timestamp: new Date().toISOString(),
+    capability: {
+      id: capability.id,
+      version: capability.version,
+      source: capability.source,
+    },
+    verification: {
+      operation,
+      kind: verification.kind,
+      ...completed,
+      wrote: false,
+    },
+  };
+}
+
+/** Append verified procedural experience outside the immutable capability artifact. */
+export async function appendCapabilityExperience(experience: CapabilityExperience): Promise<void> {
+  const filePath = join(getBaseDir(), 'memory', 'capability-experience.jsonl');
+  await mkdir(dirname(filePath), { recursive: true });
+  await appendFile(filePath, JSON.stringify(experience) + '\n', 'utf8');
 }
 
 /** Discover the shipped capability records without loading their prose into model context. */

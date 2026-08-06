@@ -606,6 +606,13 @@ export class Kernel {
             const outcome = await this.deps.channel.enumerateTable(signal);
             const ok = outcome.kind === 'ran' && outcome.result.exitCode === 0;
             this.deps.ui.onProgressDone?.(ok);
+            if (capability) {
+              await this.capabilityManager.recordVerifiedOperation(
+                capability,
+                call.name,
+                outcome,
+              );
+            }
             await this.record({ command, purpose }, outcome, instruction, trajectory.knowledgeUsed);
             session.addToolResult(
               call.id,

@@ -30,6 +30,9 @@ operations:
       - operations/text.page.js
       - operations/seek.page.js
       - operations/scroll.page.js
+verification:
+  - operation: enumerate
+    kind: complete-table-enumeration
 ---
 
 ## AliExpress SKU table capability
