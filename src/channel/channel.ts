@@ -1,4 +1,10 @@
 import { execChannel, ChannelAbortError, type ChannelResult } from './exec.js';
+import {
+  aliexpressSkuTableReadProgram,
+  aliexpressSkuTableScrollProgram,
+  aliexpressSkuTableSeekProgram,
+  aliexpressSkuTableTextProgram,
+} from '../perception/capabilities.js';
 import { classify, unclassifiedMessage, type VerbClass } from './verbs.js';
 import {
   type ApprovalCredential,
@@ -286,14 +292,14 @@ export class Channel {
    * Inspect the current page's large editable table.
    *
    * `eval` is deliberately not a model-visible browser verb. This method is the
-   * only caller, and its source is the fixed `READ_ONLY_TABLE_SCAN` program
-   * below: it has no input, does not scroll, and never mutates the document.
+   * only caller, and its source is the capability's fixed read-only program:
+   * it has no input, does not scroll, and never mutates the document.
    * Keeping the page-side walk here lets perception inspect virtualised tables
    * without asking the model to create JavaScript or enumerate every input in a
    * snapshot.
    */
   async inspectTable(signal?: AbortSignal): Promise<ChannelOutcome> {
-    const result = await this.run(['eval', READ_ONLY_TABLE_SCAN], {
+    const result = await this.run(['eval', aliexpressSkuTableReadProgram], {
       json: true,
       ...(signal ? { signal } : {}),
     });
@@ -332,7 +338,7 @@ export class Channel {
     // Enumeration must not inherit the viewport left by a prior write. Starting
     // at the bottom and then visiting 20%..100% skipped the first three rows on
     // the real 30-row table.
-    const movedToStart = await this.run(['eval', tableScrollProgram(0)], {
+    const movedToStart = await this.run(['eval', aliexpressSkuTableScrollProgram(0)], {
       json: true,
       ...(signal ? { signal } : {}),
     });
@@ -369,7 +375,7 @@ export class Channel {
 
     for (let step = 1; step <= windows && seen.size < first.totalRows; step++) {
       const fraction = step / windows;
-      const moved = await this.run(['eval', tableScrollProgram(fraction)], {
+      const moved = await this.run(['eval', aliexpressSkuTableScrollProgram(fraction)], {
         json: true,
         ...(signal ? { signal } : {}),
       });
@@ -470,7 +476,7 @@ export class Channel {
       return undefined;
     };
 
-    const movedToStart = await this.run(['eval', tableScrollProgram(0)], {
+    const movedToStart = await this.run(['eval', aliexpressSkuTableScrollProgram(0)], {
       json: true,
       ...(signal ? { signal } : {}),
     });
@@ -490,7 +496,7 @@ export class Channel {
     // order collected here for exact pending-row seeks.
     const windows = Math.max(1, Math.ceil(first.totalRows / Math.max(1, Math.floor(rendered / 2))));
     for (let step = 1; step <= windows && rows.size < first.totalRows; step++) {
-      const moved = await this.run(['eval', tableScrollProgram(step / windows)], {
+      const moved = await this.run(['eval', aliexpressSkuTableScrollProgram(step / windows)], {
         json: true,
         ...(signal ? { signal } : {}),
       });
@@ -582,7 +588,7 @@ export class Channel {
         if (!row) break;
         const rowIndex = plan.rowOrder.indexOf(row);
         const fraction = plan.totalRows <= 1 ? 0 : rowIndex / (plan.totalRows - 1);
-        const moved = await this.run(['eval', tableScrollToRowProgram(row, fraction)], {
+        const moved = await this.run(['eval', aliexpressSkuTableSeekProgram(row, fraction)], {
           json: true,
           ...(signal ? { signal } : {}),
         });
@@ -618,7 +624,7 @@ export class Channel {
       return undefined;
     };
 
-    const movedToStart = await this.run(['eval', tableScrollProgram(0)], {
+    const movedToStart = await this.run(['eval', aliexpressSkuTableScrollProgram(0)], {
       json: true,
       ...(signal ? { signal } : {}),
     });
@@ -656,7 +662,7 @@ export class Channel {
         }
         return undefined;
       };
-      const movedToReadStart = await this.run(['eval', tableScrollProgram(0)], {
+      const movedToReadStart = await this.run(['eval', aliexpressSkuTableScrollProgram(0)], {
         json: true,
         ...(signal ? { signal } : {}),
       });
@@ -722,12 +728,12 @@ export class Channel {
     const windows: TableTextWindow[] = [];
     let chunks: (TableTextRequestedValue | TableTextTarget)[][];
     try {
-      chunks = tableTextProgramChunks(mode, targets);
+      chunks = aliexpressSkuTableTextProgramChunks(mode, targets);
     } catch (error) {
       return { ok: false, message: error instanceof Error ? error.message : 'The table request was too large to send safely.' };
     }
     for (const chunk of chunks) {
-      const result = await this.run(['eval', tableTextProgram({ mode, targets: chunk })], {
+      const result = await this.run(['eval', aliexpressSkuTableTextProgram({ mode, targets: chunk })], {
         json: true,
         ...(signal ? { signal } : {}),
       });
@@ -909,185 +915,7 @@ function ok(text: string): ChannelOutcome {
   };
 }
 
-/**
- * Fixed, read-only page program used by `Channel.inspectTable`.
- *
- * It recognises the editable columns of AliExpress's SKU price grid, then
- * reports structure rather than individual input refs. In particular, it uses
- * the grid's own row labels as keys and compares the page's total-SKU counter
- * with the DOM window, which is the signal that rows are virtualised.
- *
- * This must remain a closed program: do not interpolate model or page text into
- * it, and do not add DOM mutation, focus, or scrolling here.
- */
-const READ_ONLY_TABLE_SCAN = String.raw`(() => {
-  const text = (el) => ((el && el.textContent) || '').replace(/\s+/g, ' ').trim();
-  const box = (el) => { try { return el.getBoundingClientRect(); } catch { return null; } };
-  const laidOut = (el) => {
-    const r = box(el);
-    if (!r || r.width <= 0 || r.height <= 0) return false;
-    const style = getComputedStyle(el);
-    return style.display !== 'none' && style.visibility !== 'hidden';
-  };
-  const deepAll = (selector, root = document) => {
-    const found = [], seen = new Set();
-    const walk = (node) => {
-      if (!node || seen.has(node)) return;
-      seen.add(node);
-      try { found.push(...node.querySelectorAll(selector)); } catch { return; }
-      let all = [];
-      try { all = node.querySelectorAll('*'); } catch { return; }
-      for (const el of all) if (el.shadowRoot) walk(el.shadowRoot);
-    };
-    walk(root);
-    return found;
-  };
-  const headerKey = (raw) => {
-    const value = raw.replace(/^[\s*✱＊]+/, '').replace(/\s+/g, ' ').trim();
-    const bare = value.replace(/\s*[（(]\s*CNY\s*[）)]\s*/gi, '').replace(/\s+/g, '');
-    if (/^零售价$/.test(bare)) return 'retail';
-    if (/^货值$/.test(bare)) return 'declared';
-    if (/^(商家仓库存|库存)$/.test(bare)) return 'stock';
-    if (/^是否原箱$/.test(bare)) return 'origbox';
-    if (/^重量/.test(bare)) return 'weight';
-    if (/^包装尺寸/.test(bare)) return 'package';
-    if (/^物流属性$/.test(bare)) return 'logistics';
-    if (/^(SKU编码|SKU编号)$/i.test(bare)) return 'code';
-    if (/^运费/.test(bare)) return 'shipping';
-    if (/^规格/.test(bare)) return 'spec';
-    const country = /^(.+?)零售价$/.exec(bare);
-    return country && country[1] && country[1].length <= 16 ? 'country:' + country[1] : null;
-  };
-  const headerSelector = 'th,[role=columnheader],[class*=columnheader],[class*="table-th"],[class*="head-cell"],[class*="header-cell"]';
-  const columns = (root) => {
-    const seen = new Set(), out = [];
-    for (const el of deepAll(headerSelector, root)) {
-      if (!laidOut(el)) continue;
-      const label = text(el), key = headerKey(label);
-      if (!key || seen.has(key)) continue;
-      seen.add(key);
-      out.push({ key, label });
-    }
-    return out;
-  };
-  const skuKey = (label) => {
-    let value = (label || '').trim();
-    const marker = value.indexOf('**');
-    if (marker > 0) value = value.slice(0, marker);
-    value = value.replace(/\s*\d+\s*\/\s*\d+\s*$/, '');
-    const suffix = /-(?=[^\x00-\x7f])/.exec(value);
-    if (suffix) value = value.slice(0, suffix.index);
-    return value.trim();
-  };
-  const rowKey = (row, label) => {
-    // A SKU can be the combination of several sales attributes. On the live
-    // page the first cell holds a colour (for example 1602A) and the second
-    // holds its model; using only the first made five distinct rows share one
-    // apparent key. Every cell before the first editable control belongs to
-    // that identity prefix, so preserve the whole combination.
-    const cells = [...row.children].filter(laidOut);
-    const firstControl = cells.findIndex((cell) => {
-      try {
-        return !!cell.querySelector('input:not([type=hidden]),textarea,[role=combobox],button');
-      } catch {
-        return false;
-      }
-    });
-    if (firstControl > 0) {
-      const parts = cells.slice(0, firstControl).map(text).filter(Boolean);
-      if (parts.length > 0) return parts.join(' / ').slice(0, 120);
-    }
-    return skuKey(label);
-  };
-  const rowSelector = 'tr,[role=row],[class*="table-row"],[class*="tableRow"]';
-  const rows = (root, headers) => {
-    const headerBottom = Math.max(...headers.map((h) => (box(h.el) || { bottom: -Infinity }).bottom));
-    const out = [];
-    for (const el of deepAll(rowSelector, root)) {
-      if (!laidOut(el)) continue;
-      try { if (el.querySelector(rowSelector)) continue; } catch { continue; }
-      const r = box(el);
-      if (!r || r.bottom <= headerBottom + 1) continue;
-      const label = text(el);
-      if (!label || /^(——\s*到底了\s*——|没有更多|暂无数据|总sku数量)/.test(label)) continue;
-      const key = rowKey(el, label);
-      if (!key) continue;
-      out.push({ key, label: label.slice(0, 120) });
-    }
-    return out;
-  };
-  const rootSelector = '.ait-table,table,[role=grid]';
-  const grids = [];
-  for (const candidate of deepAll(rootSelector)) {
-    if (!laidOut(candidate) || grids.some((grid) => grid.el.contains(candidate))) continue;
-    const headers = [];
-    for (const el of deepAll(headerSelector, candidate)) {
-      if (!laidOut(el)) continue;
-      const label = text(el), key = headerKey(label);
-      if (key) headers.push({ el, key, label });
-    }
-    const seen = new Set();
-    const uniqueHeaders = headers.filter((header) => !seen.has(header.key) && seen.add(header.key));
-    if (uniqueHeaders.length === 0) continue;
-    grids.push({
-      el: candidate,
-      columns: uniqueHeaders.map(({ key, label }) => ({ key, label })),
-      rows: rows(candidate, uniqueHeaders),
-    });
-  }
-  if (grids.length === 0) {
-    return JSON.stringify({ ok: false, reason: 'no-supported-table', hint: 'Open the SKU price and inventory table first.' });
-  }
-  const totalMatch = /总sku数量\s*[:：]\s*(\d+)/i.exec((document.body && document.body.innerText) || '');
-  const totalRows = totalMatch ? Number(totalMatch[1]) : null;
-  const allColumns = [...new Map(grids.flatMap((grid) => grid.columns).map((column) => [column.key, column])).values()];
-  const duplicateKeys = grids.map((grid) => {
-    const seen = new Set(), duplicates = new Set();
-    for (const row of grid.rows) {
-      if (seen.has(row.key)) duplicates.add(row.key);
-      seen.add(row.key);
-    }
-    return [...duplicates];
-  });
-  const allNamed = grids.every((grid, index) =>
-    grid.rows.length > 0 && grid.rows.every((row) => row.key) && duplicateKeys[index].length === 0,
-  );
-  let joinBy = 'unavailable', renderedRows = [];
-  if (grids.length === 1 && allNamed) {
-    joinBy = 'sku';
-    renderedRows = grids[0].rows;
-  } else if (allNamed) {
-    joinBy = 'sku';
-    const others = grids.slice(1).map((grid) => new Set(grid.rows.map((row) => row.key)));
-    renderedRows = grids[0].rows.filter((row) => others.every((keys) => keys.has(row.key)));
-  }
-  if (joinBy === 'unavailable' || renderedRows.length === 0) {
-    return JSON.stringify({
-      ok: false,
-      url: location.href,
-      totalRows,
-      reason: duplicateKeys.some((keys) => keys.length > 0) ? 'duplicate-row-keys' : 'ambiguous-row-keys',
-      grids: grids.map((grid) => ({ columns: grid.columns, renderedRows: grid.rows.length })),
-      columns: allColumns,
-      duplicateKeys,
-      hint: 'The visible table rows could not be joined by a stable SKU key.',
-    });
-  }
-  const holders = deepAll('.ait-table-tbody-virtual-holder,[class*="virtual-holder"]')
-    .filter((el) => laidOut(el) && !/(-inner|_inner)\b/.test(String(el.className || '')));
-  const virtual = (totalRows !== null && totalRows > renderedRows.length)
-    || holders.some((holder) => holder.scrollHeight > holder.clientHeight + 2);
-  return JSON.stringify({
-    ok: true,
-    url: location.href,
-    joinBy,
-    totalRows,
-    virtual,
-    grids: grids.map((grid) => ({ columns: grid.columns, renderedRows: grid.rows.length })),
-    columns: allColumns,
-    renderedRows,
-  });
-})()`;
+
 
 interface TableScanRow {
   key: string;
@@ -1320,7 +1148,7 @@ function isTableTextSkip(value: unknown): value is TableTextSkip {
 // environment rather than depending on the current machine's larger limit.
 const MAX_TABLE_TEXT_EVAL_BYTES = 24 * 1024;
 
-function tableTextProgramChunks<T extends TableTextRequestedValue | TableTextTarget>(
+function aliexpressSkuTableTextProgramChunks<T extends TableTextRequestedValue | TableTextTarget>(
   mode: 'read' | 'write',
   targets: readonly T[],
 ): T[][] {
@@ -1328,13 +1156,13 @@ function tableTextProgramChunks<T extends TableTextRequestedValue | TableTextTar
   let chunk: T[] = [];
   for (const target of targets) {
     const candidate = [...chunk, target];
-    if (chunk.length > 0 && tableTextProgramSize(mode, candidate) > MAX_TABLE_TEXT_EVAL_BYTES) {
+    if (chunk.length > 0 && aliexpressSkuTableTextProgramSize(mode, candidate) > MAX_TABLE_TEXT_EVAL_BYTES) {
       chunks.push(chunk);
       chunk = [target];
     } else {
       chunk = candidate;
     }
-    if (tableTextProgramSize(mode, chunk) > MAX_TABLE_TEXT_EVAL_BYTES) {
+    if (aliexpressSkuTableTextProgramSize(mode, chunk) > MAX_TABLE_TEXT_EVAL_BYTES) {
       throw new Error('One table cell is too large to send safely to the browser. Shorten its row label or value and try again.');
     }
   }
@@ -1342,11 +1170,11 @@ function tableTextProgramChunks<T extends TableTextRequestedValue | TableTextTar
   return chunks;
 }
 
-function tableTextProgramSize(
+function aliexpressSkuTableTextProgramSize(
   mode: 'read' | 'write',
   targets: readonly (TableTextRequestedValue | TableTextTarget)[],
 ): number {
-  return Buffer.byteLength(tableTextProgram({ mode, targets }), 'utf8');
+  return Buffer.byteLength(aliexpressSkuTableTextProgram({ mode, targets }), 'utf8');
 }
 
 function mergeTableTextWindows(windows: readonly TableTextWindow[]): TableTextWindow {
@@ -1374,253 +1202,11 @@ function mergeTableTextWindows(windows: readonly TableTextWindow[]): TableTextWi
   };
 }
 
-/**
- * The closed DOM program for table preflight, write, and readback.
- *
- * The only dynamic part is JSON data made from the typed manifest. It never
- * receives model code, selectors, or refs. Semantic row/column keys are
- * matched against identities derived inside the page on every virtual window.
- */
-function tableTextProgram(payload: {
-  mode: 'read' | 'write';
-  targets: readonly (TableTextRequestedValue | TableTextTarget)[];
-}): string {
-  return String.raw`(() => {
-  const data = ${JSON.stringify(payload)};
-  const text = (el) => ((el && el.textContent) || '').replace(/\s+/g, ' ').trim();
-  const box = (el) => { try { return el.getBoundingClientRect(); } catch { return null; } };
-  const laidOut = (el) => {
-    const r = box(el); if (!r || r.width <= 0 || r.height <= 0) return false;
-    const s = getComputedStyle(el); return s.display !== 'none' && s.visibility !== 'hidden';
-  };
-  const deepAll = (selector, root = document) => {
-    const out = [], seen = new Set();
-    const walk = (node) => {
-      if (!node || seen.has(node)) return; seen.add(node);
-      try { out.push(...node.querySelectorAll(selector)); } catch { return; }
-      let all = []; try { all = node.querySelectorAll('*'); } catch { return; }
-      for (const el of all) if (el.shadowRoot) walk(el.shadowRoot);
-    };
-    walk(root); return out;
-  };
-  const headerKey = (raw) => {
-    const value = raw.replace(/^[\s*✱＊]+/, '').replace(/\s+/g, ' ').trim();
-    const bare = value.replace(/\s*[（(]\s*CNY\s*[）)]\s*/gi, '').replace(/\s+/g, '');
-    if (/^零售价$/.test(bare)) return 'retail';
-    if (/^货值$/.test(bare)) return 'declared';
-    if (/^(商家仓库存|库存)$/.test(bare)) return 'stock';
-    if (/^重量/.test(bare)) return 'weight';
-    if (/^包装尺寸/.test(bare)) return 'package';
-    const country = /^(.+?)零售价$/.exec(bare);
-    if (country && country[1] && country[1].length <= 16) return 'country:' + country[1];
-    return null;
-  };
-  const controls = (cell) => deepAll('input:not([type=hidden]),textarea', cell).filter(laidOut);
-  const usable = (el) => {
-    if (el.disabled || el.readOnly) return false;
-    if (el.tagName === 'TEXTAREA') return true;
-    const type = String(el.type || 'text').toLowerCase();
-    return type === 'text' || type === 'number' || type === 'tel' || type === 'search';
-  };
-  const rowKey = (row) => {
-    const cells = [...row.children].filter(laidOut);
-    const first = cells.findIndex((cell) => {
-      try { return !!cell.querySelector('input:not([type=hidden]),textarea,[role=combobox],button'); } catch { return false; }
-    });
-    if (first > 0) {
-      const parts = cells.slice(0, first).map(text).filter(Boolean);
-      if (parts.length) return parts.join(' / ').slice(0, 120);
-    }
-    return text(row).slice(0, 120);
-  };
-  const wanted = data.targets;
-  const manifestMode = wanted.every((target) => typeof target.id === 'string');
-  // A prepared manifest contains one target per row, but a rendered row must
-  // visit each column/slot only once. Iterating the full manifest here wrote
-  // the first field, then immediately revisited it with the same approved
-  // before-value and stopped as stale.
-  const requestedFields = [...new Map(wanted.map((target) => [target.column + '\u0001' + (target.slot || 0), target])).values()];
-  const uniformRequests = manifestMode ? new Map() : new Map(wanted
-    .filter((target) => typeof target.row !== 'string')
-    .map((target) => [target.column + '\u0001' + (target.slot || 0), target]));
-  const exactRequests = manifestMode ? new Map() : new Map(wanted
-    .filter((target) => typeof target.row === 'string')
-    .map((target) => [target.row + '\u0001' + target.column + '\u0001' + (target.slot || 0), target]));
-  const wantedColumns = new Set(requestedFields.map((target) => target.column));
-  const totalMatch = /总sku数量\s*[:：]\s*(\d+)/i.exec((document.body && document.body.innerText) || '');
-  const totalRows = totalMatch ? Number(totalMatch[1]) : null;
-  const grids = [];
-  for (const root of deepAll('.ait-table,table,[role=grid]')) {
-    if (!laidOut(root) || grids.some((grid) => grid.root.contains(root))) continue;
-    const headers = deepAll('th,[role=columnheader],[class*=columnheader],[class*="table-th"],[class*="head-cell"],[class*="header-cell"]', root)
-      .filter(laidOut)
-      .filter((el, index, all) => !all.some((other, otherIndex) => otherIndex !== index && el.contains(other)))
-      .map((el) => ({ el, key: headerKey(text(el)), label: text(el) }));
-    const positions = new Map(); let duplicate = false;
-    headers.forEach((header, index) => {
-      if (!header.key) return;
-      if (positions.has(header.key)) duplicate = true;
-      positions.set(header.key, index);
-    });
-    if (!duplicate && [...wantedColumns].every((key) => positions.has(key))) grids.push({ root, headers, positions });
-  }
-  if (grids.length !== 1) return JSON.stringify({ ok: false, url: location.href, totalRows, message: grids.length === 0 ? 'Requested table columns could not be mapped by header order.' : 'More than one table matches the requested columns.' });
-  const grid = grids[0];
-  const headerBottom = Math.max(...grid.headers.map((header) => (box(header.el) || { bottom: -Infinity }).bottom));
-  const rows = [], seenRows = new Set(), targets = [], skips = [], written = [], assignments = [];
-  const planned = manifestMode ? new Map(wanted.map((target) => [target.id, target])) : new Map();
-  for (const row of deepAll('tr,[role=row],[class*="table-row"],[class*="tableRow"]', grid.root)) {
-    if (!laidOut(row)) continue;
-    try { if (row.querySelector('tr,[role=row],[class*="table-row"],[class*="tableRow"]')) continue; } catch { continue; }
-    const r = box(row); if (!r || r.bottom <= headerBottom + 1) continue;
-    const label = text(row);
-    if (!label || /^(——\s*到底了\s*——|没有更多|暂无数据|总sku数量)/.test(label)) continue;
-    const key = rowKey(row); if (!key || seenRows.has(key)) continue;
-    seenRows.add(key); rows.push(key);
-    const cells = [...row.children].filter(laidOut);
-    for (const requested of requestedFields) {
-      const slot = requested.slot || 0;
-      const id = key + '\u0001' + requested.column + '\u0001' + slot;
-      const target = planned.get(id);
-      if (manifestMode && !target) continue;
-      const request = target || exactRequests.get(id) || uniformRequests.get(requested.column + '\u0001' + slot);
-      if (!request) continue;
-      const index = grid.positions.get(requested.column);
-      const cell = typeof index === 'number' && cells.length === grid.headers.length ? cells[index] : null;
-      const field = cell ? controls(cell)[slot] : null;
-      if (!field || !usable(field)) {
-        if (data.mode === 'read' && !target) skips.push({ target: key + ' / ' + requested.column + '[' + (slot + 1) + ']', reason: !cell ? 'header-to-cell mapping was ambiguous' : 'control is not a writable text field' });
-        else if (target) return JSON.stringify({ ok: false, url: location.href, totalRows, rows, targets, skips, written, error: 'Approved target is no longer one writable text field: ' + id });
-        continue;
-      }
-      if (data.mode === 'write') {
-        if (String(field.value) !== target.before) return JSON.stringify({ ok: false, url: location.href, totalRows, rows, targets, skips, written, error: 'Current value changed before write: ' + id });
-        const proto = field.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-        const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
-        if (!setter) return JSON.stringify({ ok: false, url: location.href, totalRows, rows, targets, skips, written, error: 'Native value setter unavailable: ' + id });
-        assignments.push({ id, row: key, column: requested.column, slot, field, setter, target });
-      } else if (target) {
-        targets.push({ id, row: key, column: requested.column, slot, before: String(field.value), after: target.after });
-      } else {
-        targets.push({ id, row: key, column: requested.column, slot, before: String(field.value), after: request.after });
-      }
-    }
-  }
-  // Resolve and validate the whole rendered window before its first mutation.
-  // Then write every value before blurring anything: Formily can re-render on
-  // blur, which would stale later controls in the same batch.
-  if (data.mode === 'write') {
-    for (const assignment of assignments) {
-      const { field, setter, target } = assignment;
-      try { field.focus({ preventScroll: true }); } catch { try { field.focus(); } catch {} }
-      setter.call(field, '');
-      field.dispatchEvent(new Event('input', { bubbles: true }));
-      setter.call(field, target.after);
-      field.dispatchEvent(new Event('input', { bubbles: true }));
-      field.dispatchEvent(new Event('change', { bubbles: true }));
-      targets.push({ id: assignment.id, row: assignment.row, column: assignment.column, slot: assignment.slot, before: String(field.value), after: target.after });
-      written.push(assignment.id);
-    }
-    for (const { field } of assignments) {
-      field.dispatchEvent(new Event('blur', { bubbles: false }));
-      field.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
-      try { field.blur(); } catch {}
-    }
-  }
-  return JSON.stringify({ ok: true, url: location.href, totalRows, rows, targets, skips, written });
-})()`;
-}
 
-/** Seek each virtual holder toward one semantic SKU row, never a DOM ref. */
-function tableScrollToRowProgram(rowKey: string, fraction: number): string {
-  return String.raw`(() => {
-    const wanted = ${JSON.stringify(rowKey)};
-    const fraction = ${JSON.stringify(fraction)};
-    const text = (el) => ((el && el.textContent) || '').replace(/\s+/g, ' ').trim();
-    const box = (el) => { try { return el.getBoundingClientRect(); } catch { return null; } };
-    const laidOut = (el) => {
-      const r = box(el); if (!r || r.width <= 0 || r.height <= 0) return false;
-      const style = getComputedStyle(el); return style.display !== 'none' && style.visibility !== 'hidden';
-    };
-    const deepAll = (selector, root = document) => {
-      const found = [], seen = new Set();
-      const walk = (node) => {
-        if (!node || seen.has(node)) return; seen.add(node);
-        try { found.push(...node.querySelectorAll(selector)); } catch { return; }
-        let all = []; try { all = node.querySelectorAll('*'); } catch { return; }
-        for (const el of all) if (el.shadowRoot) walk(el.shadowRoot);
-      };
-      walk(root); return found;
-    };
-    const keyOf = (row) => {
-      const cells = [...row.children].filter(laidOut);
-      const first = cells.findIndex((cell) => {
-        try { return !!cell.querySelector('input:not([type=hidden]),textarea,[role=combobox],button'); } catch { return false; }
-      });
-      if (first > 0) {
-        const parts = cells.slice(0, first).map(text).filter(Boolean);
-        if (parts.length) return parts.join(' / ').slice(0, 120);
-      }
-      return text(row).slice(0, 120);
-    };
-    const holders = deepAll('.ait-table-tbody-virtual-holder,[class*="virtual-holder"]')
-      .filter((el) => laidOut(el) && !/(-inner|_inner)\b/.test(String(el.className || '')));
-    const moved = [];
-    for (const holder of holders) {
-      const rows = deepAll('tr,[role=row],[class*="table-row"],[class*="tableRow"]', holder)
-        .filter(laidOut)
-        .filter((row) => {
-          try { return !row.querySelector('tr,[role=row],[class*="table-row"],[class*="tableRow"]'); } catch { return false; }
-        });
-      const hit = rows.find((row) => keyOf(row) === wanted);
-      const max = Math.max(0, holder.scrollHeight - holder.clientHeight);
-      if (hit) {
-        const hr = box(holder), rr = box(hit);
-        if (hr && rr && (rr.top < hr.top + 4 || rr.bottom > hr.bottom - 4)) {
-          const delta = Math.round((rr.top + rr.bottom - hr.top - hr.bottom) / 2);
-          holder.scrollTop = Math.max(0, Math.min(max, holder.scrollTop + delta));
-          moved.push({ found: true, delta });
-        } else {
-          moved.push({ found: true, delta: 0 });
-        }
-      } else {
-        const to = Math.round(max * fraction);
-        const delta = to - Math.round(holder.scrollTop);
-        holder.scrollTop = to;
-        moved.push({ found: false, delta });
-      }
-    }
-    return JSON.stringify({ ok: true, row: wanted, holders: holders.length, moved });
-  })()`;
-}
 
-function tableScrollProgram(fraction: number): string {
-  return String.raw`(() => {
-    const fraction = ${JSON.stringify(fraction)};
-    const found = [], seen = new Set();
-    const walk = (root) => {
-      if (!root || seen.has(root)) return;
-      seen.add(root);
-      let hits = [];
-      try { hits = root.querySelectorAll('.ait-table-tbody-virtual-holder,[class*="virtual-holder"]'); } catch { return; }
-      found.push(...hits);
-      let all = [];
-      try { all = root.querySelectorAll('*'); } catch { return; }
-      for (const el of all) if (el.shadowRoot) walk(el.shadowRoot);
-    };
-    walk(document);
-    const holders = found.filter((el) => {
-      const style = getComputedStyle(el);
-      return style.display !== 'none' && style.visibility !== 'hidden'
-        && !/(-inner|_inner)\b/.test(String(el.className || ''));
-    });
-    for (const holder of holders) {
-      const max = Math.max(0, holder.scrollHeight - holder.clientHeight);
-      holder.scrollTop = Math.round(max * fraction);
-    }
-    return JSON.stringify({ ok: true, holders: holders.length, fraction });
-  })()`;
-}
+
+
+
 
 function tableOutcome(value: Record<string, unknown>, exitCode = 1): ChannelOutcome {
   return {

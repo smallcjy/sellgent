@@ -1,6 +1,9 @@
 import type { ChatCompletionTool } from 'openai/resources/chat/completions';
 import type { Channel } from '../channel/channel.js';
-import { ALIEXPRESS_SKU_TABLE_CAPABILITIES } from '../perception/capabilities.js';
+import {
+  ALIEXPRESS_SKU_TABLE_CAPABILITIES,
+  isAliExpressSkuTableActive,
+} from '../perception/capabilities.js';
 
 /**
  * The tool surface the model sees: one channel, plus finishing.
@@ -384,25 +387,6 @@ export interface PageCapability {
   readonly prompt: string;
   readonly tools: readonly ChatCompletionTool[];
   readonly isActive: (url: string, channel: Channel, signal?: AbortSignal) => Promise<boolean>;
-}
-
-async function isAliExpressSkuTableActive(
-  url: string,
-  channel: Channel,
-  signal?: AbortSignal,
-): Promise<boolean> {
-  let page: URL;
-  try {
-    page = new URL(url);
-  } catch {
-    return false;
-  }
-  return (
-    page.protocol === 'https:'
-    && page.hostname === 'csp.aliexpress.com'
-    && page.pathname === '/ait/cn_pop/item_product/product_publish'
-    && await channel.hasScannableTable(signal)
-  );
 }
 
 /** All executable page capabilities, reviewed and shipped with the application. */
