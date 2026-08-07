@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
 import { appendFile, mkdir } from 'node:fs/promises';
 import { dirname, join, relative, resolve } from 'node:path';
@@ -64,6 +65,8 @@ export interface CapabilityVerification {
  */
 export interface InstalledPageCapability {
   readonly id: string;
+  readonly fingerprint: string;
+  /** Legacy manifest field; runtime-owned and equal to the content fingerprint. */
   readonly version: string;
   readonly description: string;
   readonly prompt: string;
@@ -77,11 +80,41 @@ export interface InstalledPageCapability {
 
 interface CapabilityFrontmatter {
   id: string;
-  version: string;
   description: string;
   activation: CapabilityActivation;
   operations: readonly CapabilityOperation[];
   verifications: readonly CapabilityVerification[];
+}
+
+export type CapabilityLoadDiagnosticCode =
+  | 'registry-unavailable'
+  | 'missing-document'
+  | 'invalid-frontmatter'
+  | 'missing-program'
+  | 'invalid-program'
+  | 'duplicate-id'
+  | 'duplicate-tool-name';
+
+export interface CapabilityLoadDiagnostic {
+  readonly directory: string;
+  readonly capabilityId?: string;
+  readonly code: CapabilityLoadDiagnosticCode;
+  readonly message: string;
+}
+
+export interface CapabilityRegistrySnapshot {
+  readonly generation: number;
+  readonly capabilities: readonly InstalledPageCapability[];
+  readonly diagnostics: readonly CapabilityLoadDiagnostic[];
+}
+
+export interface CapabilityRegistry {
+  refresh(): CapabilityRegistrySnapshot;
+  current(): CapabilityRegistrySnapshot;
+  capabilityForTool(
+    toolName: string,
+    snapshot?: CapabilityRegistrySnapshot,
+  ): InstalledPageCapability | undefined;
 }
 
 const CAPABILITIES_DIR = join(getBaseDir(), 'capabilities');
@@ -285,7 +318,6 @@ function parseFrontmatter(content: string): { frontmatter: CapabilityFrontmatter
   return {
     frontmatter: {
       id: requiredString(raw.id, 'id'),
-      version: requiredString(raw.version, 'version'),
       description: requiredString(raw.description, 'description'),
       activation: {
         urlPatterns: requiredStrings(activation.urlPatterns, 'activation.urlPatterns'),
@@ -323,20 +355,67 @@ function matchesUrlPattern(url: string, pattern: string): boolean {
   return new RegExp(`^${expression}$`).test(candidate);
 }
 
-function loadCapability(dir: string): InstalledPageCapability {
-  const documentPath = join(dir, 'CAPABILITY.md');
-  const { frontmatter, prompt } = parseFrontmatter(readFileSync(documentPath, 'utf8'));
+class CapabilityArtifactError extends Error {
+  constructor(
+    readonly code: CapabilityLoadDiagnosticCode,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function digest(parts: readonly string[]): string {
+  const hash = createHash('sha256');
+  for (const part of parts) hash.update(part).update('\0');
+  return hash.digest('hex');
+}
+
+function loadCapability(dir: string, document: string): InstalledPageCapability {
+  let parsed: ReturnType<typeof parseFrontmatter>;
+  try {
+    parsed = parseFrontmatter(document);
+  } catch (error) {
+    throw new CapabilityArtifactError('invalid-frontmatter', errorMessage(error));
+  }
+  const { frontmatter, prompt } = parsed;
   const programs = new Map<string, string>();
   for (const operation of frontmatter.operations) {
     for (const program of operation.programs) {
       if (programs.has(program)) continue;
-      programs.set(program, readFileSync(capabilityFile(dir, program), 'utf8').trim());
+      let source: string;
+      try {
+        source = readFileSync(capabilityFile(dir, program), 'utf8');
+      } catch (error) {
+        throw new CapabilityArtifactError(
+          'missing-program',
+          `Capability program ${program} could not be read: ${errorMessage(error)}`,
+        );
+      }
+      try {
+        Function(source);
+      } catch (error) {
+        throw new CapabilityArtifactError(
+          'invalid-program',
+          `Capability program ${program} is not valid JavaScript: ${errorMessage(error)}`,
+        );
+      }
+      programs.set(program, source.trim());
     }
   }
+  const fingerprint = digest([
+    'CAPABILITY.md',
+    document,
+    ...[...programs.entries()].sort(([left], [right]) => left.localeCompare(right)).flat(),
+  ]);
 
   return Object.freeze({
     id: frontmatter.id,
-    version: frontmatter.version,
+    fingerprint,
+    version: fingerprint,
     description: frontmatter.description,
     prompt,
     source: 'filesystem' as const,
@@ -352,12 +431,185 @@ function loadCapability(dir: string): InstalledPageCapability {
   });
 }
 
+interface LoadedCapability {
+  readonly directory: string;
+  readonly capability: InstalledPageCapability;
+}
+
+interface CapabilityDiscovery {
+  readonly signature: string;
+  readonly capabilities: readonly InstalledPageCapability[];
+  readonly diagnostics: readonly CapabilityLoadDiagnostic[];
+}
+
+/**
+ * A local Capability directory is the installation boundary. Refreshing reads
+ * disk truth again; one malformed artifact becomes a diagnostic, never a
+ * process-start failure or a reason to hide the other capabilities.
+ */
+export class FilesystemCapabilityRegistry implements CapabilityRegistry {
+  private snapshot: CapabilityRegistrySnapshot = Object.freeze({
+    generation: 0,
+    capabilities: Object.freeze([]),
+    diagnostics: Object.freeze([]),
+  });
+  private signature = '';
+
+  constructor(
+    private readonly root = CAPABILITIES_DIR,
+    private readonly reservedToolNames: ReadonlySet<string> = new Set(),
+  ) {}
+
+  refresh(): CapabilityRegistrySnapshot {
+    const discovered = discoverCapabilities(this.root, this.reservedToolNames);
+    if (discovered.signature === this.signature) return this.snapshot;
+    this.signature = discovered.signature;
+    this.snapshot = Object.freeze({
+      generation: this.snapshot.generation + 1,
+      capabilities: Object.freeze(discovered.capabilities),
+      diagnostics: Object.freeze(discovered.diagnostics),
+    });
+    return this.snapshot;
+  }
+
+  current(): CapabilityRegistrySnapshot {
+    return this.snapshot;
+  }
+
+  capabilityForTool(
+    toolName: string,
+    snapshot = this.snapshot,
+  ): InstalledPageCapability | undefined {
+    return snapshot.capabilities.find((capability) => (
+      capability.operations.some((operation) => operation.tool.name === toolName)
+    ));
+  }
+}
+
+function discoverCapabilities(
+  root: string,
+  reservedToolNames: ReadonlySet<string>,
+): CapabilityDiscovery {
+  const diagnostics: CapabilityLoadDiagnostic[] = [];
+  const loaded: LoadedCapability[] = [];
+  const sourceSignatures: string[] = [];
+  let directories: string[];
+  try {
+    directories = readdirSync(root, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => entry.name)
+      .sort();
+  } catch (error) {
+    const diagnostic = {
+      directory: '.',
+      code: 'registry-unavailable' as const,
+      message: `Capability directory could not be read: ${errorMessage(error)}`,
+    };
+    return {
+      signature: digest([diagnostic.code, diagnostic.message]),
+      capabilities: [],
+      diagnostics: [diagnostic],
+    };
+  }
+
+  for (const directory of directories) {
+    const dir = join(root, directory);
+    let document: string;
+    try {
+      document = readFileSync(join(dir, 'CAPABILITY.md'), 'utf8');
+    } catch (error) {
+      const diagnostic = {
+        directory,
+        code: 'missing-document' as const,
+        message: `CAPABILITY.md could not be read: ${errorMessage(error)}`,
+      };
+      diagnostics.push(diagnostic);
+      sourceSignatures.push(digest([directory, diagnostic.code, diagnostic.message]));
+      continue;
+    }
+    try {
+      const capability = loadCapability(dir, document);
+      loaded.push({ directory, capability });
+      sourceSignatures.push(digest([directory, capability.fingerprint]));
+    } catch (error) {
+      const artifactError = error instanceof CapabilityArtifactError
+        ? error
+        : new CapabilityArtifactError('invalid-frontmatter', errorMessage(error));
+      diagnostics.push({
+        directory,
+        code: artifactError.code,
+        message: artifactError.message,
+      });
+      sourceSignatures.push(digest([
+        directory,
+        digest([document]),
+        artifactError.code,
+        artifactError.message,
+      ]));
+    }
+  }
+
+  const rejected = new Set<LoadedCapability>();
+  const byId = new Map<string, LoadedCapability[]>();
+  const byTool = new Map<string, LoadedCapability[]>();
+  for (const candidate of loaded) {
+    const idOwners = byId.get(candidate.capability.id) ?? [];
+    idOwners.push(candidate);
+    byId.set(candidate.capability.id, idOwners);
+    for (const operation of candidate.capability.operations) {
+      const toolOwners = byTool.get(operation.tool.name) ?? [];
+      toolOwners.push(candidate);
+      byTool.set(operation.tool.name, toolOwners);
+    }
+  }
+  for (const [id, owners] of byId) {
+    if (owners.length < 2) continue;
+    for (const owner of owners) {
+      rejected.add(owner);
+      diagnostics.push({
+        directory: owner.directory,
+        capabilityId: id,
+        code: 'duplicate-id',
+        message: `Capability id ${id} is also declared by another directory.`,
+      });
+    }
+  }
+  for (const [toolName, owners] of byTool) {
+    if (owners.length < 2 && !reservedToolNames.has(toolName)) continue;
+    for (const owner of owners) {
+      rejected.add(owner);
+      diagnostics.push({
+        directory: owner.directory,
+        capabilityId: owner.capability.id,
+        code: 'duplicate-tool-name',
+        message: reservedToolNames.has(toolName)
+          ? `Capability tool ${toolName} conflicts with a built-in tool.`
+          : `Capability tool ${toolName} is also declared by another capability.`,
+      });
+    }
+  }
+
+  const capabilities = loaded
+    .filter((candidate) => !rejected.has(candidate))
+    .map((candidate) => candidate.capability);
+  const signature = digest([
+    ...sourceSignatures,
+    ...diagnostics.map((item) => [
+      item.directory,
+      item.capabilityId ?? '',
+      item.code,
+      item.message,
+    ].join('\0')),
+  ]);
+  return { signature, capabilities, diagnostics };
+}
+
 export interface CapabilityExperience {
   readonly recordType: 'capability_experience';
   readonly timestamp: string;
   readonly capability: {
     readonly id: string;
-    readonly version: string;
+    readonly fingerprint: string;
     readonly source: 'filesystem';
   };
   readonly verification: {
@@ -439,7 +691,7 @@ function pageProgramCandidates(value: JsonValue, seen = new Set<JsonValue>()): r
 export function evaluateCapabilityOperation(
   capability: Pick<
     InstalledPageCapability,
-    'id' | 'version' | 'source' | 'verifications'
+    'id' | 'fingerprint' | 'source' | 'verifications'
   >,
   operation: string,
   outcome: ChannelOutcome,
@@ -459,7 +711,7 @@ export function evaluateCapabilityOperation(
     timestamp: new Date().toISOString(),
     capability: {
       id: capability.id,
-      version: capability.version,
+      fingerprint: capability.fingerprint,
       source: capability.source,
     },
     verification: {
@@ -476,13 +728,6 @@ export async function appendCapabilityExperience(experience: CapabilityExperienc
   await mkdir(dirname(filePath), { recursive: true });
   await appendFile(filePath, JSON.stringify(experience) + '\n', 'utf8');
 }
-
-/** Discover the shipped capability records without loading their prose into model context. */
-export const INSTALLED_PAGE_CAPABILITIES: readonly InstalledPageCapability[] = Object.freeze(
-  readdirSync(CAPABILITIES_DIR, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory())
-    .map((entry) => loadCapability(join(CAPABILITIES_DIR, entry.name))),
-);
 
 /** Render one fixed installed program with JSON literals supplied by deterministic code. */
 export function renderCapabilityProgram(

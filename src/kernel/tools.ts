@@ -4,8 +4,11 @@ import { classify } from '../channel/verbs.js';
 import {
   appendCapabilityExperience,
   evaluateCapabilityOperation,
-  INSTALLED_PAGE_CAPABILITIES,
+  FilesystemCapabilityRegistry,
+  type CapabilityLoadDiagnostic,
   type CapabilityOperation,
+  type CapabilityRegistry,
+  type CapabilityRegistrySnapshot,
   type InstalledPageCapability,
 } from '../perception/capabilities.js';
 import type { CapabilityRuntime } from '../capability/runtime.js';
@@ -232,6 +235,10 @@ const ALL_TOOLS: ChatCompletionTool[] = [
 ];
 
 const BASE_TOOLS = ALL_TOOLS;
+const PAGE_CAPABILITY_REGISTRY: CapabilityRegistry = new FilesystemCapabilityRegistry(
+  undefined,
+  new Set(BASE_TOOLS.map((tool) => tool.function.name)),
+);
 
 function toolsForInstalledCapability(
   capability: InstalledPageCapability,
@@ -253,16 +260,18 @@ function toolForOperation(operation: CapabilityOperation): ChatCompletionTool {
 /**
  * A trusted page capability discovered from a shipped filesystem artifact.
  * Page text can never add one: the artifact provides only validated metadata
- * and fixed programs loaded at startup.
+ * and fixed programs loaded from the trusted local directory.
  */
 export type PageCapability = InstalledPageCapability;
 
 /** A capability set proved for one browser page generation. */
 export interface ActiveCapabilitySet {
   readonly generation: number;
+  readonly registryGeneration: number;
   readonly url: string;
   readonly capabilities: readonly PageCapability[];
   readonly toolNames: ReadonlySet<string>;
+  readonly diagnostics: readonly CapabilityLoadDiagnostic[];
   readonly settling: boolean;
 }
 
@@ -274,10 +283,8 @@ export type CapabilityResolution =
 export interface CapabilityManagerDeps {
   readonly runtime: CapabilityRuntime;
   readonly currentUrl: (signal?: AbortSignal) => Promise<string | undefined>;
+  readonly registry?: CapabilityRegistry;
 }
-
-/** All executable page capabilities discovered from the shipped artifact directory. */
-export const PAGE_CAPABILITIES: readonly PageCapability[] = INSTALLED_PAGE_CAPABILITIES;
 
 /**
  * Page-scoped working memory for installed procedural capabilities.
@@ -291,32 +298,47 @@ export class CapabilityManager {
   private active: ActiveCapabilitySet | undefined;
   private stale = false;
   private settling = false;
+  private readonly registry: CapabilityRegistry;
 
-  constructor(private readonly deps: CapabilityManagerDeps) {}
+  constructor(private readonly deps: CapabilityManagerDeps) {
+    this.registry = deps.registry ?? PAGE_CAPABILITY_REGISTRY;
+  }
 
   async resolve(signal?: AbortSignal): Promise<CapabilityResolution> {
+    const registry = this.registry.refresh();
     let url: string | undefined;
     try {
       url = await this.deps.currentUrl(signal);
     } catch {
-      return { kind: 'unavailable', active: this.emptySet() };
+      return { kind: 'unavailable', active: this.emptySet('', registry) };
     }
 
-    if (!url) return { kind: 'unavailable', active: this.emptySet() };
-    if (this.active?.url === url && !this.stale) return { kind: 'reused', active: this.active };
+    if (!url) return { kind: 'unavailable', active: this.emptySet('', registry) };
+    if (
+      this.active?.url === url
+      && this.active.registryGeneration === registry.generation
+      && !this.stale
+    ) return { kind: 'reused', active: this.active };
 
     if (!this.stale) this.generation++;
     try {
-      const capabilities = await activePageCapabilities(url, this.deps.runtime, signal);
-      const candidates = PAGE_CAPABILITIES.filter((capability) => capability.matches(url));
+      const capabilities = await activePageCapabilities(
+        url,
+        registry.capabilities,
+        this.deps.runtime,
+        signal,
+      );
+      const candidates = registry.capabilities.filter((capability) => capability.matches(url));
       const settling = capabilities.length < candidates.length;
       this.active = {
         generation: this.generation,
+        registryGeneration: registry.generation,
         url,
         capabilities,
         toolNames: new Set(capabilities.flatMap((capability) => (
           capability.operations.map((operation) => operation.tool.name)
         ))),
+        diagnostics: registry.diagnostics,
         settling,
       };
       this.settling = settling;
@@ -325,7 +347,7 @@ export class CapabilityManager {
     } catch {
       // An unavailable probe removes the affordance for this decision without
       // turning capability retrieval into a dependency of the browser loop.
-      return { kind: 'unavailable', active: this.emptySet(url) };
+      return { kind: 'unavailable', active: this.emptySet(url, registry) };
     }
   }
 
@@ -355,8 +377,12 @@ export class CapabilityManager {
     signal?: AbortSignal,
   ): Promise<boolean> {
     const current = await this.resolve(signal);
-    return current.active.toolNames.has(toolName)
-      && (current.active === disclosed || current.active.generation !== disclosed.generation);
+    const disclosedCapability = capabilityForTool(toolName, disclosed.capabilities);
+    const currentCapability = capabilityForTool(toolName, current.active.capabilities);
+    return disclosedCapability !== undefined
+      && currentCapability !== undefined
+      && currentCapability.id === disclosedCapability.id
+      && currentCapability.fingerprint === disclosedCapability.fingerprint;
   }
 
   /**
@@ -375,7 +401,7 @@ export class CapabilityManager {
     try {
       await appendCapabilityExperience(experience);
       debugLog(
-        `Capability experience recorded: ${experience.capability.id}@${experience.capability.version} `
+        `Capability experience recorded: ${experience.capability.id}#${experience.capability.fingerprint.slice(0, 12)} `
         + `${experience.verification.operation} read-only`,
       );
     } catch {
@@ -383,8 +409,16 @@ export class CapabilityManager {
     }
   }
 
-  private emptySet(url = ''): ActiveCapabilitySet {
-    return { generation: this.generation, url, capabilities: [], toolNames: new Set(), settling: false };
+  private emptySet(url: string, registry: CapabilityRegistrySnapshot): ActiveCapabilitySet {
+    return {
+      generation: this.generation,
+      registryGeneration: registry.generation,
+      url,
+      capabilities: [],
+      toolNames: new Set(),
+      diagnostics: registry.diagnostics,
+      settling: false,
+    };
   }
 }
 
@@ -403,13 +437,18 @@ function mayAdvancePageEvidence(command: readonly string[]): boolean {
 /** Resolve the capability records whose independent page evidence is live now. */
 export async function activePageCapabilities(
   url: string,
+  capabilities: readonly PageCapability[],
   runtime: CapabilityRuntime,
   signal?: AbortSignal,
 ): Promise<readonly PageCapability[]> {
   const active: PageCapability[] = [];
-  for (const capability of PAGE_CAPABILITIES) {
+  for (const capability of capabilities) {
     if (!capability.matches(url)) continue;
-    if (await runtime.isActive(capability, signal)) active.push(capability);
+    try {
+      if (await runtime.isActive(capability, signal)) active.push(capability);
+    } catch {
+      // One faulty probe removes only its own affordance for this round.
+    }
   }
   return active;
 }
@@ -420,8 +459,11 @@ export function toolsForCapabilities(capabilities: readonly PageCapability[]): C
 }
 
 /** The capability whose private tool the model is attempting to invoke, if any. */
-export function capabilityForTool(name: string): PageCapability | undefined {
-  return PAGE_CAPABILITIES.find((capability) => (
+export function capabilityForTool(
+  name: string,
+  capabilities: readonly PageCapability[],
+): PageCapability | undefined {
+  return capabilities.find((capability) => (
     capability.operations.some((operation) => operation.tool.name === name)
   ));
 }

@@ -395,12 +395,16 @@ export class Kernel {
         const tools = toolsForCapabilities(capabilities);
         const capabilityIds = capabilities.map(({ id }) => id).join(', ');
         const capabilityRefs = capabilities.map(
-          ({ id, version, source }) => `${id}@${version} (${source})`,
+          ({ id, fingerprint, source }) => `${id}#${fingerprint.slice(0, 12)} (${source})`,
+        ).join(', ');
+        const capabilityDiagnostics = disclosure.active.diagnostics.map(
+          ({ directory, code, message }) => `${directory}: ${code} (${message})`,
         ).join(', ');
         debugLog(
-          `Capability registry active: [${capabilityRefs}]; `
+          `Capability registry generation ${disclosure.active.registryGeneration} active: [${capabilityRefs}]; `
           + `lifecycle: generation ${disclosure.active.generation} ${disclosure.kind} `
           + `${disclosure.active.settling ? 'settling' : 'stable'}; `
+          + `diagnostics: [${capabilityDiagnostics}]; `
           + `page capability prompts: [${capabilityIds}]; `
           + `LLM tools: ${tools.map((tool) => tool.function.name).join(', ')}`,
         );
@@ -512,7 +516,7 @@ export class Kernel {
           // Tool availability is a model affordance, not authority. Re-check
           // the live page at dispatch so a navigation in the same response, or
           // a hallucinated tool name, cannot run a stale page capability.
-          const capability = capabilityForTool(call.name);
+          const capability = capabilityForTool(call.name, disclosure.active.capabilities);
           if (
             capability
             && !(await this.capabilityManager.allows(disclosure.active, call.name, signal))

@@ -1,6 +1,5 @@
 ---
 id: aliexpress-sku-table
-version: 1.2.0
 description: Read, enumerate, and fill the virtual SKU table on AliExpress CSP product publish pages.
 activation:
   urlPatterns:
@@ -10,9 +9,6 @@ activation:
     assertions:
       - pointer: /ok
         equals: true
-compatibility:
-  capabilityApi: 1
-  browserPageApi: 1
 operations:
   - name: scan
     effect: read
