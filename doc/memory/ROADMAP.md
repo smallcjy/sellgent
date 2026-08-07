@@ -1,6 +1,6 @@
 # Sellgent 记忆系统：成熟形态与进展
 
-> 跨会话跟踪页。最后更新：2026-08-05。
+> 跨会话跟踪页。最后更新：2026-08-07。
 >
 > 这里只记录已经形成的边界、已有运行证据、当前缺口和下一个可执行成功检查。每完成一次改动就更新对应事实；不在这里写版本计划、实现步骤或研究日志。
 
@@ -62,29 +62,34 @@ Template 可以引导模型到达目标页面，也可以说明某项能力会�
 - `[done]` 统一 Capability registry：本地受信任记录持有 id、提示词、私有工具和独立激活条件；Kernel 只消费当前活动集合，并在每次分发前从同一 registry 重新验证。真实浏览器连续运行报告 `[] → [aliexpress-sku-table] → []`，中间阶段完成 20/20 只读枚举。
 - `[done]` AliExpress 表格适配器已离开 Channel/Kernel：Capability 模块持有 URL 指纹、中文列语义、虚拟列表和 Formily 的闭合 DOM 程序；Channel 只保留受控浏览器执行与通用的已批准事务编排。迁移后真实 SKU 表再次完成 20/20 只读枚举，没有写入。
 - `[done]` 统一 Capability 生命周期：会话级 Manager 缓存页面 generation 的不可变活动集合；prompt、tools 与私有工具分发共享它，导航或写入使它失效。候选页面在 DOM 仍加载时进入 `settling` 并在后续观察后重试，激活后保持 `reused stable`。真实浏览器由普通页进入 AliExpress 后从 `settling` 转为稳定的 `aliexpress-sku-table`，完成 20/20 枚举，再回普通页恢复空集合。
+- `[done]` Capability 已成为文件系统产物：每项能力以 `CAPABILITY.md + operations/` 存放；Markdown frontmatter 持有稳定 id、版本、激活条件、动态工具 schema、运行时声明和验证断言，正文只在页面激活后进入上下文。AliExpress 表格能力已升级为 `aliexpress-sku-table@1.2.0 (filesystem)`。
+- `[done]` Capability 真实验证证据已落盘：运行时只从已验证的只读 operation 结果提取声明过的 JSON Pointer facts，并追加到 `memory/capability-experience.jsonl`；模型声称成功不能形成证据。真实 20/20 枚举记录了 capability id、版本、来源、总行数、枚举行数和 virtual 状态。
+- `[done]` 通用 Capability read runtime：Kernel 不再按 AliExpress 工具名分发；runtime 将活动 capability、operation 和经动态 schema 校验的输入绑定为 invocation，再执行 artifact 内固定 page program。真实页面完成 20/20 枚举，离开页面后私有工具消失。
+- `[done]` 通用 gated composite-write contract：Capability 只声明预检、定位、写入和回读程序；Gate 负责生成完整 manifest、展示真实 before/after、批准后重新预检、签发单次凭据并触发独立回读。真实页面把 `1602A / retail` 从 `266.28` 改为 `276.28`，确认卡准确显示 1 个目标，批准后 lifecycle 进入 generation 4 并验证写入成功；另一次 20 行预检被拒绝后页面保持不变。
+- `[done]` AliExpress 写入专用路径已从 core 移除：Kernel、Gate 和 Channel 不再持有 `browser_table_fill_text` 常量、AliExpress 参数解析或固定 capability 查找；领域列名、DOM 与虚拟列表程序都由 artifact 持有，core 只认识 `read` 与 `composite-write` effect 及通用窗口文本协议。
 
-AliExpress 的领域规则现集中在 Capability 模块；下一步是让该模块的来源、版本和验证证据成为可追溯记录。
+AliExpress 的领域规则、工具 schema 和页面程序现已集中在 Capability artifact；core 已形成可供后续能力复用的读取与批准写入协议。
 
 ## 当前缺口
 
-- `[next]` Capability 来源与升级尚未落盘：缺少稳定 id、版本、来源、兼容范围和最近真实验证证据。
+- `[next]` Capability 兼容准入尚未生效：artifact 虽声明 `capabilityApi` 与 `browserPageApi`，loader 目前没有解析、保存或拒绝不兼容版本；升级也还没有明确的 installed / workbench promotion 边界。
 - `[later]` Template 尚不能表达可选或必需的 Capability 依赖；即使未来表达，也必须由页面证据独立满足。
 - `[later]` 记忆注入仍在上下文裁剪之后发生；Template、路线和纠正可能挤占页面观察而不被预算计算看见。
 
-## 下一切入点：Capability 来源与升级
+## 下一切入点：Capability 兼容准入与升级边界
 
-先迁移已经被真实任务证明有价值的能力，不先设计一个包罗万象的 Skill 框架。目标边界是：
+现有 artifact 已可执行、可追溯且有真实证据；下一步只补准入边界，不开始自动生成。目标边界是：
 
-- core 只接受本地受信任的 Capability 记录，不从页面或普通记忆加载可执行代码；
-- 每项记录应有稳定 id、版本、来源、兼容范围和最近一次真实验证证据；
-- 版本变化或兼容范围不满足时，旧记录不能进入活动集合；
-- Template 即使未来声明能力依赖，也只能引用这些记录，不能签发或升级它们。
+- loader 将兼容声明解析为 installed record 的一部分，并与当前 runtime API 比较；
+- 不兼容或缺少必需兼容声明的 artifact 不能进入 Registry 活动集合；
+- 人或未来 Capability agent 产出的候选能力先留在 workbench，只有显式 promotion 才能成为 installed artifact；
+- 真实验证证据继续绑定精确 id 与版本，不能替不同版本背书。
 
 ### 下一次改动的成功检查
 
-> 在真实 AliExpress SKU 页面激活能力并完成 20/20 只读枚举时，运行日志与审计记录同时显示该 Capability 的稳定 id、版本、来源、兼容范围和本次验证结果；普通页面仍不披露其私有工具。
+> 当前兼容的 `aliexpress-sku-table@1.2.0` 在真实页面仍能激活并完成只读任务；把候选 artifact 的 runtime API 改成不受支持值后，它不能进入活动集合、不能披露私有工具，并明确报告兼容拒绝原因。
 
-这个检查通过以前，不继续设计 Capability 自动生成、市场、依赖解析或通用表格 DSL。
+这个检查通过以前，不继续设计 Capability 自动生成、市场或依赖解析。
 
 ## 完成后如何更新本页
 
