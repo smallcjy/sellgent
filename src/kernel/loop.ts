@@ -251,6 +251,12 @@ export class Kernel {
     signal?: AbortSignal,
     templateContext?: { name: string; data: string },
   ): Promise<TurnResult> {
+    // A submitted instruction belongs to the conversation before any
+    // turn-preparation I/O. Ctrl-C can arrive while a template or the knowledge
+    // catalogue is loading; recording here means that interruption cannot make
+    // the user's already-submitted message disappear from the next turn.
+    session.addUser(instruction);
+
     // Templates resolve before the turn starts, not at the first injection
     // point. Injection happens from round two, by which time round one has
     // already navigated — so a template that cannot be run would be discovered
@@ -282,7 +288,6 @@ export class Kernel {
       }
     }
 
-    session.addUser(instruction);
     let rounds = 0;
     // Recalled once per turn and reused every round. Recall costs a page read,
     // so it is not repeated; the notes themselves have to be re-inserted each

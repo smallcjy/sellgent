@@ -127,8 +127,8 @@ export class Cli {
    * prose has arrived. A turn is not one text block: the model says something,
    * calls a tool, then says something else. The spinner restarts after every
    * tool call, and if the second block's first delta doesn't stop it, the
-   * spinner keeps writing `\r ⠋ Working…` over the prose every 80ms — which is
-   * how a paragraph turns into ` ⠏ Working…BLOCK2-deltaie `.
+   * spinner keeps rewriting its progress line over the prose every 80ms —
+   * which is how a paragraph can turn into a mix of progress and text.
    *
    * Reset by anything that ends the block (tool call, notice, turn start), so
    * each block stops the spinner and prints its own attribution.
@@ -223,7 +223,7 @@ export class Cli {
         // console.log adds a trailing \n, so the spinner starts on the line below.
         console.log(`\n${green(glyph.toolCall)} ${text}`);
         this.lastProgressText = text;
-        this.spinner.start('Working');
+        this.spinner.start('Working', purpose);
       },
       onProgressDone: (ok: boolean) => {
         const text = this.lastProgressText;
@@ -234,7 +234,7 @@ export class Cli {
         // of the line below the progress line. Move up, rewrite, come back.
         const icon = ok ? green('✓') : red('✗');
         stdout.write(`\x1b[1A\r\x1b[2K${icon} ${text}\n`);
-        this.spinner.start('Working');
+        this.spinner.start('Thinking', 'Reviewing the latest browser result');
       },
       onNotice: (message, kind = 'info') => {
         this.spinner.stop();
@@ -415,7 +415,7 @@ export class Cli {
         this.controller = new AbortController();
         this.streamed = false;
         this.inTextBlock = false;
-        this.spinner.start();
+        this.spinner.start('Thinking', 'Understanding your request');
         try {
           const result = await kernel.runTurn(
             activeSession,
