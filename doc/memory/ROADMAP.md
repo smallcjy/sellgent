@@ -63,36 +63,35 @@ Template 可以引导模型到达目标页面，也可以说明某项能力会�
 - `[done]` 统一 Capability registry：本地受信任记录持有 id、提示词、私有工具和独立激活条件；Kernel 只消费当前活动集合，并在每次分发前从同一 registry 重新验证。真实浏览器连续运行报告 `[] → [aliexpress-sku-table] → []`，中间阶段完成 20/20 只读枚举。
 - `[done]` AliExpress 表格适配器已离开 Channel/Kernel：Capability 模块持有 URL 指纹、中文列语义、虚拟列表和 Formily 的闭合 DOM 程序；Channel 只保留受控浏览器执行与通用的已批准事务编排。迁移后真实 SKU 表再次完成 20/20 只读枚举，没有写入。
 - `[done]` 统一 Capability 生命周期：会话级 Manager 缓存页面 generation 的不可变活动集合；prompt、tools 与私有工具分发共享它，导航或写入使它失效。候选页面在 DOM 仍加载时进入 `settling` 并在后续观察后重试，激活后保持 `reused stable`。真实浏览器由普通页进入 AliExpress 后从 `settling` 转为稳定的 `aliexpress-sku-table`，完成 20/20 枚举，再回普通页恢复空集合。
-- `[done]` Capability 已成为文件系统产物：每项能力以 `CAPABILITY.md + operations/` 存放；Markdown frontmatter 持有稳定 id、版本、激活条件、动态工具 schema、运行时声明和验证断言，正文只在页面激活后进入上下文。AliExpress 表格能力已升级为 `aliexpress-sku-table@1.2.0 (filesystem)`。
-- `[done]` Capability 真实验证证据已落盘：运行时只从已验证的只读 operation 结果提取声明过的 JSON Pointer facts，并追加到 `memory/capability-experience.jsonl`；模型声称成功不能形成证据。真实 20/20 枚举记录了 capability id、版本、来源、总行数、枚举行数和 virtual 状态。
+- `[done]` Capability 已成为文件系统产物：每项能力以 `CAPABILITY.md + operations/` 存放；Markdown frontmatter 持有稳定 id、激活条件、动态工具 schema、运行时声明和验证断言，正文只在页面激活后进入上下文。AliExpress 表格能力已不再要求人工版本或兼容字段。
+- `[done]` Capability 真实验证证据已落盘：运行时只从已验证的只读 operation 结果提取声明过的 JSON Pointer facts，并追加到 `memory/capability-experience.jsonl`；模型声称成功不能形成证据。真实 20/20 枚举记录了 capability id、内容指纹、来源、总行数、枚举行数和 virtual 状态。
 - `[done]` 通用 Capability read runtime：Kernel 不再按 AliExpress 工具名分发；runtime 将活动 capability、operation 和经动态 schema 校验的输入绑定为 invocation，再执行 artifact 内固定 page program。真实页面完成 20/20 枚举，离开页面后私有工具消失。
 - `[done]` 通用 gated composite-write contract：Capability 只声明预检、定位、写入和回读程序；Gate 负责生成完整 manifest、展示真实 before/after、批准后重新预检、签发单次凭据并触发独立回读。真实页面把 `1602A / retail` 从 `266.28` 改为 `276.28`，确认卡准确显示 1 个目标，批准后 lifecycle 进入 generation 4 并验证写入成功；另一次 20 行预检被拒绝后页面保持不变。
 - `[done]` AliExpress 写入专用路径已从 core 移除：Kernel、Gate 和 Channel 不再持有 `browser_table_fill_text` 常量、AliExpress 参数解析或固定 capability 查找；领域列名、DOM 与虚拟列表程序都由 artifact 持有，core 只认识 `read` 与 `composite-write` effect 及通用窗口文本协议。
+- `[done]` 文件系统 Capability 已经写入即用：Registry 每轮按 `CAPABILITY.md + 已引用 operations` 计算内容指纹；新增、修改、删除、损坏和修复都会推进 Registry generation，单项错误只形成诊断并移除自身工具，修复后自动恢复。一个真实进程中观察到 generation 1→6，并实际使用临时修改后的进度文本；恢复正式 artifact 后再次完成 20/20 只读枚举。
 
 AliExpress 的领域规则、工具 schema 和页面程序现已集中在 Capability artifact；core 已形成可供后续能力复用的读取与批准写入协议。
 
 ## 当前缺口
 
-- `[next]` 文件系统 Capability 还不是“写入即用”：Registry 只在模块加载时扫描一次；新增、修改、删除或修复 artifact 都需要重启进程，而且单个坏 artifact 可能阻断整个 Registry。
-- `[later]` Capability 执行反馈尚未形成优化闭环：成功与失败应绑定稳定 id、内容指纹、失败阶段和结果，普通执行错误进入当前上下文，跨会话记录只在改进该 Capability 时渐进式披露。
+- `[next]` Capability 执行反馈尚未形成优化闭环：成功与失败应绑定稳定 id、内容指纹、失败阶段和结果，普通执行错误进入当前上下文，跨会话记录只在改进该 Capability 时渐进式披露。
 - `[later]` Template 尚不能表达可选或必需的 Capability 依赖；即使未来表达，也必须由页面证据独立满足。
 - `[later]` 记忆注入仍在上下文裁剪之后发生；Template、路线和纠正可能挤占页面观察而不被预算计算看见。
 
-## 下一切入点：文件系统 Capability 即写即用
+## 下一切入点：按内容指纹形成执行反馈
 
-Capability 采用与 Agent Skill 相同的使用心智：本地可信目录就是安装边界，不设置 workbench、promotion、候选/已安装状态机，也不要求用户维护版本。下一步让 Registry 持续反映磁盘事实：
+Capability 的错误执行是程序性记忆改进的正常输入。下一步不增加状态机，只把确定性运行结果形成紧凑反馈：
 
-- Sellgent 启动后新增的合法 artifact 在下一轮自动出现，不需要重启或批准 promotion；
-- 修改 Markdown 或 operation 后，Registry generation 与内容指纹变化，下一轮使用新内容；
-- 删除 artifact 后能力自动消失；单个 artifact 损坏时只隔离该能力并产生明确诊断；
-- 修复损坏文件后能力自动恢复，其他 Capability 与通用 browser 能力始终可用；
-- artifact 内 page program 视为本地可信代码；共享 Gate 约束遵守 runtime contract 的写入，不把恶意本地代码隔离伪装成已经解决的问题。
+- 每次 operation 结果记录稳定 id、内容指纹、阶段与 `success / failure / recovery-required`；
+- 记录只来自 runtime、Channel 和独立回读，不采信模型的完成声明；
+- 当前执行错误作为 tool result 进入本轮上下文，使模型可以恢复或解释；
+- 跨会话错误不默认塞进任务 prompt，只在用户或未来 Capability agent 改进该能力时渐进式读取。
 
 ### 下一次改动的成功检查
 
-> Sellgent 运行期间新增、修改、破坏再修复一个文件系统 Capability，无需重启即可依次发现新能力、提高 Registry generation、只隔离坏能力并报告诊断、最后自动恢复；全过程通用 browser 能力不受影响。
+> 在真实页面让同一 Capability operation 分别成功和失败一次，`capability-experience.jsonl` 追加两条由运行时判定的记录，每条都含稳定 id、当次内容指纹、失败阶段和结果；失败详情同时出现在当前模型上下文，但不会自动注入下一次普通任务。
 
-这个检查通过以前，不开始 Capability 自动生成、市场、依赖解析或执行经验优化。
+这个检查通过以前，不开始 Capability 自动生成、市场或依赖解析。
 
 ## 完成后如何更新本页
 
