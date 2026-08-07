@@ -1,8 +1,8 @@
-# Sellgent 记忆系统：成熟形态与进展
+# Sellgent 记忆系统：成熟形态归档
 
-> 跨会话跟踪页。最后更新：2026-08-07。
+> 归档于：2026-08-07。
 >
-> 这里只记录已经形成的边界、已有运行证据、当前缺口和下一个可执行成功检查。每完成一次改动就更新对应事实；不在这里写版本计划、实现步骤或研究日志。
+> 本页保留记忆系统重构完成时的边界、组成和真实运行证据；详细实现过程留在提交历史。
 
 ## 成熟形态
 
@@ -69,29 +69,12 @@ Template 可以引导模型到达目标页面，也可以说明某项能力会�
 - `[done]` 通用 gated composite-write contract：Capability 只声明预检、定位、写入和回读程序；Gate 负责生成完整 manifest、展示真实 before/after、批准后重新预检、签发单次凭据并触发独立回读。真实页面把 `1602A / retail` 从 `266.28` 改为 `276.28`，确认卡准确显示 1 个目标，批准后 lifecycle 进入 generation 4 并验证写入成功；另一次 20 行预检被拒绝后页面保持不变。
 - `[done]` AliExpress 写入专用路径已从 core 移除：Kernel、Gate 和 Channel 不再持有 `browser_table_fill_text` 常量、AliExpress 参数解析或固定 capability 查找；领域列名、DOM 与虚拟列表程序都由 artifact 持有，core 只认识 `read` 与 `composite-write` effect 及通用窗口文本协议。
 - `[done]` 文件系统 Capability 已经写入即用：Registry 每轮按 `CAPABILITY.md + 已引用 operations` 计算内容指纹；新增、修改、删除、损坏和修复都会推进 Registry generation，单项错误只形成诊断并移除自身工具，修复后自动恢复。一个真实进程中观察到 generation 1→6，并实际使用临时修改后的进度文本；恢复正式 artifact 后再次完成 20/20 只读枚举。
+- `[done]` Template 可引用 Capability：教学会话中实际分发的 Capability stable id 被确定性写入 Template frontmatter；调用时它只是任务提示，工具仍只能由 registry 的 URL 与 DOM 证据独立披露。真实 AliExpress 页面在该 provenance 路径下完成 20/20 只读枚举，`npm run typecheck` 通过。
 
-AliExpress 的领域规则、工具 schema 和页面程序现已集中在 Capability artifact；core 已形成可供后续能力复用的读取与批准写入协议。
+## 归档结论
 
-## 当前缺口
+记忆系统已经形成五类协作记忆：语义、情景、任务、程序性与工作记忆。它们通过显式调用、账号与页面证据渐进式组合，而非将历史文本、领域工具或页面内容提前塞入所有上下文。
 
-- `[next]` Template 尚不能引用完成任务所需的 Capability；引用只能帮助运行时准备和解释能力，不能替代当前页面证据或直接激活能力。
-- `[later]` 记忆注入仍在上下文裁剪之后发生；Template、路线和纠正可能挤占页面观察而不被预算计算看见。
+Template 负责“完成什么任务与如何理解用户数据”；Capability 负责“当前页面可可靠执行什么”。两者以 stable id 松耦合：Template 不携带程序、schema、版本或权限，Capability 也不因 Template 而跳过激活证据。所有状态改变仍由同一 Gate、批准绑定和独立回读保护。
 
-## 下一切入点：Template 引用 Capability
-
-Template 描述完整任务，Capability 提供页面上的机械能力。下一步让 Template 可以按稳定 id 引用 Capability，同时保持两者运行时正交：
-
-- Template 只保存 Capability 的稳定 id，不复制工具 schema、提示词或程序；
-- Template 被调用时可以告诉模型任务预期会用到哪些 Capability；
-- Capability 是否出现仍由 registry、当前 URL 和只读页面探测独立决定；
-- 引用缺失、能力损坏或页面证据不成立时，Template 仍可加载，普通 browser 能力仍可继续完成任务。
-
-### 下一次改动的成功检查
-
-> 调用一个引用 `aliexpress-sku-table` 的真实 Template：进入普通页面时该引用不会暴露专用工具；到达并探测 AliExpress SKU 页面后，registry 独立激活该 Capability，模型使用它完成一次只读表格操作；删除或写错引用后 Template 仍能正常加载并继续使用通用 browser 工具。
-
-这个检查通过以前，不增加 Capability 自动激活捷径、依赖安装、版本约束或执行反馈设计。
-
-## 完成后如何更新本页
-
-一次改动只做三件事：把对应条目从 `[next]` 改成 `[done]`，在“已经具备”中补一句真实运行证据，再写出唯一的下一个可执行成功检查。详细原因和结果留在 commit；失败调查、实现过程和逐步计划不写进本页。
+AliExpress SKU 表只是第一个已验证 Capability artifact：领域 DOM、列语义与虚拟表格程序留在 artifact 内，core 保持对领域无知。后续新增能力应复用这一边界，而不是回写专用逻辑到 Channel、Kernel 或 Gate。
