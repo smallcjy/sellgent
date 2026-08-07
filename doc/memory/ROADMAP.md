@@ -74,24 +74,23 @@ AliExpress 的领域规则、工具 schema 和页面程序现已集中在 Capabi
 
 ## 当前缺口
 
-- `[next]` Capability 执行反馈尚未形成优化闭环：成功与失败应绑定稳定 id、内容指纹、失败阶段和结果，普通执行错误进入当前上下文，跨会话记录只在改进该 Capability 时渐进式披露。
-- `[later]` Template 尚不能表达可选或必需的 Capability 依赖；即使未来表达，也必须由页面证据独立满足。
+- `[next]` Template 尚不能引用完成任务所需的 Capability；引用只能帮助运行时准备和解释能力，不能替代当前页面证据或直接激活能力。
 - `[later]` 记忆注入仍在上下文裁剪之后发生；Template、路线和纠正可能挤占页面观察而不被预算计算看见。
 
-## 下一切入点：按内容指纹形成执行反馈
+## 下一切入点：Template 引用 Capability
 
-Capability 的错误执行是程序性记忆改进的正常输入。下一步不增加状态机，只把确定性运行结果形成紧凑反馈：
+Template 描述完整任务，Capability 提供页面上的机械能力。下一步让 Template 可以按稳定 id 引用 Capability，同时保持两者运行时正交：
 
-- 每次 operation 结果记录稳定 id、内容指纹、阶段与 `success / failure / recovery-required`；
-- 记录只来自 runtime、Channel 和独立回读，不采信模型的完成声明；
-- 当前执行错误作为 tool result 进入本轮上下文，使模型可以恢复或解释；
-- 跨会话错误不默认塞进任务 prompt，只在用户或未来 Capability agent 改进该能力时渐进式读取。
+- Template 只保存 Capability 的稳定 id，不复制工具 schema、提示词或程序；
+- Template 被调用时可以告诉模型任务预期会用到哪些 Capability；
+- Capability 是否出现仍由 registry、当前 URL 和只读页面探测独立决定；
+- 引用缺失、能力损坏或页面证据不成立时，Template 仍可加载，普通 browser 能力仍可继续完成任务。
 
 ### 下一次改动的成功检查
 
-> 在真实页面让同一 Capability operation 分别成功和失败一次，`capability-experience.jsonl` 追加两条由运行时判定的记录，每条都含稳定 id、当次内容指纹、失败阶段和结果；失败详情同时出现在当前模型上下文，但不会自动注入下一次普通任务。
+> 调用一个引用 `aliexpress-sku-table` 的真实 Template：进入普通页面时该引用不会暴露专用工具；到达并探测 AliExpress SKU 页面后，registry 独立激活该 Capability，模型使用它完成一次只读表格操作；删除或写错引用后 Template 仍能正常加载并继续使用通用 browser 工具。
 
-这个检查通过以前，不开始 Capability 自动生成、市场或依赖解析。
+这个检查通过以前，不增加 Capability 自动激活捷径、依赖安装、版本约束或执行反馈设计。
 
 ## 完成后如何更新本页
 
