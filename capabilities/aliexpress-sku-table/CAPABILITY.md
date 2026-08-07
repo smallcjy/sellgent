@@ -1,6 +1,6 @@
 ---
 id: aliexpress-sku-table
-version: 1.1.0
+version: 1.2.0
 description: Read, enumerate, and fill the virtual SKU table on AliExpress CSP product publish pages.
 activation:
   urlPatterns:
@@ -39,7 +39,7 @@ operations:
       kind: page-program
       program: operations/enumerate.page.js
   - name: fill-text
-    effect: write
+    effect: composite-write
     progress: Fill text fields across the table
     tool:
       name: browser_table_fill_text
@@ -100,10 +100,19 @@ operations:
             items: { type: string }
           purpose: { type: string }
         additionalProperties: false
-    programs:
-      - operations/text.page.js
-      - operations/seek.page.js
-      - operations/scroll.page.js
+    runtime:
+      kind: windowed-text
+      scan: operations/scan.page.js
+      scroll: operations/scroll.page.js
+      seek: operations/seek.page.js
+      text: operations/text.page.js
+      input:
+        uniform:
+          retail: { column: retail, slots: 1 }
+          declared: { column: declared, slots: 1 }
+          stock: { column: stock, slots: 1 }
+          weight: { column: weight, slots: 1 }
+          package: { column: package, slots: 3 }
 verification:
   - operation: enumerate
     assertions:

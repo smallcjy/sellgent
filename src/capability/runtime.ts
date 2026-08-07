@@ -1,4 +1,5 @@
-import type { Channel, ChannelOutcome } from '../channel/channel.js';
+import type { Channel, ChannelOutcome, WindowedTextPlan } from '../channel/channel.js';
+import type { ApprovalCredential } from '../gate/credential.js';
 import {
   pageProgramEvidence,
   type CapabilityOperation,
@@ -22,8 +23,9 @@ export type CapabilityInvocationResult =
 
 /**
  * The only runtime allowed to turn an installed capability page program into a
- * browser evaluation. It has no write entry point: composite writes are added
- * separately behind the gate.
+ * browser evaluation. Composite writes expose preparation and application as
+ * separate methods, so the Gate is the only caller that can bridge them with
+ * a credential.
  */
 export class CapabilityRuntime {
   constructor(private readonly channel: Channel) {}
@@ -73,6 +75,36 @@ export class CapabilityRuntime {
       invocation.capability.program(invocation.operation.program),
       signal,
     );
+  }
+
+  /** Read every target required to create a stable composite-write manifest. */
+  async prepareCompositeWrite(
+    invocation: CapabilityInvocation,
+    signal?: AbortSignal,
+  ): Promise<{ ok: true; plan: WindowedTextPlan } | { ok: false; message: string }> {
+    if (
+      !invocation[INVOCATION]
+      || invocation.operation.effect !== 'composite-write'
+      || !invocation.operation.windowedText
+    ) {
+      return { ok: false, message: 'This capability operation is not a supported composite write.' };
+    }
+    return this.channel.prepareWindowedTextWrite(
+      invocation.capability,
+      invocation.operation.name,
+      invocation.operation.windowedText,
+      invocation.input,
+      signal,
+    );
+  }
+
+  /** Apply an already approved manifest and perform its artifact-defined readback. */
+  async applyCompositeWrite(
+    plan: WindowedTextPlan,
+    credential: ApprovalCredential,
+    signal?: AbortSignal,
+  ): Promise<ChannelOutcome> {
+    return this.channel.applyWindowedTextWrite(plan, credential, signal);
   }
 }
 

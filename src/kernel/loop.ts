@@ -12,7 +12,6 @@ import {
   BROWSER_TOOL_NAME,
   BROWSER_BATCH_TOOL_NAME,
   BROWSER_CHOOSE_TOOL_NAME,
-  BROWSER_TABLE_FILL_TEXT_TOOL_NAME,
   FINISH_TOOL_NAME,
   KNOWLEDGE_TOOL_NAME,
   CapabilityManager,
@@ -552,6 +551,28 @@ export class Kernel {
               );
               continue;
             }
+            if (resolved.invocation.operation.effect === 'composite-write') {
+              const { operation } = resolved.invocation;
+              const purpose = capabilityPurpose(resolved.invocation.input) || operation.progress;
+              const command = ['capability', capability.id, operation.name];
+              this.deps.ui.onProgress(purpose, command);
+              trajectory.steps.push(purpose);
+              const outcome = await this.deps.gate.requestCompositeWrite(resolved.invocation, purpose, signal);
+              if (outcome.kind === 'ran') trajectory.writes++;
+              if (outcome.kind === 'ran') this.capabilityManager.invalidate();
+              const ok = outcome.kind === 'ran' && (outcome.verdict == null || outcome.verdict.ok);
+              this.deps.ui.onProgressDone?.(ok);
+              await this.record({ command, purpose }, outcome, instruction, trajectory.knowledgeUsed);
+              session.addToolResult(
+                call.id,
+                outcome.kind === 'refused'
+                  ? outcome.message
+                  : [renderResult(outcome.result), outcome.verdict ? renderVerdict(outcome.verdict) : '']
+                    .filter(Boolean)
+                    .join('\n\n'),
+              );
+              continue;
+            }
           }
 
           if (call.name === FINISH_TOOL_NAME) {
@@ -599,34 +620,6 @@ export class Kernel {
               trajectory.knowledgeUsed.push(name);
             }
             session.addToolResult(call.id, loaded.text);
-            continue;
-          }
-
-          if (call.name === BROWSER_TABLE_FILL_TEXT_TOOL_NAME) {
-            const parsed = parseTableFillTextCall(call.rawArguments);
-            if (!parsed.ok) {
-              session.addToolResult(call.id, parsed.message);
-              continue;
-            }
-
-            const purpose = parsed.purpose || 'Fill text fields across the table';
-            const command = ['table-fill-text'];
-            this.deps.ui.onProgress(purpose, command);
-            trajectory.steps.push(purpose);
-            const outcome = await this.deps.gate.requestTableTextFill(parsed.spec, purpose, signal);
-            if (outcome.kind === 'ran') trajectory.writes++;
-            if (outcome.kind === 'ran') this.capabilityManager.invalidate();
-            const ok = outcome.kind === 'ran' && (outcome.verdict == null || outcome.verdict.ok);
-            this.deps.ui.onProgressDone?.(ok);
-            await this.record({ command, purpose }, outcome, instruction, trajectory.knowledgeUsed);
-            session.addToolResult(
-              call.id,
-              outcome.kind === 'refused'
-                ? outcome.message
-                : [renderResult(outcome.result), outcome.verdict ? renderVerdict(outcome.verdict) : '']
-                    .filter(Boolean)
-                    .join('\n\n'),
-            );
             continue;
           }
 
@@ -1259,142 +1252,11 @@ function parseKnowledgeCall(raw: string): string {
   }
 }
 
-type ParsedTableFillTextCall =
-  | {
-      ok: true;
-      spec: {
-        values?: { retail?: string; declared?: string; stock?: string; weight?: string; package?: string[] };
-        cells: Array<{ rowKey: string; columnKey: string; slot: number; value: string }>;
-        skipColumns: string[];
-      };
-      purpose?: string;
-    }
-  | { ok: false; message: string };
-
-function parseTableFillTextCall(raw: string): ParsedTableFillTextCall {
-  let args: unknown;
-  try {
-    args = JSON.parse(raw || '{}');
-  } catch {
-    return { ok: false, message: 'Those arguments were not valid JSON. Send them again.' };
-  }
-  if (!args || typeof args !== 'object' || Array.isArray(args)) {
-    return { ok: false, message: 'Table fill arguments must be an object.' };
-  }
-  const values = (args as { values?: unknown }).values;
-  if (values !== undefined && (!values || typeof values !== 'object' || Array.isArray(values))) {
-    return { ok: false, message: '"values" must be an object of uniform base-column values.' };
-  }
-  const record = (values ?? {}) as Record<string, unknown>;
-  const allowed = new Set(['retail', 'declared', 'stock', 'weight', 'package']);
-  const unknown = Object.keys(record).filter((key) => !allowed.has(key));
-  if (unknown.length > 0) {
-    return { ok: false, message: `Unsupported text-table value columns: ${unknown.join(', ')}.` };
-  }
-  const out: { retail?: string; declared?: string; stock?: string; weight?: string; package?: string[] } = {};
-  for (const key of ['retail', 'declared', 'stock', 'weight'] as const) {
-    if (record[key] === undefined) continue;
-    if (typeof record[key] !== 'string') {
-      return { ok: false, message: `values.${key} must be a string.` };
-    }
-    out[key] = record[key];
-  }
-  if (record.package !== undefined) {
-    if (!Array.isArray(record.package) || record.package.length === 0 || record.package.length > 3 ||
-      !record.package.every((value): value is string => typeof value === 'string')) {
-      return { ok: false, message: 'values.package must be an array of one to three strings.' };
-    }
-    out.package = record.package;
-  }
-  const rawCells = (args as { cells?: unknown }).cells;
-  if (rawCells !== undefined && !Array.isArray(rawCells)) {
-    return { ok: false, message: 'cells must be an array of exact semantic table-cell bindings.' };
-  }
-  const cells: Array<{ rowKey: string; columnKey: string; slot: number; value: string }> = [];
-  const seenCells = new Set<string>();
-  for (const [index, rawCell] of (rawCells ?? []).entries()) {
-    if (!rawCell || typeof rawCell !== 'object' || Array.isArray(rawCell)) {
-      return { ok: false, message: `cells[${index}] must be an object.` };
-    }
-    const cell = rawCell as Record<string, unknown>;
-    const extra = Object.keys(cell).filter((key) => !['rowKey', 'columnKey', 'slot', 'value'].includes(key));
-    if (extra.length > 0) return { ok: false, message: `Unsupported keys in cells[${index}]: ${extra.join(', ')}.` };
-    if (typeof cell.rowKey !== 'string' || !cell.rowKey.trim()) {
-      return { ok: false, message: `cells[${index}].rowKey must be a non-empty string from browser_table_scan.` };
-    }
-    if (typeof cell.columnKey !== 'string' || !cell.columnKey.trim()) {
-      return { ok: false, message: `cells[${index}].columnKey must be a non-empty string from browser_table_scan.` };
-    }
-    const slot = cell.slot === undefined ? 0 : cell.slot;
-    if (!Number.isInteger(slot) || (slot as number) < 0) {
-      return { ok: false, message: `cells[${index}].slot must be a non-negative integer.` };
-    }
-    if (typeof cell.value !== 'string') {
-      return { ok: false, message: `cells[${index}].value must be a string.` };
-    }
-    const id = `${cell.rowKey}\u0001${cell.columnKey}\u0001${slot}`;
-    if (seenCells.has(id)) {
-      return { ok: false, message: `Duplicate exact table cell in cells[${index}]: ${cell.rowKey} / ${cell.columnKey}[${(slot as number) + 1}].` };
-    }
-    seenCells.add(id);
-    cells.push({ rowKey: cell.rowKey, columnKey: cell.columnKey, slot: slot as number, value: cell.value });
-  }
-  const rawMatrix = (args as { matrix?: unknown }).matrix;
-  if (rawMatrix !== undefined) {
-    if (!rawMatrix || typeof rawMatrix !== 'object' || Array.isArray(rawMatrix)) {
-      return { ok: false, message: 'matrix must contain columnKeys and rows.' };
-    }
-    const matrix = rawMatrix as Record<string, unknown>;
-    const matrixExtra = Object.keys(matrix).filter((key) => !['columnKeys', 'rows'].includes(key));
-    if (matrixExtra.length > 0) return { ok: false, message: `Unsupported matrix keys: ${matrixExtra.join(', ')}.` };
-    if (!Array.isArray(matrix.columnKeys) || matrix.columnKeys.length === 0 ||
-      !matrix.columnKeys.every((value): value is string => typeof value === 'string' && !!value.trim())) {
-      return { ok: false, message: 'matrix.columnKeys must be a non-empty array of scanned column keys.' };
-    }
-    if (new Set(matrix.columnKeys).size !== matrix.columnKeys.length) {
-      return { ok: false, message: 'matrix.columnKeys must not contain duplicates.' };
-    }
-    if (!Array.isArray(matrix.rows) || matrix.rows.length === 0) {
-      return { ok: false, message: 'matrix.rows must be a non-empty array.' };
-    }
-    for (const [rowIndex, rawRow] of matrix.rows.entries()) {
-      if (!rawRow || typeof rawRow !== 'object' || Array.isArray(rawRow)) {
-        return { ok: false, message: `matrix.rows[${rowIndex}] must be an object.` };
-      }
-      const row = rawRow as Record<string, unknown>;
-      const rowExtra = Object.keys(row).filter((key) => !['rowKey', 'values'].includes(key));
-      if (rowExtra.length > 0) return { ok: false, message: `Unsupported keys in matrix.rows[${rowIndex}]: ${rowExtra.join(', ')}.` };
-      if (typeof row.rowKey !== 'string' || !row.rowKey.trim()) {
-        return { ok: false, message: `matrix.rows[${rowIndex}].rowKey must be a non-empty key from the table reader.` };
-      }
-      if (!Array.isArray(row.values) || row.values.length !== matrix.columnKeys.length ||
-        !row.values.every((value): value is string => typeof value === 'string')) {
-        return { ok: false, message: `matrix.rows[${rowIndex}].values must contain exactly ${matrix.columnKeys.length} strings.` };
-      }
-      for (let columnIndex = 0; columnIndex < matrix.columnKeys.length; columnIndex++) {
-        const columnKey = matrix.columnKeys[columnIndex]!;
-        const id = `${row.rowKey}\u0001${columnKey}\u00010`;
-        if (seenCells.has(id)) {
-          return { ok: false, message: `Duplicate exact table cell in matrix.rows[${rowIndex}]: ${row.rowKey} / ${columnKey}[1].` };
-        }
-        seenCells.add(id);
-        cells.push({ rowKey: row.rowKey, columnKey, slot: 0, value: row.values[columnIndex]! });
-      }
-    }
-  }
-  if (Object.keys(out).length === 0 && cells.length === 0) {
-    return { ok: false, message: 'Provide at least one uniform base value, exact cell, or exact matrix.' };
-  }
-  const skip = (args as { skipColumns?: unknown }).skipColumns;
-  if (skip !== undefined && (!Array.isArray(skip) || !skip.every((value): value is string => typeof value === 'string'))) {
-    return { ok: false, message: 'skipColumns must be an array of strings.' };
-  }
-  const purpose = (args as { purpose?: unknown }).purpose;
-  return {
-    ok: true,
-    spec: { ...(Object.keys(out).length > 0 ? { values: out } : {}), cells, skipColumns: skip ?? [] },
-    ...(typeof purpose === 'string' && purpose.trim() ? { purpose: purpose.trim() } : {}),
-  };
+/** Capability schemas own their inputs; the kernel recognizes only an optional purpose. */
+function capabilityPurpose(input: unknown): string {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return '';
+  const purpose = (input as { purpose?: unknown }).purpose;
+  return typeof purpose === 'string' && purpose.trim() ? purpose.trim() : '';
 }
 
 function parseFinish(raw: string): { outcome: 'done' | 'blocked'; summary: string } {

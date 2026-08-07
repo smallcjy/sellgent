@@ -50,8 +50,6 @@ export const BROWSER_BATCH_TOOL_NAME = 'browser_batch';
  * refs the model was relying on.
  */
 export const BROWSER_CHOOSE_TOOL_NAME = 'browser_choose';
-/** Fill supported text fields across every row of the current virtual table. */
-export const BROWSER_TABLE_FILL_TEXT_TOOL_NAME = 'browser_table_fill_text';
 /** Ends the turn with an answer for the user. */
 export const FINISH_TOOL_NAME = 'finish';
 /**
@@ -107,12 +105,11 @@ const ALL_TOOLS: ChatCompletionTool[] = [
     function: {
       name: BROWSER_BATCH_TOOL_NAME,
       description:
-        'Run multiple writes to stable, non-table controls with one approval. Pass an array ' +
+        'Run multiple writes to stable controls with one approval. Pass an array ' +
         'of commands formatted as in the `browser` tool. The user sees one card covering all ' +
         'writes. Only fill, type, select, clear, and upload can be batched; the first failure ' +
-        'stops the batch. Never use this for a table, data grid, SKU list, pricing matrix, or ' +
-        'virtualized rows — use the browser_table tools instead, even when those tools report ' +
-        'an unsupported control.',
+        'stops the batch. For a repeated or virtualized control surface, use an active page ' +
+        'capability when one is available instead of binding transient snapshot refs.',
       parameters: {
         type: 'object',
         properties: {

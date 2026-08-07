@@ -1,4 +1,5 @@
-import type { Channel, ChannelOutcome, TableTextFillSpec } from '../channel/channel.js';
+import type { Channel, ChannelOutcome } from '../channel/channel.js';
+import { CapabilityRuntime, type CapabilityInvocation } from '../capability/runtime.js';
 import { classify } from '../channel/verbs.js';
 import { parseRefMap, type Perception } from '../perception/perception.js';
 import type { RiskLevel } from '../logging/operationLog.js';
@@ -93,6 +94,7 @@ export class Gate {
   private readonly onBeforeAsk: () => void;
   private readonly onAutoApproved: (summary: string) => void;
   private readonly onCorrection: (correction: string, proposed: string) => void;
+  private readonly capabilityRuntime: CapabilityRuntime;
   /**
    * Mutable permission level, switchable at runtime via `/permission`.
    *
@@ -117,6 +119,7 @@ export class Gate {
     this.onBeforeAsk = deps.onBeforeAsk ?? (() => {});
     this.onAutoApproved = deps.onAutoApproved ?? (() => {});
     this.onCorrection = deps.onCorrection ?? (() => {});
+    this.capabilityRuntime = new CapabilityRuntime(deps.channel);
     this.permissionLevel = deps.permissionLevel;
   }
 
@@ -336,33 +339,29 @@ export class Gate {
   }
 
   /**
-   * Approve and execute one semantic text-only manifest for a virtual table.
+   * Gate a capability-owned manifest: preflight, card, fresh preflight,
+   * one-use credential, write, and independent readback.
    *
-   * Unlike ref batches, this is addressed by the table's own row key and
-   * header-derived column identity. The model never receives the transient DOM
-   * references that disappear as the virtual viewport scrolls.
+   * Capability code may describe how to locate its cells but cannot construct
+   * this credential or bypass the second preflight. The binding is an exact
+   * snapshot of the artifact identity, target set, before values, and page.
    */
-  async requestTableTextFill(
-    spec: TableTextFillSpec,
+  async requestCompositeWrite(
+    invocation: CapabilityInvocation,
     purpose: string | undefined,
     signal?: AbortSignal,
   ): Promise<ChannelOutcome> {
-    const prepared = await this.channel.prepareTableTextFill(spec, signal);
-    if (!prepared.ok) return { kind: 'refused', reason: 'table-preflight-failed', message: prepared.message };
+    const prepared = await this.capabilityRuntime.prepareCompositeWrite(invocation, signal);
+    if (!prepared.ok) return { kind: 'refused', reason: 'capability-preflight-failed', message: prepared.message };
 
-    const { plan } = prepared;
+    let plan = prepared.plan;
     if (plan.targets.length === 0) {
       const skipped = plan.skips.length ? ` ${plan.skips.length} requested cells were skipped without clicking.` : '';
       return { kind: 'refused', reason: 'no-supported-text-cells', message: `No writable text cells were found.${skipped}` };
     }
 
     const intents: WriteIntent[] = plan.targets.map((target) => {
-      const country = target.column.startsWith('country:') ? target.column.slice('country:'.length) : undefined;
-      const fieldLabel = country
-        ? `${country} country retail`
-        : target.column === 'package'
-          ? `package dimension ${target.slot + 1}`
-          : target.column;
+      const fieldLabel = target.slot === 0 ? target.column : `${target.column}[${target.slot + 1}]`;
       const sensitivity = classifySensitivity({
         verb: 'fill',
         args: ['fill', target.column, target.after],
@@ -383,7 +382,7 @@ export class Gate {
       intentional.length ? `Leaving these columns untouched without clicking: ${intentional.join(', ')}.` : '',
       plan.skips.length ? `${plan.skips.length} requested non-text, readonly, or ambiguous cells will also be skipped without clicking.` : '',
     ].filter(Boolean).join(' ');
-    const fullPurpose = [purpose?.trim() || `Fill text fields across ${plan.totalRows} table rows.`, skipNote]
+    const fullPurpose = [purpose?.trim() || invocation.operation.progress, skipNote]
       .filter(Boolean)
       .join(' ');
 
@@ -399,22 +398,30 @@ export class Gate {
         return {
           kind: 'refused',
           reason: 'not_approved',
-          message: 'The user did not approve this table manifest, so the page was not touched.',
+          message: 'The user did not approve this capability manifest, so the page was not touched.',
         };
       }
     } else {
-      this.onAutoApproved(`${plan.targets.length} text-table writes (auto-approved)`);
+      this.onAutoApproved(`${plan.targets.length} capability writes (auto-approved)`);
     }
 
-    // Page identity is checked once more after the card and then bound into the
-    // one credential. Channel.applyTableTextFill rejects a different manifest,
-    // page, reused credential, or a changed before value in any window.
+    // Recreate the whole manifest after the card. A matching URL is not enough:
+    // a virtual row, its old value, or the artifact identity may have changed.
+    const refreshed = await this.capabilityRuntime.prepareCompositeWrite(invocation, signal);
+    if (!refreshed.ok || refreshed.plan.binding !== plan.binding) {
+      return {
+        kind: 'refused',
+        reason: 'page-changed-after-approval',
+        message: 'The page or approved capability manifest changed after preflight. Nothing was written.',
+      };
+    }
+    plan = refreshed.plan;
     const pageDigest = await this.getPageDigest(signal);
     if (pageDigest !== plan.url) {
-      return { kind: 'refused', reason: 'page-changed-after-approval', message: 'The page changed after preflight. The table was not written.' };
+      return { kind: 'refused', reason: 'page-changed-after-approval', message: 'The page changed after preflight. Nothing was written.' };
     }
     const credential = createCredential({
-      target: `table-text-manifest:${plan.binding}`,
+      target: `capability-manifest:${plan.binding}`,
       columnVerified: true,
       pageDigest,
       before: plan.targets.map((target) => ({ row: target.row, column: target.column, slot: target.slot, value: target.before })),
@@ -423,7 +430,7 @@ export class Gate {
       permissionLevel: this.permissionLevel,
       sensitivity: anySensitive ? 'sensitive' : 'ordinary',
     });
-    return this.channel.applyTableTextFill(plan, credential, signal);
+    return this.capabilityRuntime.applyCompositeWrite(plan, credential, signal);
   }
 
   /**
@@ -631,7 +638,7 @@ export class Gate {
    * One model round-trip for what was four. The shape it replaces was measured
    * on a real run: `click` trigger → `snapshot` → `click` option → `snapshot`,
    * repeated per row, and `snapshot → click` alone averaged 23.0s across 72
-   * occurrences. Stage 8 of the AliExpress template is ten rows of exactly this.
+   * occurrences in one real repeated-control workflow.
    *
    * **Why this cannot be two model calls.** The option's ref does not exist
    * until the dropdown is open, so the model cannot name it in the same

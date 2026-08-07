@@ -8,7 +8,7 @@ import { getBaseDir } from '../env/baseDir.js';
 export type JsonPrimitive = null | boolean | number | string;
 export type JsonValue = JsonPrimitive | readonly JsonValue[] | { readonly [key: string]: JsonValue };
 type JsonObject = { readonly [key: string]: JsonValue };
-type CapabilityEffect = 'read' | 'write';
+type CapabilityEffect = 'read' | 'composite-write';
 
 export interface CapabilityTool {
   readonly name: string;
@@ -28,9 +28,19 @@ export interface CapabilityOperation {
   readonly effect: CapabilityEffect;
   /** A read operation is exactly one fixed page program. */
   readonly program?: string;
-  /** Temporary adapter programs for the pre-generic composite-write path. */
   readonly programs: readonly string[];
+  readonly windowedText?: WindowedTextRuntime;
   readonly progress: string;
+}
+
+/** Generic virtual-window text manifest protocol, with all DOM knowledge in the artifact. */
+export interface WindowedTextRuntime {
+  readonly kind: 'windowed-text';
+  readonly scan: string;
+  readonly scroll: string;
+  readonly seek: string;
+  readonly text: string;
+  readonly uniform: Readonly<Record<string, { readonly column: string; readonly slots: number }>>;
 }
 
 export interface CapabilityActivation {
@@ -160,6 +170,36 @@ function tool(value: unknown, field: string): CapabilityTool {
   };
 }
 
+function windowedTextRuntime(value: unknown, field: string): WindowedTextRuntime {
+  if (!isRecord(value) || requiredString(value.kind, `${field}.kind`) !== 'windowed-text') {
+    throw new Error(`Composite write capability operation must use ${field}.kind windowed-text.`);
+  }
+  const input = value.input;
+  if (!isRecord(input) || !isRecord(input.uniform)) {
+    throw new Error(`Capability frontmatter requires ${field}.input.uniform.`);
+  }
+  const uniform = Object.fromEntries(Object.entries(input.uniform).map(([name, raw]) => {
+    if (!isRecord(raw)) throw new Error(`${field}.input.uniform.${name} must be a mapping.`);
+    const slots = raw.slots;
+    if (!Number.isInteger(slots) || (slots as number) < 1) {
+      throw new Error(`${field}.input.uniform.${name}.slots must be a positive integer.`);
+    }
+    return [requiredString(name, `${field}.input.uniform key`), {
+      column: requiredString(raw.column, `${field}.input.uniform.${name}.column`),
+      slots: slots as number,
+    }];
+  }));
+  if (Object.keys(uniform).length === 0) throw new Error(`Capability frontmatter requires ${field}.input.uniform entries.`);
+  return {
+    kind: 'windowed-text',
+    scan: requiredString(value.scan, `${field}.scan`),
+    scroll: requiredString(value.scroll, `${field}.scroll`),
+    seek: requiredString(value.seek, `${field}.seek`),
+    text: requiredString(value.text, `${field}.text`),
+    uniform,
+  };
+}
+
 function parseFrontmatter(content: string): { frontmatter: CapabilityFrontmatter; prompt: string } {
   const match = /^---\r?\n([\s\S]+?)\r?\n---\r?\n?/.exec(content);
   if (!match) throw new Error('Capability must start with YAML frontmatter.');
@@ -184,8 +224,8 @@ function parseFrontmatter(content: string): { frontmatter: CapabilityFrontmatter
     if (names.has(name)) throw new Error(`Capability operation name is duplicated: ${name}.`);
     names.add(name);
     const effect = requiredString(rawOperation.effect, `operations[${index}].effect`);
-    if (effect !== 'read' && effect !== 'write') {
-      throw new Error(`Capability operation ${name} must declare read or write effect.`);
+    if (effect !== 'read' && effect !== 'composite-write') {
+      throw new Error(`Capability operation ${name} must declare read or composite-write effect.`);
     }
     const toolDefinition = tool(rawOperation.tool, `operations[${index}].tool`);
     if (tools.has(toolDefinition.name)) throw new Error(`Capability operation tool is duplicated: ${toolDefinition.name}.`);
@@ -199,14 +239,18 @@ function parseFrontmatter(content: string): { frontmatter: CapabilityFrontmatter
         return requiredString(runtime.program, `operations[${index}].runtime.program`);
       })()
       : undefined;
+    const writeRuntime = effect === 'composite-write'
+      ? windowedTextRuntime(runtime, `operations[${index}].runtime`)
+      : undefined;
     const programs: readonly string[] = effect === 'read'
       ? readProgram ? [readProgram] : (() => { throw new Error(`Read capability operation ${name} has no program.`); })()
-      : requiredStrings(rawOperation.programs, `operations[${index}].programs`);
+      : writeRuntime ? [writeRuntime.scan, writeRuntime.scroll, writeRuntime.seek, writeRuntime.text] : [];
     return {
       name,
       tool: toolDefinition,
       effect,
       ...(readProgram ? { program: readProgram } : {}),
+      ...(writeRuntime ? { windowedText: writeRuntime } : {}),
       programs,
       progress: requiredString(rawOperation.progress, `operations[${index}].progress`),
     };
@@ -661,9 +705,9 @@ here, and it does not change what you do.
 A refusal comes back as plain text saying what happened — the user declined, or
 they typed a correction instead. If there is a correction, act on it.
 
-### Batching non-table writes
+### Batching stable writes
 
-When you have **multiple values to fill in stable controls outside a table**, use
+When you have **multiple values to fill in stable controls**, use
 \`browser_batch\` to submit them with one approval. Only \`fill\`, \`type\`,
 \`select\`, \`clear\`, and \`upload\` can be batched — these are the verbs proven
 not to restructure the page mid-batch.
@@ -672,14 +716,14 @@ not to restructure the page mid-batch.
 - You just took a snapshot and have 5+ fields to fill.
 - The page is stable (no popups opening, no rows being added between writes).
 - Every target is a value-writing verb (fill/type/select/clear/upload).
-- None of the targets is a table or grid cell.
+- Every target remains stable while prior values are entered.
 
 **When NOT to batch:**
 - Any item is a \`click\` — clicking explores the page and reshuffles refs.
 - A popup or dropdown opens mid-batch — refs will renumber.
 - You are unsure whether the page will stay stable.
-- The target is any table, grid, SKU, inventory, or pricing cell. Do not batch
-  it; use a dedicated table capability only when the current page exposes one.
+- The target belongs to a repeated or virtualized control surface. Do not batch
+  it; use an active dedicated capability if the current page exposes one.
 
 **How to batch:**
 1. Take \`["snapshot", "-i"]\` once.
@@ -692,7 +736,7 @@ not to restructure the page mid-batch.
        ["fill", "@e23", "Value2"],
        ["fill", "@e24", "Value3"]
      ],
-     "purpose": "Fill product details for 3 SKUs"
+     "purpose": "Fill three product details"
    }
    \`\`\`
 4. Do NOT re-snapshot between batch items — the batch runs on the refs you
