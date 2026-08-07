@@ -46,6 +46,8 @@ export interface TemplateDistillInput {
    * templating after success instead of configuring before it.
    */
   knowledgeUsed?: readonly string[];
+  /** Capability ids recorded by the kernel when operations were dispatched. */
+  capabilitiesUsed?: readonly string[];
 }
 
 export type TemplateDistillResult =
@@ -192,7 +194,10 @@ What *is* worth recording from those lines is the page behaviour underneath:
 - Only one or two fields were filled, with no transformations
 - The "template" would just be "go to the URL and fill one field" — that's not worth templating
 
-Never include CSS selectors, XPath, element refs like @e5, or hardcoded data values. Use natural language throughout.`;
+Never include CSS selectors, XPath, element refs like @e5, or hardcoded data values. Use natural language throughout.
+
+Do not write a \`capabilities:\` frontmatter field. The runtime derives that field
+only from Capability operations it actually dispatched during the taught session.`;
 
 /**
  * Induce a template from a teaching session.
@@ -245,7 +250,7 @@ export async function distillTemplate(
     return { keep: false, reason: 'the template distiller could not be reached' };
   }
 
-  return parseTemplateVerdict(text, input.account, input.origin);
+  return parseTemplateVerdict(text, input.account, input.origin, input.capabilitiesUsed ?? []);
 }
 
 /**
@@ -258,6 +263,7 @@ function parseTemplateVerdict(
   raw: string,
   account: string,
   origin: string,
+  capabilitiesUsed: readonly string[],
 ): TemplateDistillResult {
   // Strip fenced block if present
   const json = raw.replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/, '').trim();
@@ -317,7 +323,7 @@ function parseTemplateVerdict(
   }
 
   // Fill in the actual account, origin, and timestamp in frontmatter
-  const filled = fillFrontmatter(markdown, account, origin);
+  const filled = fillFrontmatter(markdown, account, origin, capabilitiesUsed);
 
   // Read it back the way the store will. Everything above checks the document
   // the model produced; this checks the document we are about to save, through
@@ -348,9 +354,20 @@ function parseTemplateVerdict(
  * whatever it put there carries no information worth preserving. "The model's
  * formatting decides whether provenance lands" is now unexpressible.
  */
-function fillFrontmatter(markdown: string, account: string, origin: string): string {
+function fillFrontmatter(
+  markdown: string,
+  account: string,
+  origin: string,
+  capabilitiesUsed: readonly string[],
+): string {
   const now = new Date().toISOString();
-  const owned = [`account: ${account}`, `origin: ${origin}`, `capturedAt: ${now}`];
+  const capabilities = [...new Set(capabilitiesUsed.filter(Boolean))];
+  const owned = [
+    `account: ${account}`,
+    `origin: ${origin}`,
+    `capturedAt: ${now}`,
+    ...(capabilities.length > 0 ? ['capabilities:', ...capabilities.map((id) => `  - ${id}`)] : []),
+  ];
 
   const match = /^---\n([\s\S]*?)\n---/.exec(markdown);
   if (!match) {
@@ -359,10 +376,24 @@ function fillFrontmatter(markdown: string, account: string, origin: string): str
     return markdown;
   }
 
-  const kept = match[1]
-    .split('\n')
-    .filter((line) => !/^\s*(account|origin|capturedAt)\s*:/.test(line));
+  const kept = withoutOwnedFrontmatter(match[1].split('\n'));
 
   const block = ['---', ...kept, ...owned, '---'].join('\n');
   return block + markdown.slice(match[0].length);
+}
+
+function withoutOwnedFrontmatter(lines: readonly string[]): string[] {
+  const kept: string[] = [];
+  let skippingCapabilities = false;
+  for (const line of lines) {
+    if (/^\s*(account|origin|capturedAt)\s*:/.test(line)) continue;
+    if (/^\s*capabilities\s*:/.test(line)) {
+      skippingCapabilities = true;
+      continue;
+    }
+    if (skippingCapabilities && /^\s*-\s+/.test(line)) continue;
+    skippingCapabilities = false;
+    kept.push(line);
+  }
+  return kept;
 }

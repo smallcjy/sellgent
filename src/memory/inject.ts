@@ -221,6 +221,16 @@ export async function renderTemplate(
     '',
     body,
     '',
+    ...(template.meta.capabilities?.length
+      ? [
+        '**Page capabilities used when this task was taught:**',
+        '',
+        ...template.meta.capabilities.map((id) => `- ${id}`),
+        '',
+        'These are task hints, not commands. A capability can be used only after the current page independently proves it and its tools appear in this turn. If a listed capability is absent, damaged, or inactive, continue with the ordinary browser tools; never invent or name an unavailable tool.',
+        '',
+      ]
+      : []),
     'This template was explicitly invoked for this session. Follow it to complete the task, mapping the data above to the platform fields as described. Every write operation still requires confirmation — the template shortens navigation and explains field mappings, it does not bypass the gate.',
     '',
     'The data is written the way the user would say it, not in a fixed format — reading it is your job. The field mappings below name each input; find each one in what the user wrote. Where the data covers several items, the route applies to each of them in turn.',

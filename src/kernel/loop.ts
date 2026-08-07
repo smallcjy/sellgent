@@ -551,7 +551,10 @@ export class Kernel {
               await this.record({ command, purpose }, outcome, instruction, trajectory.knowledgeUsed);
               session.addToolResult(
                 call.id,
-                outcome.kind === 'refused' ? outcome.message : renderResult(outcome.result),
+                capabilityTranscriptResult(
+                  capability.id,
+                  outcome.kind === 'refused' ? outcome.message : renderResult(outcome.result),
+                ),
               );
               continue;
             }
@@ -569,11 +572,14 @@ export class Kernel {
               await this.record({ command, purpose }, outcome, instruction, trajectory.knowledgeUsed);
               session.addToolResult(
                 call.id,
-                outcome.kind === 'refused'
-                  ? outcome.message
-                  : [renderResult(outcome.result), outcome.verdict ? renderVerdict(outcome.verdict) : '']
-                    .filter(Boolean)
-                    .join('\n\n'),
+                capabilityTranscriptResult(
+                  capability.id,
+                  outcome.kind === 'refused'
+                    ? outcome.message
+                    : [renderResult(outcome.result), outcome.verdict ? renderVerdict(outcome.verdict) : '']
+                      .filter(Boolean)
+                      .join('\n\n'),
+                ),
               );
               continue;
             }
@@ -1276,6 +1282,12 @@ function parseFinish(raw: string): { outcome: 'done' | 'blocked'; summary: strin
   } catch {
     return { outcome: 'done', summary: 'The turn finished without a summary.' };
   }
+}
+
+/** Persist execution provenance with a tool result so later template distillation
+ * can recover the capability id without trusting model prose or tool names. */
+function capabilityTranscriptResult(capabilityId: string, content: string): string {
+  return `[sellgent-capability: ${capabilityId}]\n${content}`;
 }
 
 type ParsedBrowserBatchCall =

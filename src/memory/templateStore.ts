@@ -20,6 +20,8 @@ export interface TemplateMeta {
   account?: string;
   origin?: string;
   capturedAt?: string;
+  /** Stable ids of page capabilities this task actually used when taught. */
+  capabilities?: string[];
 }
 
 /**
@@ -302,7 +304,8 @@ export function parseFrontmatter(content: string): TemplateMeta | undefined {
   const lines = block.split('\n');
   const fields: Partial<TemplateMeta> = {};
 
-  for (const line of lines) {
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index]!;
     const colonIdx = line.indexOf(':');
     if (colonIdx === -1) continue;
     const key = line.slice(0, colonIdx).trim();
@@ -312,6 +315,17 @@ export function parseFrontmatter(content: string): TemplateMeta | undefined {
     if (key === 'account') fields.account = value;
     if (key === 'origin') fields.origin = value;
     if (key === 'capturedAt') fields.capturedAt = value;
+    if (key === 'capabilities') {
+      const ids: string[] = [];
+      if (value) ids.push(...capabilityIds(value));
+      while (index + 1 < lines.length) {
+        const item = /^\s*-\s+(.+?)\s*$/.exec(lines[index + 1]!);
+        if (!item) break;
+        ids.push(...capabilityIds(item[1]!));
+        index++;
+      }
+      if (ids.length > 0) fields.capabilities = [...new Set(ids)];
+    }
   }
 
   // Only the two fields that are actually read are required.
@@ -320,4 +334,8 @@ export function parseFrontmatter(content: string): TemplateMeta | undefined {
   }
 
   return fields as TemplateMeta;
+}
+
+function capabilityIds(value: string): string[] {
+  return value.replace(/^\[|\]$/g, '').split(',').map((id) => id.trim()).filter(Boolean);
 }

@@ -51,6 +51,8 @@ export interface CompressedTranscript {
   origin: string;
   /** Knowledge documents read during the session, in first-use order. */
   knowledgeUsed: string[];
+  /** Capability ids whose operations were actually dispatched in the session. */
+  capabilitiesUsed: string[];
   /** Turns dropped from the front to fit the budget. Zero when nothing was. */
   droppedTurns: number;
   /** Turns represented in `text`. */
@@ -111,6 +113,7 @@ export function compressTranscript(
     text: render(kept),
     origin: dominantOrigin(kept),
     knowledgeUsed: knowledgeRead(kept),
+    capabilitiesUsed: capabilityUse(kept),
     droppedTurns: start,
     turnCount: kept.length,
   };
@@ -171,7 +174,7 @@ function render(turns: readonly ChatCompletionMessageParam[][]): string {
  */
 function firstLine(content: unknown): string {
   if (typeof content !== 'string') return '';
-  const trimmed = content.trim();
+  const trimmed = content.replace(/^\[sellgent-capability:\s*[^\]\s]+\]\s*\n?/, '').trim();
   if (!trimmed) return '';
   if (trimmed.startsWith('--- AGENT_BROWSER_PAGE_CONTENT')) return '';
 
@@ -179,6 +182,23 @@ function firstLine(content: unknown): string {
   if (!first || NOISE.test(first)) return '';
 
   return first.length > RESULT_CHARS ? `${first.slice(0, RESULT_CHARS)}…` : first;
+}
+
+/** Capability provenance is written by the kernel at dispatch, not inferred from model text. */
+function capabilityUse(turns: readonly ChatCompletionMessageParam[][]): string[] {
+  const seen = new Set<string>();
+  const ids: string[] = [];
+  for (const turn of turns) {
+    for (const message of turn) {
+      if (message.role !== 'tool' || typeof message.content !== 'string') continue;
+      const match = /^\[sellgent-capability:\s*([^\]\s]+)\]/.exec(message.content);
+      const id = match?.[1];
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      ids.push(id);
+    }
+  }
+  return ids;
 }
 
 /**

@@ -754,6 +754,7 @@ export class Cli {
         account: this.account,
         origin: compressed.origin,
         knowledgeUsed: compressed.knowledgeUsed,
+        capabilitiesUsed: compressed.capabilitiesUsed,
       },
       this.llm,
       this.controller?.signal,
@@ -773,6 +774,9 @@ export class Cli {
     }
     if (compressed.knowledgeUsed.length > 0) {
       console.log(dim(`  knowledge: ${compressed.knowledgeUsed.join(', ')}`));
+    }
+    if (compressed.capabilitiesUsed.length > 0) {
+      console.log(dim(`  page capabilities: ${compressed.capabilitiesUsed.join(', ')}`));
     }
 
     const suggestedName = induced.suggestedName;
