@@ -33,3 +33,7 @@ vendor/agent-browser/target/
 # Python 编译缓存（vendored 脚本产物，非源码）
 __pycache__/
 *.pyc
+
+# ai
+.claude
+.codex

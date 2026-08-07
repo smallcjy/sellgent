@@ -6,7 +6,6 @@ import { Session } from '../agent/history.js';
 import type { Kernel, KernelUI } from '../kernel/loop.js';
 import { systemPrompt } from '../kernel/prompt.js';
 import type { PermissionLevel } from '../config/config.js';
-import { parsePermissionLevel } from '../config/config.js';
 import { resolveCtrlCAction, type CtrlCState } from '../agent/interrupt.js';
 import { bold, dim, cyan, green, gray, yellow, red, glyph } from './style.js';
 import { renderBanner } from './banner.js';
@@ -17,7 +16,6 @@ import type { MemoryStore } from '../memory/memoryStore.js';
 import type { TemplateStore } from '../memory/templateStore.js';
 import type { SessionStore } from '../session/sessionStore.js';
 import type { LlmClient } from '../llm/client.js';
-import { setEnv } from '../env/writter.js';
 
 /**
  * The terminal surface: one conversation, nothing else.
