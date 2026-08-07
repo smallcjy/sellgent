@@ -35,5 +35,5 @@ __pycache__/
 *.pyc
 
 # ai
-.claude
-.codex
+.claude/
+.codex/
