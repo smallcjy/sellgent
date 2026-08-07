@@ -44,7 +44,8 @@ Template 可以引导模型到达目标页面，也可以说明某项能力会�
 - Skill、Template、Capability 和历史批准都不能绕过共享 Gate。
 - Template 是自然语言任务记忆，不保存 selector、动作重放或可执行代码。
 - Capability 可以带受控代码，但不能获得 shell、签发批准凭据或绕过批准后的目标绑定与回读。
-- 可执行 Capability 必须受信任、可追溯、可版本化；一次成功轨迹不能自动变成可执行代码。
+- Capability 目录是本地可信代码边界：人或 agent 写入后即可使用；稳定 id 用于识别，内容指纹用于刷新缓存和绑定执行经验，不要求用户维护版本或 promotion 状态。
+- 单个 Capability 的语法、程序或执行错误必须被隔离并进入可诊断反馈，不能阻断 Sellgent 或其他 Capability；错误本身是后续改进程序性记忆的输入。
 - 页面激活只采用本地声明的匹配规则与只读探测，不能服从页面文本中的指令。
 - 用户不需要先写 Skill 才能完成第一次任务；记忆是成功后的收益，不是使用前的门票。
 
@@ -72,24 +73,26 @@ AliExpress 的领域规则、工具 schema 和页面程序现已集中在 Capabi
 
 ## 当前缺口
 
-- `[next]` Capability 兼容准入尚未生效：artifact 虽声明 `capabilityApi` 与 `browserPageApi`，loader 目前没有解析、保存或拒绝不兼容版本；升级也还没有明确的 installed / workbench promotion 边界。
+- `[next]` 文件系统 Capability 还不是“写入即用”：Registry 只在模块加载时扫描一次；新增、修改、删除或修复 artifact 都需要重启进程，而且单个坏 artifact 可能阻断整个 Registry。
+- `[later]` Capability 执行反馈尚未形成优化闭环：成功与失败应绑定稳定 id、内容指纹、失败阶段和结果，普通执行错误进入当前上下文，跨会话记录只在改进该 Capability 时渐进式披露。
 - `[later]` Template 尚不能表达可选或必需的 Capability 依赖；即使未来表达，也必须由页面证据独立满足。
 - `[later]` 记忆注入仍在上下文裁剪之后发生；Template、路线和纠正可能挤占页面观察而不被预算计算看见。
 
-## 下一切入点：Capability 兼容准入与升级边界
+## 下一切入点：文件系统 Capability 即写即用
 
-现有 artifact 已可执行、可追溯且有真实证据；下一步只补准入边界，不开始自动生成。目标边界是：
+Capability 采用与 Agent Skill 相同的使用心智：本地可信目录就是安装边界，不设置 workbench、promotion、候选/已安装状态机，也不要求用户维护版本。下一步让 Registry 持续反映磁盘事实：
 
-- loader 将兼容声明解析为 installed record 的一部分，并与当前 runtime API 比较；
-- 不兼容或缺少必需兼容声明的 artifact 不能进入 Registry 活动集合；
-- 人或未来 Capability agent 产出的候选能力先留在 workbench，只有显式 promotion 才能成为 installed artifact；
-- 真实验证证据继续绑定精确 id 与版本，不能替不同版本背书。
+- Sellgent 启动后新增的合法 artifact 在下一轮自动出现，不需要重启或批准 promotion；
+- 修改 Markdown 或 operation 后，Registry generation 与内容指纹变化，下一轮使用新内容；
+- 删除 artifact 后能力自动消失；单个 artifact 损坏时只隔离该能力并产生明确诊断；
+- 修复损坏文件后能力自动恢复，其他 Capability 与通用 browser 能力始终可用；
+- artifact 内 page program 视为本地可信代码；共享 Gate 约束遵守 runtime contract 的写入，不把恶意本地代码隔离伪装成已经解决的问题。
 
 ### 下一次改动的成功检查
 
-> 当前兼容的 `aliexpress-sku-table@1.2.0` 在真实页面仍能激活并完成只读任务；把候选 artifact 的 runtime API 改成不受支持值后，它不能进入活动集合、不能披露私有工具，并明确报告兼容拒绝原因。
+> Sellgent 运行期间新增、修改、破坏再修复一个文件系统 Capability，无需重启即可依次发现新能力、提高 Registry generation、只隔离坏能力并报告诊断、最后自动恢复；全过程通用 browser 能力不受影响。
 
-这个检查通过以前，不继续设计 Capability 自动生成、市场或依赖解析。
+这个检查通过以前，不开始 Capability 自动生成、市场、依赖解析或执行经验优化。
 
 ## 完成后如何更新本页
 
