@@ -1,5 +1,8 @@
+import { createHash } from 'node:crypto';
+import { mkdirSync } from 'node:fs';
 import { readFile, readdir, writeFile, mkdir, stat } from 'node:fs/promises';
-import { join, basename } from 'node:path';
+import { join, basename, dirname } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 
 /**
  * Task template metadata, extracted from frontmatter.
@@ -64,6 +67,27 @@ export interface KnowledgeDoc {
   body: string;
 }
 
+/** Outcome of a deterministic Markdown → SQLite knowledge synchronization. */
+export interface KnowledgeSyncResult {
+  documents: number;
+  chunks: number;
+  changedSources: number;
+  deletedSources: number;
+  generation: number;
+}
+
+interface IndexedKnowledgeSource {
+  id: string;
+  name: string;
+  relativePath: string;
+  source: string | null;
+  lastChanged: string;
+  contentHash: string;
+  status: 'ready' | 'error';
+  error: string | null;
+  body?: string;
+}
+
 /**
  * Template storage: reads and writes markdown files under
  * `memory/templates/<account>/`.
@@ -77,7 +101,50 @@ export interface KnowledgeDoc {
  * filename (without extension).
  */
 export class TemplateStore {
-  constructor(private readonly baseDir: string) {}
+  private readonly knowledgeDb: DatabaseSync | undefined;
+
+  constructor(private readonly baseDir: string, databasePath?: string) {
+    if (!databasePath) return;
+    mkdirSync(dirname(databasePath), { recursive: true });
+    this.knowledgeDb = new DatabaseSync(databasePath);
+    this.knowledgeDb.exec(`
+      PRAGMA foreign_keys = ON;
+
+      CREATE TABLE IF NOT EXISTS knowledge_documents (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE,
+        relative_path TEXT NOT NULL UNIQUE,
+        provenance_source TEXT,
+        last_changed TEXT NOT NULL,
+        content_hash TEXT NOT NULL,
+        index_status TEXT NOT NULL CHECK (index_status IN ('ready', 'error')),
+        index_error TEXT,
+        indexed_generation INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS knowledge_chunks (
+        id TEXT PRIMARY KEY,
+        document_id TEXT NOT NULL REFERENCES knowledge_documents(id) ON DELETE CASCADE,
+        ordinal INTEGER NOT NULL,
+        body TEXT NOT NULL,
+        index_text TEXT NOT NULL,
+        content_hash TEXT NOT NULL,
+        chunker_version TEXT NOT NULL,
+        token_count INTEGER NOT NULL,
+        UNIQUE(document_id, chunker_version, ordinal)
+      );
+
+      CREATE TABLE IF NOT EXISTS knowledge_index_state (
+        component TEXT PRIMARY KEY,
+        version TEXT NOT NULL,
+        generation INTEGER NOT NULL,
+        config_hash TEXT NOT NULL,
+        status TEXT NOT NULL,
+        index_error TEXT,
+        updated_at TEXT NOT NULL
+      );
+    `);
+  }
 
   /**
    * The directory holding one account's templates.
@@ -180,6 +247,31 @@ export class TemplateStore {
    * one that will refuse on load wastes a round to reach the same place.
    */
   async listKnowledge(): Promise<Array<Omit<KnowledgeDoc, 'body'>>> {
+    if (this.knowledgeDb) {
+      try {
+        await this.syncKnowledge();
+        return this.knowledgeDb
+          .prepare(
+            `SELECT name, provenance_source, last_changed
+             FROM knowledge_documents
+             WHERE index_status = 'ready'
+             ORDER BY name ASC`,
+          )
+          .all()
+          .map((row) => ({
+            name: stringColumn(row, 'name'),
+            source: stringColumn(row, 'provenance_source'),
+            lastChanged: stringColumn(row, 'last_changed'),
+          }));
+      } catch {
+        // A stale catalogue is not allowed to stop a browser task. The Markdown
+        // path remains the human-editable source of truth and safe fallback.
+      }
+    }
+    return this.listKnowledgeFromFiles();
+  }
+
+  private async listKnowledgeFromFiles(): Promise<Array<Omit<KnowledgeDoc, 'body'>>> {
     const dir = join(this.baseDir, 'knowledge');
     let files: string[];
     try {
@@ -208,32 +300,262 @@ export class TemplateStore {
    * cannot be relied on, so the invocation does not start.
    */
   async readKnowledge(name: string): Promise<KnowledgeDoc | undefined> {
+    if (this.knowledgeDb) {
+      try {
+        await this.syncKnowledge();
+      } catch {
+        // The source file remains readable even while its derived index is not.
+      }
+    }
     const filePath = join(this.baseDir, 'knowledge', `${name}.md`);
     try {
       const [content, stats] = await Promise.all([readFile(filePath, 'utf8'), stat(filePath)]);
-      const match = /^---\n([\s\S]+?)\n---/.exec(content);
-      if (!match) return undefined;
-
-      let source = '';
-      for (const line of match[1].split('\n')) {
-        const colonIdx = line.indexOf(':');
-        if (colonIdx === -1) continue;
-        if (line.slice(0, colonIdx).trim() === 'source') {
-          source = line.slice(colonIdx + 1).trim();
-        }
-      }
-      if (!source) return undefined;
-
-      return {
-        name,
-        source,
-        lastChanged: stats.mtime.toISOString().slice(0, 10),
-        body: content.slice(match[0].length).trim(),
-      };
+      return parseKnowledgeDocument(name, content, stats.mtime.toISOString().slice(0, 10));
     } catch {
       return undefined;
     }
   }
+
+  /**
+   * Synchronize human-editable Markdown into metadata and bootstrap chunks.
+   * A bootstrap chunk is deliberately one whole document: semantic chunking is
+   * R2 work, while this change proves updates and deletion are exact.
+   */
+  async syncKnowledge(): Promise<KnowledgeSyncResult> {
+    if (!this.knowledgeDb) {
+      const documents = await this.listKnowledgeFromFiles();
+      return { documents: documents.length, chunks: 0, changedSources: 0, deletedSources: 0, generation: 0 };
+    }
+
+    const sources = await this.readKnowledgeSources();
+    const existing = new Map(
+      this.knowledgeDb
+        .prepare(
+          `SELECT id, relative_path, provenance_source, last_changed, content_hash, index_status, index_error
+           FROM knowledge_documents`,
+        )
+        .all()
+        .map((row) => [stringColumn(row, 'relative_path'), row]),
+    );
+    const seen = new Set(sources.map((source) => source.relativePath));
+    const deleted = [...existing.keys()].filter((path) => !seen.has(path));
+    const changed = sources.filter((source) => {
+      const prior = existing.get(source.relativePath);
+      return (
+        !prior ||
+        stringColumn(prior, 'content_hash') !== source.contentHash ||
+        stringColumn(prior, 'index_status') !== source.status ||
+        nullableStringColumn(prior, 'provenance_source') !== source.source ||
+        stringColumn(prior, 'last_changed') !== source.lastChanged ||
+        nullableStringColumn(prior, 'index_error') !== source.error
+      );
+    });
+
+    const state = this.knowledgeDb
+      .prepare(`SELECT generation FROM knowledge_index_state WHERE component = 'knowledge-bootstrap'`)
+      .get();
+    const currentGeneration = state ? numberColumn(state, 'generation') : 0;
+    if (changed.length === 0 && deleted.length === 0) {
+      return this.syncResult(currentGeneration, 0, 0);
+    }
+
+    const generation = currentGeneration + 1;
+    this.transaction(() => {
+      for (const source of changed) this.writeKnowledgeSource(source, generation);
+      for (const relativePath of deleted) {
+        this.knowledgeDb!.prepare('DELETE FROM knowledge_documents WHERE relative_path = ?').run(relativePath);
+      }
+      this.knowledgeDb!
+        .prepare(
+          `INSERT INTO knowledge_index_state(component, version, generation, config_hash, status, index_error, updated_at)
+           VALUES ('knowledge-bootstrap', 'bootstrap-whole-v1', ?, ?, 'ready', NULL, ?)
+           ON CONFLICT(component) DO UPDATE SET
+             version = excluded.version,
+             generation = excluded.generation,
+             config_hash = excluded.config_hash,
+             status = excluded.status,
+             index_error = NULL,
+             updated_at = excluded.updated_at`,
+        )
+        .run(generation, hash('bootstrap-whole-v1'), new Date().toISOString());
+    });
+    return this.syncResult(generation, changed.length, deleted.length);
+  }
+
+  private async readKnowledgeSources(): Promise<IndexedKnowledgeSource[]> {
+    const dir = join(this.baseDir, 'knowledge');
+    let files: string[];
+    try {
+      files = (await readdir(dir)).filter((file) => file.endsWith('.md')).sort();
+    } catch {
+      return [];
+    }
+
+    const sources: IndexedKnowledgeSource[] = [];
+    for (const file of files) {
+      const name = file.slice(0, -3);
+      const relativePath = `knowledge/${file}`;
+      const id = hash(`knowledge:${relativePath}`);
+      try {
+        const [content, stats] = await Promise.all([readFile(join(dir, file), 'utf8'), stat(join(dir, file))]);
+        const lastChanged = stats.mtime.toISOString().slice(0, 10);
+        const doc = parseKnowledgeDocument(name, content, lastChanged);
+        if (!doc) {
+          sources.push({
+            id,
+            name,
+            relativePath,
+            source: null,
+            lastChanged,
+            contentHash: hash(content),
+            status: 'error',
+            error: 'Knowledge frontmatter must contain source.',
+          });
+          continue;
+        }
+        sources.push({
+          id,
+          name,
+          relativePath,
+          source: doc.source,
+          lastChanged,
+          contentHash: hash(content),
+          status: 'ready',
+          error: null,
+          body: doc.body,
+        });
+      } catch (error) {
+        sources.push({
+          id,
+          name,
+          relativePath,
+          source: null,
+          lastChanged: new Date().toISOString().slice(0, 10),
+          contentHash: '',
+          status: 'error',
+          error: error instanceof Error ? error.message : 'Knowledge document could not be read.',
+        });
+      }
+    }
+    return sources;
+  }
+
+  private writeKnowledgeSource(source: IndexedKnowledgeSource, generation: number): void {
+    this.knowledgeDb!
+      .prepare(
+        `INSERT INTO knowledge_documents(
+          id, name, relative_path, provenance_source, last_changed, content_hash,
+          index_status, index_error, indexed_generation
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(relative_path) DO UPDATE SET
+          name = excluded.name,
+          provenance_source = excluded.provenance_source,
+          last_changed = excluded.last_changed,
+          content_hash = excluded.content_hash,
+          index_status = excluded.index_status,
+          index_error = excluded.index_error,
+          indexed_generation = excluded.indexed_generation`,
+      )
+      .run(
+        source.id,
+        source.name,
+        source.relativePath,
+        source.source,
+        source.lastChanged,
+        source.contentHash,
+        source.status,
+        source.error,
+        generation,
+      );
+
+    // An invalid source must not retain a previous valid chunk. That would make
+    // a user-visible Markdown error silently recall old content.
+    this.knowledgeDb!.prepare('DELETE FROM knowledge_chunks WHERE document_id = ?').run(source.id);
+    if (source.status !== 'ready' || source.body === undefined) return;
+
+    const chunkerVersion = 'bootstrap-whole-v1';
+    this.knowledgeDb!
+      .prepare(
+        `INSERT INTO knowledge_chunks(
+          id, document_id, ordinal, body, index_text, content_hash, chunker_version, token_count
+        ) VALUES (?, ?, 0, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        hash(`${source.id}:${chunkerVersion}:0`),
+        source.id,
+        source.body,
+        source.body,
+        hash(source.body),
+        chunkerVersion,
+        Math.ceil(source.body.length / 4),
+      );
+  }
+
+  private syncResult(generation: number, changedSources: number, deletedSources: number): KnowledgeSyncResult {
+    const documents = numberColumn(
+      this.knowledgeDb!.prepare(`SELECT count(*) AS count FROM knowledge_documents WHERE index_status = 'ready'`).get()!,
+      'count',
+    );
+    const chunks = numberColumn(
+      this.knowledgeDb!.prepare('SELECT count(*) AS count FROM knowledge_chunks').get()!,
+      'count',
+    );
+    return { documents, chunks, changedSources, deletedSources, generation };
+  }
+
+  private transaction<T>(operation: () => T): T {
+    this.knowledgeDb!.exec('BEGIN IMMEDIATE');
+    try {
+      const result = operation();
+      this.knowledgeDb!.exec('COMMIT');
+      return result;
+    } catch (error) {
+      this.knowledgeDb!.exec('ROLLBACK');
+      throw error;
+    }
+  }
+}
+
+/** Stable identifiers and content fingerprints for derived SQLite rows. */
+function hash(value: string): string {
+  return createHash('sha256').update(value).digest('hex');
+}
+
+/** Parse the only knowledge frontmatter field the runtime depends on. */
+function parseKnowledgeDocument(name: string, content: string, lastChanged: string): KnowledgeDoc | undefined {
+  const match = /^---\n([\s\S]+?)\n---/.exec(content);
+  if (!match) return undefined;
+
+  let source = '';
+  for (const line of match[1].split('\n')) {
+    const colonIdx = line.indexOf(':');
+    if (colonIdx === -1) continue;
+    if (line.slice(0, colonIdx).trim() === 'source') {
+      source = line.slice(colonIdx + 1).trim();
+    }
+  }
+  if (!source) return undefined;
+  return { name, source, lastChanged, body: content.slice(match[0].length).trim() };
+}
+
+function stringColumn(row: Record<string, unknown>, name: string): string {
+  const value = row[name];
+  if (typeof value !== 'string') throw new Error(`SQLite knowledge row is missing ${name}.`);
+  return value;
+}
+
+function nullableStringColumn(row: Record<string, unknown>, name: string): string | null {
+  const value = row[name];
+  return typeof value === 'string' ? value : null;
+}
+
+function numberColumn(row: Record<string, unknown>, name: string): number {
+  const value = row[name];
+  const number = typeof value === 'bigint' ? Number(value) : value;
+  if (typeof number !== 'number' || !Number.isFinite(number)) {
+    throw new Error(`SQLite knowledge row is missing ${name}.`);
+  }
+  return number;
 }
 
 /**
