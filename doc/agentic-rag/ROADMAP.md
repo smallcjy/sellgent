@@ -72,15 +72,17 @@
 
 完成条件：相同任务能够重复运行并产出当前检索基线，且每次失败可以定位到上述一个阶段。
 
-### R1 — 可索引的持久化边界 `[pending]`
+### R1 — 可索引的持久化边界 `[active]`
 
-- 用本地可查询存储承载 memory metadata、knowledge metadata、chunks 和索引版本；保留 `MemoryStore`/`MemoryPort` 的窄边界。
-- 为正文维护稳定 id、content hash、source、lastChanged、origin、account、kind 和索引状态。
-- embedding 记录 provider/model/dimensions/version；模型变化时可重建，不把向量当作唯一事实来源。
-- 写入、更新、删除和重建具备幂等性；原始 Markdown 仍是 knowledge 的人类可编辑事实来源。
-- 为现有 JSONL 和 Markdown 提供可重复迁移/重建路径，不静默丢失内容。
+- `[done]` SQLite 已承载 runtime memory、knowledge metadata、bootstrap chunks 和版本化派生索引；`MemoryStore`/`MemoryPort` 保持窄边界。
+- `[done]` Markdown knowledge 维护稳定 id、content hash、source、lastChanged、索引状态；原始 Markdown 仍是人类可编辑事实来源。
+- `[done]` `retrieval_index_state` 为来源 metadata 与 knowledge chunks 保存 format version、config/source digest、generation 与状态；完整性不匹配时从 Markdown 幂等重建。
+- `[done]` embedding 记录 provider/model/dimensions/version/normalization 与 chunk content hash；模型切换使旧向量不可用，来源删除级联删除向量。
+- `[done]` JSONL→SQLite 与 Markdown→metadata/chunks 可重复迁移；知识来源修改或删除只更新对应记录，重启保持稳定。
+- `[pending]` 补齐 `memory_entries` 的行级 `content_hash`、来源/迁移谱系和 `index_status`，让 memory 与 knowledge 的检索前 metadata 合同一致。
+- `[pending]` 为已有 SQLite memory 文件加入上述字段的无损 schema migration，并以 R0 3,000 条 corpus 验证升级后记录数、scope 和 recall 顺序不变。
 
-完成条件：重启后检索结果不变；修改或删除一份来源后，只更新对应索引项，旧内容不再被召回。
+完成条件：memory 与 knowledge 都具备完整、可查询、版本明确的 metadata；重启后结果不变；修改或删除一份来源后只更新对应索引项，旧内容不再被召回。
 
 ### R2 — Knowledge ingestion 与 contextual chunking `[pending]`
 
