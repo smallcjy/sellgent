@@ -66,7 +66,7 @@
 - `[done]` `MEMORY_DIR` 统一隔离 JSONL memory、knowledge 和 templates；R0 语料不再与日常记忆共用根目录。
 - `[done]` `trace-r0-corpus.ts` 以固定 seed 构造 Shopify R0 corpus：3,000 条 memory、300 份 knowledge、5 个 Shopify 官方来源锚点，以及 scope、冲突、旧版本和负查询 manifest。
 - `[done]` 准备接近目标规模的账户记忆和知识文档，并保留真实来源、作用域和冲突样本。
-- 从受影响的真实浏览器任务中确定查询和期望证据；同时加入“应该返回空”的负样本。
+- `[done]` 从真实 Shopify 产品页只读任务确定查询和期望证据：页面标题、主标题及“导出 / 导入 / 更多操作 / 添加产品 / 搜索和筛选”；保留“员工 PTO 政策”应返回空的负样本。
 - 记录当前实现的候选、注入内容、token、rounds 和任务结果。
 - 把检索失败区分为 indexing、recall、ranking、utilization、freshness 和 scope，而不是全部归入最终任务失败。
 

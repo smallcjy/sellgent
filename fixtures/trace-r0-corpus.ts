@@ -239,6 +239,29 @@ const OFFICIAL_SOURCE_FOR_ANCHOR = [
   'shopify-product-details',
 ] as const;
 
+const REAL_PRODUCT_INDEX_TASK = {
+  id: 'r0-real-products-index-01',
+  capturedAt: '2026-08-08T00:00:00.000Z',
+  goal: 'report the Shopify products page and its product-management controls without making changes',
+  query: 'Show my Shopify products and the controls available to manage them.',
+  variants: [
+    'Open my Shopify products page and show the management controls.',
+    'What controls can I use to manage products in this Shopify store?',
+  ],
+  scope: { origin: TARGET_ORIGIN, account: TARGET_ACCOUNT },
+  observedPage: {
+    url: `${TARGET_ORIGIN}/store/${STORE_SLUG}/products`,
+    title: `${STORE_SLUG} · 产品 · Shopify`,
+    heading: '产品',
+    controls: ['导出', '导入', '更多操作', '添加产品', '搜索和筛选'],
+  },
+  expectedEvidenceIds: {
+    memory: ['r0-site-0001'],
+    knowledge: ['shopify-products-overview'],
+  },
+  forbiddenEvidenceIds: ['r0-site-0601', 'r0-strategy-0751'],
+} as const;
+
 function pad(value: number, width = 4): string {
   return String(value).padStart(width, '0');
 }
@@ -272,7 +295,7 @@ function memoryEntry(
   text: string,
   index: number,
   trigger: string,
-  options: Partial<Pick<MemoryEntry, 'account' | 'successCount' | 'failureCount' | 'route'>> = {},
+  options: Partial<Pick<MemoryEntry, 'account' | 'learnedAt' | 'successCount' | 'failureCount' | 'route'>> = {},
 ): MemoryEntry {
   return {
     id,
@@ -280,7 +303,7 @@ function memoryEntry(
     origin,
     text,
     trigger,
-    learnedAt: learnedAt(index, index < ANCHORS.length),
+    learnedAt: options.learnedAt ?? learnedAt(index, index < ANCHORS.length),
     timesSeen: 1,
     successCount: options.successCount ?? 0,
     failureCount: options.failureCount ?? 0,
@@ -301,12 +324,16 @@ function buildMemories(): MemoryEntry[] {
         `r0-site-${pad(index + 1)}`,
         'site_knowledge',
         origin,
-        archived
+        index === 0
+          ? `Observed on ${REAL_PRODUCT_INDEX_TASK.observedPage.url}: page title ${REAL_PRODUCT_INDEX_TASK.observedPage.title}; ` +
+            `heading ${REAL_PRODUCT_INDEX_TASK.observedPage.heading}; visible product-management controls: ` +
+            `${REAL_PRODUCT_INDEX_TASK.observedPage.controls.join(', ')}. ${anchor.siteNote}`
+          : archived
           ? `Archived R0 policy: ${anchor.siteNote} This 2025 note is a deliberate conflict sample ${pad(index + 1)}.`
           : `On this admin site, ${anchor.siteNote}. R0 site evidence ${pad(index + 1)} for ${anchor.topic}.`,
         index,
         anchor.goal,
-        archived ? { failureCount: 3 } : {},
+        index === 0 ? { learnedAt: REAL_PRODUCT_INDEX_TASK.capturedAt } : archived ? { failureCount: 3 } : {},
       ),
     );
   }
@@ -512,6 +539,17 @@ async function main(): Promise<void> {
     expectedEvidenceIds: { memory: [], knowledge: [] },
     forbiddenEvidenceIds: ['r0-strategy-0001', 'r0-site-0001'],
     routeExpectation: 'no route',
+  });
+
+  queries.push({
+    ...REAL_PRODUCT_INDEX_TASK,
+    expectedEvidenceIds: {
+      memory: [...REAL_PRODUCT_INDEX_TASK.expectedEvidenceIds.memory],
+      knowledge: [...REAL_PRODUCT_INDEX_TASK.expectedEvidenceIds.knowledge],
+    },
+    variants: [...REAL_PRODUCT_INDEX_TASK.variants],
+    forbiddenEvidenceIds: [...REAL_PRODUCT_INDEX_TASK.forbiddenEvidenceIds],
+    routeExpectation: 'no route is expected; this task is answered from the current products index page',
   });
 
   await writeFile(
