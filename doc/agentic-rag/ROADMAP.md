@@ -61,14 +61,14 @@
 
 ## 路线
 
-### R0 — 规模化基线与可诊断输出 `[active]`
+### R0 — 规模化基线与可诊断输出 `[done]`
 
 - `[done]` `MEMORY_DIR` 统一隔离 JSONL memory、knowledge 和 templates；R0 语料不再与日常记忆共用根目录。
 - `[done]` `trace-r0-corpus.ts` 以固定 seed 构造 Shopify R0 corpus：3,000 条 memory、300 份 knowledge、5 个 Shopify 官方来源锚点，以及 scope、冲突、旧版本和负查询 manifest。
 - `[done]` 准备接近目标规模的账户记忆和知识文档，并保留真实来源、作用域和冲突样本。
 - `[done]` 从真实 Shopify 产品页只读任务确定查询和期望证据：页面标题、主标题及“导出 / 导入 / 更多操作 / 添加产品 / 搜索和筛选”；保留“员工 PTO 政策”应返回空的负样本。
-- 记录当前实现的候选、注入内容、token、rounds 和任务结果。
-- 把检索失败区分为 indexing、recall、ranking、utilization、freshness 和 scope，而不是全部归入最终任务失败。
+- `[done]` `trace-r0-observability.ts` 将当前实现的候选、实际注入文本、token 估算、真实任务 rounds 与结果写入忽略的 `memory/r0/r0-observability.json`。
+- `[done]` 报告把问题区分为 indexing、recall、ranking、utilization、freshness 和 scope；当前基线已暴露 newest-first top-8 的 ranking 问题与负查询的 recall 问题。
 
 完成条件：相同任务能够重复运行并产出当前检索基线，且每次失败可以定位到上述一个阶段。
 
