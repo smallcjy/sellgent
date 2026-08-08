@@ -70,7 +70,7 @@ async function main(): Promise<void> {
   const memoryStore = new SqliteMemoryStore(config.memoryDbFile);
   await migrateJsonlMemoryStore(config.memoryFile, memoryStore);
   const templateStore = new TemplateStore(config.memoryDir, config.memoryDbFile);
-  await templateStore.syncKnowledge();
+  await templateStore.ensureDerivedIndexes();
   const cli = new Cli(
     config.ctrlCExitWindowMs,
     config.session.inputHistoryFile,
