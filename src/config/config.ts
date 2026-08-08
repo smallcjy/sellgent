@@ -31,6 +31,8 @@ export interface Config {
   memoryDir: string;
   /** Cross-session memory file (JSONL). Separate from sessions and the audit log. */
   memoryFile: string;
+  /** Queryable local memory database. JSONL is imported here once, then retained only as migration input. */
+  memoryDbFile: string;
   /** Ctrl+C 双击退出窗口（毫秒）。空闲态窗口内再次 Ctrl+C 视为安全退出。 */
   ctrlCExitWindowMs: number;
   /** 管控契约层配置。硬门无禁用开关。 */
@@ -221,6 +223,7 @@ export function loadConfig(): Config {
     logFile: process.env.LOG_FILE ?? join(getBaseDir(), 'logs', 'operations.jsonl'),
     memoryDir,
     memoryFile: process.env.MEMORY_FILE ?? join(memoryDir, 'memories.jsonl'),
+    memoryDbFile: process.env.MEMORY_DB_FILE ?? join(memoryDir, 'memory.sqlite'),
     ctrlCExitWindowMs: numberEnv('CTRL_C_EXIT_WINDOW_MS', 1000),
     gate: {
       priceDropHighPct: numberEnv('GATE_PRICE_DROP_HIGH_PCT', 0.5),
