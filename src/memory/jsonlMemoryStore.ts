@@ -198,6 +198,18 @@ export interface JsonlMigrationResult {
   skipped: boolean;
 }
 
+interface MemoryLineage {
+  kind: 'runtime' | 'jsonl' | 'legacy';
+  source: string;
+  contentHash?: string;
+  importedAt?: string;
+}
+
+const RUNTIME_MEMORY_LINEAGE: MemoryLineage = {
+  kind: 'runtime',
+  source: 'runtime://memory-store',
+};
+
 /**
  * Local SQLite implementation of the memory store.
  *
@@ -226,6 +238,13 @@ export class SqliteMemoryStore implements MemoryStore {
         account TEXT,
         text TEXT NOT NULL CHECK (trim(text) <> ''),
         trigger TEXT,
+        content_hash TEXT NOT NULL,
+        provenance_kind TEXT NOT NULL CHECK (provenance_kind IN ('runtime', 'jsonl', 'legacy')),
+        provenance_source TEXT NOT NULL,
+        provenance_content_hash TEXT,
+        provenance_imported_at TEXT,
+        index_status TEXT NOT NULL CHECK (index_status IN ('ready', 'error')),
+        index_error TEXT,
         learned_at TEXT NOT NULL,
         times_seen INTEGER NOT NULL CHECK (times_seen >= 1),
         success_count INTEGER NOT NULL CHECK (success_count >= 0),
@@ -254,6 +273,14 @@ export class SqliteMemoryStore implements MemoryStore {
         imported_at TEXT NOT NULL
       );
     `);
+    this.ensureColumn('memory_entries', 'content_hash', "TEXT NOT NULL DEFAULT ''");
+    this.ensureColumn('memory_entries', 'provenance_kind', "TEXT NOT NULL DEFAULT 'legacy'");
+    this.ensureColumn('memory_entries', 'provenance_source', "TEXT NOT NULL DEFAULT 'legacy://sqlite'");
+    this.ensureColumn('memory_entries', 'provenance_content_hash', 'TEXT');
+    this.ensureColumn('memory_entries', 'provenance_imported_at', 'TEXT');
+    this.ensureColumn('memory_entries', 'index_status', "TEXT NOT NULL DEFAULT 'ready'");
+    this.ensureColumn('memory_entries', 'index_error', 'TEXT');
+    this.backfillMemoryMetadata();
   }
 
   async remember(entry: NewMemoryEntry): Promise<void> {
@@ -287,6 +314,7 @@ export class SqliteMemoryStore implements MemoryStore {
             now,
             duplicate.id,
           );
+        this.refreshMemoryMetadata(duplicate.id);
         return;
       }
 
@@ -314,6 +342,7 @@ export class SqliteMemoryStore implements MemoryStore {
              WHERE id = ?`,
           )
           .run(sibling.timesSeen + 1, now, sibling.id);
+        this.refreshMemoryMetadata(sibling.id);
         return;
       }
 
@@ -336,6 +365,7 @@ export class SqliteMemoryStore implements MemoryStore {
     return this.read(
       `SELECT * FROM memory_entries
        WHERE origin = ?
+         AND index_status = 'ready'
          AND kind <> 'route'
          AND (kind = 'site_knowledge' OR (? IS NOT NULL AND account = ?))
          AND (
@@ -356,6 +386,7 @@ export class SqliteMemoryStore implements MemoryStore {
     return this.read(
       `SELECT * FROM memory_entries
        WHERE origin = ?
+         AND index_status = 'ready'
          AND kind = 'route'
          AND account = ?
          AND (
@@ -405,17 +436,26 @@ export class SqliteMemoryStore implements MemoryStore {
       .prepare('SELECT content_hash FROM memory_imports WHERE source_path = ?')
       .get(sourcePath);
     if (prior?.content_hash === contentHash) {
+      this.adoptLegacyJsonlLineage(sourcePath, contentHash, entries);
       return { sourcePresent: true, imported: 0, existing: 0, skipped: true };
     }
 
     return this.transaction(() => {
       let imported = 0;
       let existing = 0;
+      const importedAt = new Date().toISOString();
+      const lineage: MemoryLineage = {
+        kind: 'jsonl',
+        source: sourcePath,
+        contentHash,
+        importedAt,
+      };
       for (const entry of entries) {
-        const result = this.insert(entry, true);
+        const result = this.insert(entry, true, lineage);
         if (Number(result.changes) > 0) imported++;
         else existing++;
       }
+      this.adoptLegacyJsonlLineage(sourcePath, contentHash, entries);
       this.db
         .prepare(
           `INSERT INTO memory_imports(source_path, content_hash, imported_at)
@@ -424,19 +464,21 @@ export class SqliteMemoryStore implements MemoryStore {
              content_hash = excluded.content_hash,
              imported_at = excluded.imported_at`,
         )
-        .run(sourcePath, contentHash, new Date().toISOString());
+        .run(sourcePath, contentHash, importedAt);
       return { sourcePresent: true, imported, existing, skipped: false };
     });
   }
 
-  private insert(entry: MemoryEntry, ignoreConflict = false) {
+  private insert(entry: MemoryEntry, ignoreConflict = false, lineage = RUNTIME_MEMORY_LINEAGE) {
     const route = entry.route;
     return this.db
       .prepare(
         `INSERT ${ignoreConflict ? 'OR IGNORE ' : ''}INTO memory_entries(
-          id, kind, origin, account, text, trigger, learned_at, times_seen,
+          id, kind, origin, account, text, trigger, content_hash,
+          provenance_kind, provenance_source, provenance_content_hash, provenance_imported_at,
+          index_status, index_error, learned_at, times_seen,
           success_count, failure_count, route_goal, route_path, route_landmarks, route_captured_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ready', NULL, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         entry.id,
@@ -445,6 +487,11 @@ export class SqliteMemoryStore implements MemoryStore {
         entry.account ?? null,
         entry.text,
         entry.trigger ?? null,
+        memoryContentHash(entry),
+        lineage.kind,
+        lineage.source,
+        lineage.contentHash ?? null,
+        lineage.importedAt ?? null,
         entry.learnedAt,
         entry.timesSeen,
         entry.successCount,
@@ -454,6 +501,79 @@ export class SqliteMemoryStore implements MemoryStore {
         route ? JSON.stringify(route.landmarks) : null,
         route?.capturedAt ?? null,
       );
+  }
+
+  /** Fill metadata added after the initial SQLite cutover without rewriting records. */
+  private backfillMemoryMetadata(): void {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM memory_entries
+         WHERE content_hash = '' OR provenance_kind = '' OR provenance_source = '' OR index_status = ''`,
+      )
+      .all();
+    if (rows.length === 0) return;
+    this.transaction(() => {
+      for (const row of rows) {
+        const id = stringField(row, 'id');
+        try {
+          const entry = this.toEntry(row);
+          this.db
+            .prepare(
+              `UPDATE memory_entries SET
+                 content_hash = ?,
+                 provenance_kind = CASE WHEN provenance_kind = '' THEN 'legacy' ELSE provenance_kind END,
+                 provenance_source = CASE WHEN provenance_source = '' THEN 'legacy://sqlite' ELSE provenance_source END,
+                 index_status = 'ready',
+                 index_error = NULL
+               WHERE id = ?`,
+            )
+            .run(memoryContentHash(entry), id);
+        } catch (error) {
+          this.db
+            .prepare(`UPDATE memory_entries SET index_status = 'error', index_error = ? WHERE id = ?`)
+            .run(error instanceof Error ? error.message : 'Memory metadata could not be reconstructed.', id);
+        }
+      }
+    });
+  }
+
+  private adoptLegacyJsonlLineage(
+    sourcePath: string,
+    contentHash: string,
+    entries: readonly MemoryEntry[],
+  ): void {
+    if (entries.length === 0) return;
+    const importedAt = new Date().toISOString();
+    const update = this.db.prepare(
+      `UPDATE memory_entries SET
+         provenance_kind = 'jsonl',
+         provenance_source = ?,
+         provenance_content_hash = ?,
+         provenance_imported_at = ?
+       WHERE id = ? AND provenance_kind = 'legacy'`,
+    );
+    for (const entry of entries) update.run(sourcePath, contentHash, importedAt, entry.id);
+  }
+
+  private refreshMemoryMetadata(id: string): void {
+    const row = this.db.prepare('SELECT * FROM memory_entries WHERE id = ?').get(id);
+    if (!row) return;
+    try {
+      const entry = this.toEntry(row);
+      this.db
+        .prepare(`UPDATE memory_entries SET content_hash = ?, index_status = 'ready', index_error = NULL WHERE id = ?`)
+        .run(memoryContentHash(entry), id);
+    } catch (error) {
+      this.db
+        .prepare(`UPDATE memory_entries SET index_status = 'error', index_error = ? WHERE id = ?`)
+        .run(error instanceof Error ? error.message : 'Memory metadata could not be refreshed.', id);
+    }
+  }
+
+  private ensureColumn(table: string, column: string, definition: string): void {
+    const columns = this.db.prepare(`PRAGMA table_info(${table})`).all();
+    if (columns.some((row) => stringField(row, 'name') === column)) return;
+    this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
   }
 
   private readAll(): MemoryEntry[] {
@@ -530,6 +650,34 @@ export async function migrateJsonlMemoryStore(
 /** Compare texts ignoring case and surrounding whitespace. */
 function normalize(text: string): string {
   return text.trim().toLowerCase();
+}
+
+/**
+ * Hash precisely the fields that change the evidence a retriever may see.
+ * Usage counters and timestamps affect ranking/recency, not the content of a
+ * memory, so they deliberately do not invalidate a future vector or chunk.
+ */
+function memoryContentHash(entry: MemoryEntry): string {
+  return createHash('sha256')
+    .update(
+      JSON.stringify({
+        id: entry.id,
+        kind: entry.kind,
+        origin: entry.origin,
+        account: entry.account ?? null,
+        text: entry.text,
+        trigger: entry.trigger ?? null,
+        route: entry.route
+          ? {
+              goal: entry.route.goal,
+              path: entry.route.path,
+              landmarks: entry.route.landmarks,
+              capturedAt: entry.route.capturedAt,
+            }
+          : null,
+      }),
+    )
+    .digest('hex');
 }
 
 /**

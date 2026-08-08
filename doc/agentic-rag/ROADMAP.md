@@ -1,6 +1,6 @@
 # Sellgent Agentic RAG Roadmap
 
-最后更新：2026-08-08
+最后更新：2026-08-09
 
 ## 目标
 
@@ -79,8 +79,9 @@
 - `[done]` `retrieval_index_state` 为来源 metadata 与 knowledge chunks 保存 format version、config/source digest、generation 与状态；完整性不匹配时从 Markdown 幂等重建。
 - `[done]` embedding 记录 provider/model/dimensions/version/normalization 与 chunk content hash；模型切换使旧向量不可用，来源删除级联删除向量。
 - `[done]` JSONL→SQLite 与 Markdown→metadata/chunks 可重复迁移；知识来源修改或删除只更新对应记录，重启保持稳定。
-- `[pending]` 补齐 `memory_entries` 的行级 `content_hash`、来源/迁移谱系和 `index_status`，让 memory 与 knowledge 的检索前 metadata 合同一致。
-- `[pending]` 为已有 SQLite memory 文件加入上述字段的无损 schema migration，并以 R0 3,000 条 corpus 验证升级后记录数、scope 和 recall 顺序不变。
+- `[done]` `memory_entries` 已具备行级 `content_hash`、来源/迁移谱系和 `index_status`；运行时写入会刷新影响检索证据的 hash，错误 metadata 不参与 recall。
+- `[done]` 既有 SQLite memory 文件会无损补列与回填；R0 3,000 条 corpus 在 7 个 account scope 下记录数和 top-8 recall 顺序均保持不变，第二次迁移为 no-op。
+- `[pending]` Shopify 重新登录后，重跑已登录 Products 只读任务，完成本变化的真实浏览器回归；当前会话只能到达页面骨架，未加载产品表。
 
 完成条件：memory 与 knowledge 都具备完整、可查询、版本明确的 metadata；重启后结果不变；修改或删除一份来源后只更新对应索引项，旧内容不再被召回。
 
