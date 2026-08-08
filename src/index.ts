@@ -18,7 +18,7 @@ import { Kernel } from './kernel/loop.js';
 import { systemPrompt } from './kernel/prompt.js';
 import { Session } from './agent/history.js';
 import { JsonlSessionStore } from './session/jsonlSessionStore.js';
-import { JsonlMemoryStore } from './memory/jsonlMemoryStore.js';
+import { migrateJsonlMemoryStore, SqliteMemoryStore } from './memory/jsonlMemoryStore.js';
 import { TemplateStore } from './memory/templateStore.js';
 import { MemoryService } from './memory/memoryPort.js';
 import { OperationLog } from './logging/operationLog.js';
@@ -67,8 +67,10 @@ async function main(): Promise<void> {
   let profile =
     config.browser?.profilePath ?? join(getBaseDir(), '.sellgent', 'chrome-profile');
 
-  const memoryStore = new JsonlMemoryStore(config.memoryFile);
-  const templateStore = new TemplateStore(config.memoryDir);
+  const memoryStore = new SqliteMemoryStore(config.memoryDbFile);
+  await migrateJsonlMemoryStore(config.memoryFile, memoryStore);
+  const templateStore = new TemplateStore(config.memoryDir, config.memoryDbFile);
+  await templateStore.ensureDerivedIndexes();
   const cli = new Cli(
     config.ctrlCExitWindowMs,
     config.session.inputHistoryFile,

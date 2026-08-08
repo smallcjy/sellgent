@@ -1,5 +1,8 @@
+import { createHash } from 'node:crypto';
+import { mkdirSync } from 'node:fs';
 import { readFile, readdir, writeFile, mkdir, stat } from 'node:fs/promises';
-import { join, basename } from 'node:path';
+import { join, basename, dirname } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 
 /**
  * Task template metadata, extracted from frontmatter.
@@ -64,6 +67,63 @@ export interface KnowledgeDoc {
   body: string;
 }
 
+/** Outcome of a deterministic Markdown → SQLite knowledge synchronization. */
+export interface KnowledgeSyncResult {
+  documents: number;
+  chunks: number;
+  changedSources: number;
+  deletedSources: number;
+  generation: number;
+}
+
+/** State of the current derived knowledge index after an integrity check. */
+export interface DerivedIndexResult {
+  component: 'knowledge-chunks';
+  generation: number;
+  sourceDigest: string;
+  documents: number;
+  chunks: number;
+  rebuilt: boolean;
+}
+
+/**
+ * Compatibility contract for vectors written by a future embedding provider.
+ * The provider is deliberately metadata-only here: R1 does not call an
+ * embedding API or choose a retrieval ranking algorithm.
+ */
+export interface EmbeddingModel {
+  provider: string;
+  model: string;
+  dimensions: number;
+  version: string;
+  normalization: 'none' | 'l2';
+}
+
+export interface RegisteredEmbeddingModel extends EmbeddingModel {
+  id: string;
+}
+
+interface IndexedKnowledgeSource {
+  id: string;
+  name: string;
+  relativePath: string;
+  source: string | null;
+  lastChanged: string;
+  contentHash: string;
+  status: 'ready' | 'error';
+  error: string | null;
+  body?: string;
+}
+
+const KNOWLEDGE_CHUNK_COMPONENT = 'knowledge-chunks';
+const KNOWLEDGE_CHUNK_VERSION = 'bootstrap-whole-v1';
+const KNOWLEDGE_CHUNK_CONFIG_HASH = hash(`${KNOWLEDGE_CHUNK_VERSION}:body-v1`);
+const KNOWLEDGE_SOURCE_COMPONENT = 'knowledge-sources';
+const KNOWLEDGE_SOURCE_VERSION = 'markdown-source-v1';
+const KNOWLEDGE_SOURCE_CONFIG_HASH = hash('frontmatter-source-v1');
+const EMBEDDING_COMPATIBILITY_COMPONENT = 'embedding-compatibility';
+const EMBEDDING_COMPATIBILITY_VERSION = 'embedding-contract-v1';
+
 /**
  * Template storage: reads and writes markdown files under
  * `memory/templates/<account>/`.
@@ -77,7 +137,76 @@ export interface KnowledgeDoc {
  * filename (without extension).
  */
 export class TemplateStore {
-  constructor(private readonly baseDir: string) {}
+  private readonly knowledgeDb: DatabaseSync | undefined;
+
+  constructor(private readonly baseDir: string, databasePath?: string) {
+    if (!databasePath) return;
+    mkdirSync(dirname(databasePath), { recursive: true });
+    this.knowledgeDb = new DatabaseSync(databasePath);
+    this.knowledgeDb.exec(`
+      PRAGMA foreign_keys = ON;
+
+      CREATE TABLE IF NOT EXISTS knowledge_documents (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE,
+        relative_path TEXT NOT NULL UNIQUE,
+        provenance_source TEXT,
+        last_changed TEXT NOT NULL,
+        content_hash TEXT NOT NULL,
+        index_status TEXT NOT NULL CHECK (index_status IN ('ready', 'error')),
+        index_error TEXT,
+        indexed_generation INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS knowledge_chunks (
+        id TEXT PRIMARY KEY,
+        document_id TEXT NOT NULL REFERENCES knowledge_documents(id) ON DELETE CASCADE,
+        ordinal INTEGER NOT NULL,
+        body TEXT NOT NULL,
+        index_text TEXT NOT NULL,
+        content_hash TEXT NOT NULL,
+        index_hash TEXT NOT NULL,
+        chunker_version TEXT NOT NULL,
+        token_count INTEGER NOT NULL,
+        UNIQUE(document_id, chunker_version, ordinal)
+      );
+
+      CREATE TABLE IF NOT EXISTS retrieval_index_state (
+        component TEXT PRIMARY KEY,
+        format_version TEXT NOT NULL,
+        config_hash TEXT NOT NULL,
+        source_digest TEXT NOT NULL,
+        generation INTEGER NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('ready', 'error')),
+        index_error TEXT,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS embedding_models (
+        id TEXT PRIMARY KEY,
+        provider TEXT NOT NULL,
+        model TEXT NOT NULL,
+        dimensions INTEGER NOT NULL,
+        version TEXT NOT NULL,
+        normalization TEXT NOT NULL CHECK (normalization IN ('none', 'l2')),
+        config_hash TEXT NOT NULL,
+        active INTEGER NOT NULL CHECK (active IN (0, 1)),
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS chunk_embeddings (
+        chunk_id TEXT NOT NULL REFERENCES knowledge_chunks(id) ON DELETE CASCADE,
+        model_id TEXT NOT NULL REFERENCES embedding_models(id) ON DELETE CASCADE,
+        index_hash TEXT NOT NULL,
+        vector BLOB NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('ready', 'error')),
+        index_error TEXT,
+        embedded_at TEXT NOT NULL,
+        PRIMARY KEY(chunk_id, model_id)
+      );
+    `);
+    this.ensureColumn('knowledge_chunks', 'index_hash', "TEXT NOT NULL DEFAULT ''");
+  }
 
   /**
    * The directory holding one account's templates.
@@ -180,6 +309,31 @@ export class TemplateStore {
    * one that will refuse on load wastes a round to reach the same place.
    */
   async listKnowledge(): Promise<Array<Omit<KnowledgeDoc, 'body'>>> {
+    if (this.knowledgeDb) {
+      try {
+        await this.ensureDerivedIndexes();
+        return this.knowledgeDb
+          .prepare(
+            `SELECT name, provenance_source, last_changed
+             FROM knowledge_documents
+             WHERE index_status = 'ready'
+             ORDER BY name ASC`,
+          )
+          .all()
+          .map((row) => ({
+            name: stringColumn(row, 'name'),
+            source: stringColumn(row, 'provenance_source'),
+            lastChanged: stringColumn(row, 'last_changed'),
+          }));
+      } catch {
+        // A stale catalogue is not allowed to stop a browser task. The Markdown
+        // path remains the human-editable source of truth and safe fallback.
+      }
+    }
+    return this.listKnowledgeFromFiles();
+  }
+
+  private async listKnowledgeFromFiles(): Promise<Array<Omit<KnowledgeDoc, 'body'>>> {
     const dir = join(this.baseDir, 'knowledge');
     let files: string[];
     try {
@@ -208,32 +362,525 @@ export class TemplateStore {
    * cannot be relied on, so the invocation does not start.
    */
   async readKnowledge(name: string): Promise<KnowledgeDoc | undefined> {
+    if (this.knowledgeDb) {
+      try {
+        await this.ensureDerivedIndexes();
+      } catch {
+        // The source file remains readable even while its derived index is not.
+      }
+    }
     const filePath = join(this.baseDir, 'knowledge', `${name}.md`);
     try {
       const [content, stats] = await Promise.all([readFile(filePath, 'utf8'), stat(filePath)]);
-      const match = /^---\n([\s\S]+?)\n---/.exec(content);
-      if (!match) return undefined;
-
-      let source = '';
-      for (const line of match[1].split('\n')) {
-        const colonIdx = line.indexOf(':');
-        if (colonIdx === -1) continue;
-        if (line.slice(0, colonIdx).trim() === 'source') {
-          source = line.slice(colonIdx + 1).trim();
-        }
-      }
-      if (!source) return undefined;
-
-      return {
-        name,
-        source,
-        lastChanged: stats.mtime.toISOString().slice(0, 10),
-        body: content.slice(match[0].length).trim(),
-      };
+      return parseKnowledgeDocument(name, content, stats.mtime.toISOString().slice(0, 10));
     } catch {
       return undefined;
     }
   }
+
+  /**
+   * Synchronize human-editable Markdown into metadata and bootstrap chunks.
+   * A bootstrap chunk is deliberately one whole document: semantic chunking is
+   * R2 work, while this change proves updates and deletion are exact.
+   */
+  async syncKnowledge(): Promise<KnowledgeSyncResult> {
+    if (!this.knowledgeDb) {
+      const documents = await this.listKnowledgeFromFiles();
+      return { documents: documents.length, chunks: 0, changedSources: 0, deletedSources: 0, generation: 0 };
+    }
+
+    const sources = await this.readKnowledgeSources();
+    const existing = new Map(
+      this.knowledgeDb
+        .prepare(
+          `SELECT id, relative_path, provenance_source, last_changed, content_hash, index_status, index_error
+           FROM knowledge_documents`,
+        )
+        .all()
+        .map((row) => [stringColumn(row, 'relative_path'), row]),
+    );
+    const seen = new Set(sources.map((source) => source.relativePath));
+    const deleted = [...existing.keys()].filter((path) => !seen.has(path));
+    const changed = sources.filter((source) => {
+      const prior = existing.get(source.relativePath);
+      return (
+        !prior ||
+        stringColumn(prior, 'content_hash') !== source.contentHash ||
+        stringColumn(prior, 'index_status') !== source.status ||
+        nullableStringColumn(prior, 'provenance_source') !== source.source ||
+        stringColumn(prior, 'last_changed') !== source.lastChanged ||
+        nullableStringColumn(prior, 'index_error') !== source.error
+      );
+    });
+
+    const state = this.knowledgeDb
+      .prepare(`SELECT generation FROM retrieval_index_state WHERE component = ?`)
+      .get(KNOWLEDGE_SOURCE_COMPONENT);
+    const currentGeneration = state ? numberColumn(state, 'generation') : 0;
+    if (changed.length === 0 && deleted.length === 0) {
+      return this.syncResult(currentGeneration, 0, 0);
+    }
+
+    const generation = currentGeneration + 1;
+    this.transaction(() => {
+      for (const source of changed) this.writeKnowledgeSource(source, generation);
+      for (const relativePath of deleted) {
+        this.knowledgeDb!.prepare('DELETE FROM knowledge_documents WHERE relative_path = ?').run(relativePath);
+      }
+      this.writeIndexState(
+        KNOWLEDGE_SOURCE_COMPONENT,
+        KNOWLEDGE_SOURCE_VERSION,
+        KNOWLEDGE_SOURCE_CONFIG_HASH,
+        knowledgeInputDigest(sources),
+        generation,
+      );
+    });
+    return this.syncResult(generation, changed.length, deleted.length);
+  }
+
+  /**
+   * Make the Markdown-derived chunk index safe to query.  The source files are
+   * synchronized first; then a versioned manifest and the rows themselves are
+   * checked together. A matching manifest is not trusted by itself: a partial
+   * SQLite write or manual damage is rebuilt deterministically from Markdown.
+   */
+  async ensureDerivedIndexes(): Promise<DerivedIndexResult> {
+    if (!this.knowledgeDb) {
+      const documents = await this.listKnowledgeFromFiles();
+      return {
+        component: KNOWLEDGE_CHUNK_COMPONENT,
+        generation: 0,
+        sourceDigest: hash('no-sqlite'),
+        documents: documents.length,
+        chunks: 0,
+        rebuilt: false,
+      };
+    }
+
+    await this.syncKnowledge();
+    const sources = await this.readKnowledgeSources();
+    const sourceDigest = this.knowledgeSourceDigest();
+    const state = this.knowledgeDb
+      .prepare(
+        `SELECT format_version, config_hash, source_digest, generation, status
+         FROM retrieval_index_state WHERE component = ?`,
+      )
+      .get(KNOWLEDGE_CHUNK_COMPONENT);
+    const intact = this.knowledgeChunksIntact();
+    const matches =
+      state !== undefined &&
+      stringColumn(state, 'format_version') === KNOWLEDGE_CHUNK_VERSION &&
+      stringColumn(state, 'config_hash') === KNOWLEDGE_CHUNK_CONFIG_HASH &&
+      stringColumn(state, 'source_digest') === sourceDigest &&
+      stringColumn(state, 'status') === 'ready';
+    const currentGeneration = state ? numberColumn(state, 'generation') : 0;
+
+    if (matches && intact) {
+      return this.derivedIndexResult(currentGeneration, sourceDigest, false);
+    }
+
+    const generation = currentGeneration + 1;
+    this.transaction(() => {
+      if (!intact) this.rebuildKnowledgeChunks(sources);
+      this.writeIndexState(
+        KNOWLEDGE_CHUNK_COMPONENT,
+        KNOWLEDGE_CHUNK_VERSION,
+        KNOWLEDGE_CHUNK_CONFIG_HASH,
+        sourceDigest,
+        generation,
+      );
+    });
+    return this.derivedIndexResult(generation, sourceDigest, !intact);
+  }
+
+  /** Activate one explicit vector compatibility contract without embedding text. */
+  registerEmbeddingModel(model: EmbeddingModel): RegisteredEmbeddingModel {
+    if (!this.knowledgeDb) throw new Error('Embedding metadata requires a SQLite knowledge store.');
+    if (!Number.isSafeInteger(model.dimensions) || model.dimensions <= 0) {
+      throw new Error('Embedding dimensions must be a positive integer.');
+    }
+    if (!model.provider || !model.model || !model.version) {
+      throw new Error('Embedding provider, model, and version are required.');
+    }
+    const id = hash(`${model.provider}\n${model.model}\n${model.dimensions}\n${model.version}\n${model.normalization}`);
+    const configHash = hash(JSON.stringify({
+      provider: model.provider,
+      model: model.model,
+      dimensions: model.dimensions,
+      version: model.version,
+      normalization: model.normalization,
+    }));
+    const current = this.knowledgeDb
+      .prepare(`SELECT source_digest, generation, config_hash FROM retrieval_index_state WHERE component = ?`)
+      .get(EMBEDDING_COMPATIBILITY_COMPONENT);
+    const unchanged = current && stringColumn(current, 'config_hash') === configHash;
+    this.transaction(() => {
+      this.knowledgeDb!.prepare('UPDATE embedding_models SET active = 0 WHERE active = 1 AND id <> ?').run(id);
+      this.knowledgeDb!
+        .prepare(
+          `INSERT INTO embedding_models(
+            id, provider, model, dimensions, version, normalization, config_hash, active, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
+          ON CONFLICT(id) DO UPDATE SET active = 1`,
+        )
+        .run(id, model.provider, model.model, model.dimensions, model.version, model.normalization, configHash, new Date().toISOString());
+      if (!unchanged) {
+        this.writeIndexState(
+          EMBEDDING_COMPATIBILITY_COMPONENT,
+          EMBEDDING_COMPATIBILITY_VERSION,
+          configHash,
+          current ? stringColumn(current, 'source_digest') : hash('no-vectors'),
+          (current ? numberColumn(current, 'generation') : 0) + 1,
+        );
+      }
+    });
+    return { ...model, id };
+  }
+
+  /** Store one already-computed vector only when it matches the active contract. */
+  storeEmbedding(chunkId: string, model: RegisteredEmbeddingModel, vector: Float32Array): void {
+    if (!this.knowledgeDb) throw new Error('Embedding metadata requires a SQLite knowledge store.');
+    if (vector.length !== model.dimensions) throw new Error('Embedding vector dimensions do not match its model.');
+    const chunk = this.knowledgeDb.prepare('SELECT index_hash FROM knowledge_chunks WHERE id = ?').get(chunkId);
+    if (!chunk) throw new Error('Cannot store an embedding for an unknown chunk.');
+    const active = this.knowledgeDb.prepare('SELECT active FROM embedding_models WHERE id = ?').get(model.id);
+    if (!active || numberColumn(active, 'active') !== 1) throw new Error('Embedding model is not the active compatibility contract.');
+    this.knowledgeDb!
+      .prepare(
+        `INSERT INTO chunk_embeddings(chunk_id, model_id, index_hash, vector, status, index_error, embedded_at)
+         VALUES (?, ?, ?, ?, 'ready', NULL, ?)
+         ON CONFLICT(chunk_id, model_id) DO UPDATE SET
+           index_hash = excluded.index_hash,
+           vector = excluded.vector,
+           status = 'ready',
+           index_error = NULL,
+           embedded_at = excluded.embedded_at`,
+      )
+      .run(
+        chunkId,
+        model.id,
+        stringColumn(chunk, 'index_hash'),
+        new Uint8Array(vector.buffer, vector.byteOffset, vector.byteLength),
+        new Date().toISOString(),
+      );
+  }
+
+  /** Return a vector only if its chunk content and active model still match. */
+  loadCompatibleEmbedding(chunkId: string): Float32Array | undefined {
+    if (!this.knowledgeDb) return undefined;
+    const row = this.knowledgeDb
+      .prepare(
+        `SELECT e.vector
+         FROM chunk_embeddings e
+         JOIN embedding_models m ON m.id = e.model_id AND m.active = 1
+         JOIN knowledge_chunks c ON c.id = e.chunk_id AND c.index_hash = e.index_hash
+         WHERE e.chunk_id = ? AND e.status = 'ready'`,
+      )
+      .get(chunkId);
+    const vector = row?.vector;
+    if (!(vector instanceof Uint8Array) || vector.byteLength % Float32Array.BYTES_PER_ELEMENT !== 0) return undefined;
+    return new Float32Array(vector.buffer, vector.byteOffset, vector.byteLength / Float32Array.BYTES_PER_ELEMENT).slice();
+  }
+
+  private async readKnowledgeSources(): Promise<IndexedKnowledgeSource[]> {
+    const dir = join(this.baseDir, 'knowledge');
+    let files: string[];
+    try {
+      files = (await readdir(dir)).filter((file) => file.endsWith('.md')).sort();
+    } catch {
+      return [];
+    }
+
+    const sources: IndexedKnowledgeSource[] = [];
+    for (const file of files) {
+      const name = file.slice(0, -3);
+      const relativePath = `knowledge/${file}`;
+      const id = hash(`knowledge:${relativePath}`);
+      try {
+        const [content, stats] = await Promise.all([readFile(join(dir, file), 'utf8'), stat(join(dir, file))]);
+        const lastChanged = stats.mtime.toISOString().slice(0, 10);
+        const doc = parseKnowledgeDocument(name, content, lastChanged);
+        if (!doc) {
+          sources.push({
+            id,
+            name,
+            relativePath,
+            source: null,
+            lastChanged,
+            contentHash: hash(content),
+            status: 'error',
+            error: 'Knowledge frontmatter must contain source.',
+          });
+          continue;
+        }
+        sources.push({
+          id,
+          name,
+          relativePath,
+          source: doc.source,
+          lastChanged,
+          contentHash: hash(content),
+          status: 'ready',
+          error: null,
+          body: doc.body,
+        });
+      } catch (error) {
+        sources.push({
+          id,
+          name,
+          relativePath,
+          source: null,
+          lastChanged: new Date().toISOString().slice(0, 10),
+          contentHash: '',
+          status: 'error',
+          error: error instanceof Error ? error.message : 'Knowledge document could not be read.',
+        });
+      }
+    }
+    return sources;
+  }
+
+  private writeKnowledgeSource(source: IndexedKnowledgeSource, generation: number): void {
+    this.knowledgeDb!
+      .prepare(
+        `INSERT INTO knowledge_documents(
+          id, name, relative_path, provenance_source, last_changed, content_hash,
+          index_status, index_error, indexed_generation
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(relative_path) DO UPDATE SET
+          name = excluded.name,
+          provenance_source = excluded.provenance_source,
+          last_changed = excluded.last_changed,
+          content_hash = excluded.content_hash,
+          index_status = excluded.index_status,
+          index_error = excluded.index_error,
+          indexed_generation = excluded.indexed_generation`,
+      )
+      .run(
+        source.id,
+        source.name,
+        source.relativePath,
+        source.source,
+        source.lastChanged,
+        source.contentHash,
+        source.status,
+        source.error,
+        generation,
+      );
+
+    // An invalid source must not retain a previous valid chunk. That would make
+    // a user-visible Markdown error silently recall old content.
+    this.knowledgeDb!.prepare('DELETE FROM knowledge_chunks WHERE document_id = ?').run(source.id);
+    if (source.status !== 'ready' || source.body === undefined) return;
+
+    const chunkerVersion = KNOWLEDGE_CHUNK_VERSION;
+    this.knowledgeDb!
+      .prepare(
+        `INSERT INTO knowledge_chunks(
+          id, document_id, ordinal, body, index_text, content_hash, index_hash, chunker_version, token_count
+        ) VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        hash(`${source.id}:${chunkerVersion}:0`),
+        source.id,
+        source.body,
+        source.body,
+        hash(source.body),
+        hash(source.body),
+        chunkerVersion,
+        Math.ceil(source.body.length / 4),
+      );
+  }
+
+  private knowledgeSourceDigest(): string {
+    const rows = this.knowledgeDb!
+      .prepare(
+        `SELECT id, content_hash FROM knowledge_documents
+         WHERE index_status = 'ready' ORDER BY id ASC`,
+      )
+      .all();
+    return hash(rows.map((row) => `${stringColumn(row, 'id')}:${stringColumn(row, 'content_hash')}`).join('\n'));
+  }
+
+  private knowledgeChunksIntact(): boolean {
+    const rows = this.knowledgeDb!
+      .prepare(
+        `SELECT d.id AS document_id, c.id AS chunk_id, c.ordinal, c.body, c.index_text,
+                c.content_hash, c.index_hash, c.chunker_version, c.token_count
+         FROM knowledge_documents d
+         LEFT JOIN knowledge_chunks c ON c.document_id = d.id
+         WHERE d.index_status = 'ready'
+         ORDER BY d.id ASC, c.ordinal ASC`,
+      )
+      .all();
+    const readyDocuments = numberColumn(
+      this.knowledgeDb!.prepare(`SELECT count(*) AS count FROM knowledge_documents WHERE index_status = 'ready'`).get()!,
+      'count',
+    );
+    if (rows.length !== readyDocuments) return false;
+    return rows.every((row) => {
+      const documentId = nullableStringColumn(row, 'document_id');
+      const chunkId = nullableStringColumn(row, 'chunk_id');
+      const body = nullableStringColumn(row, 'body');
+      const indexText = nullableStringColumn(row, 'index_text');
+      const contentHash = nullableStringColumn(row, 'content_hash');
+      const indexHash = nullableStringColumn(row, 'index_hash');
+      const chunkerVersion = nullableStringColumn(row, 'chunker_version');
+      if (!documentId || !chunkId || body === null || indexText === null || contentHash === null || indexHash === null || chunkerVersion === null) {
+        return false;
+      }
+      return (
+        chunkId === hash(`${documentId}:${KNOWLEDGE_CHUNK_VERSION}:0`) &&
+        numberColumn(row, 'ordinal') === 0 &&
+        indexText === body &&
+        contentHash === hash(body) &&
+        indexHash === hash(body) &&
+        chunkerVersion === KNOWLEDGE_CHUNK_VERSION &&
+        numberColumn(row, 'token_count') === Math.ceil(body.length / 4)
+      );
+    });
+  }
+
+  private rebuildKnowledgeChunks(sources: IndexedKnowledgeSource[]): void {
+    this.knowledgeDb!.exec('DELETE FROM knowledge_chunks');
+    for (const source of sources) {
+      if (source.status !== 'ready' || source.body === undefined) continue;
+      const chunkerVersion = KNOWLEDGE_CHUNK_VERSION;
+      this.knowledgeDb!
+        .prepare(
+          `INSERT INTO knowledge_chunks(
+            id, document_id, ordinal, body, index_text, content_hash, index_hash, chunker_version, token_count
+          ) VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          hash(`${source.id}:${chunkerVersion}:0`),
+          source.id,
+          source.body,
+          source.body,
+          hash(source.body),
+          hash(source.body),
+          chunkerVersion,
+          Math.ceil(source.body.length / 4),
+        );
+    }
+  }
+
+  private derivedIndexResult(generation: number, sourceDigest: string, rebuilt: boolean): DerivedIndexResult {
+    const result = this.syncResult(generation, 0, 0);
+    return {
+      component: KNOWLEDGE_CHUNK_COMPONENT,
+      generation,
+      sourceDigest,
+      documents: result.documents,
+      chunks: result.chunks,
+      rebuilt,
+    };
+  }
+
+  private writeIndexState(
+    component: string,
+    version: string,
+    configHash: string,
+    sourceDigest: string,
+    generation: number,
+  ): void {
+    this.knowledgeDb!
+      .prepare(
+        `INSERT INTO retrieval_index_state(
+          component, format_version, config_hash, source_digest, generation, status, index_error, updated_at
+        ) VALUES (?, ?, ?, ?, ?, 'ready', NULL, ?)
+        ON CONFLICT(component) DO UPDATE SET
+          format_version = excluded.format_version,
+          config_hash = excluded.config_hash,
+          source_digest = excluded.source_digest,
+          generation = excluded.generation,
+          status = 'ready',
+          index_error = NULL,
+          updated_at = excluded.updated_at`,
+      )
+      .run(component, version, configHash, sourceDigest, generation, new Date().toISOString());
+  }
+
+  private ensureColumn(table: string, column: string, definition: string): void {
+    const columns = this.knowledgeDb!.prepare(`PRAGMA table_info(${table})`).all();
+    if (columns.some((row) => stringColumn(row, 'name') === column)) return;
+    this.knowledgeDb!.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  }
+
+  private syncResult(generation: number, changedSources: number, deletedSources: number): KnowledgeSyncResult {
+    const documents = numberColumn(
+      this.knowledgeDb!.prepare(`SELECT count(*) AS count FROM knowledge_documents WHERE index_status = 'ready'`).get()!,
+      'count',
+    );
+    const chunks = numberColumn(
+      this.knowledgeDb!.prepare('SELECT count(*) AS count FROM knowledge_chunks').get()!,
+      'count',
+    );
+    return { documents, chunks, changedSources, deletedSources, generation };
+  }
+
+  private transaction<T>(operation: () => T): T {
+    this.knowledgeDb!.exec('BEGIN IMMEDIATE');
+    try {
+      const result = operation();
+      this.knowledgeDb!.exec('COMMIT');
+      return result;
+    } catch (error) {
+      this.knowledgeDb!.exec('ROLLBACK');
+      throw error;
+    }
+  }
+}
+
+/** Stable identifiers and content fingerprints for derived SQLite rows. */
+function hash(value: string): string {
+  return createHash('sha256').update(value).digest('hex');
+}
+
+/** Fingerprint every Markdown source, including invalid files that must stay excluded. */
+function knowledgeInputDigest(sources: IndexedKnowledgeSource[]): string {
+  return hash(
+    sources
+      .map((source) => `${source.id}:${source.contentHash}:${source.status}:${source.error ?? ''}`)
+      .join('\n'),
+  );
+}
+
+/** Parse the only knowledge frontmatter field the runtime depends on. */
+function parseKnowledgeDocument(name: string, content: string, lastChanged: string): KnowledgeDoc | undefined {
+  const match = /^---\n([\s\S]+?)\n---/.exec(content);
+  if (!match) return undefined;
+
+  let source = '';
+  for (const line of match[1].split('\n')) {
+    const colonIdx = line.indexOf(':');
+    if (colonIdx === -1) continue;
+    if (line.slice(0, colonIdx).trim() === 'source') {
+      source = line.slice(colonIdx + 1).trim();
+    }
+  }
+  if (!source) return undefined;
+  return { name, source, lastChanged, body: content.slice(match[0].length).trim() };
+}
+
+function stringColumn(row: Record<string, unknown>, name: string): string {
+  const value = row[name];
+  if (typeof value !== 'string') throw new Error(`SQLite knowledge row is missing ${name}.`);
+  return value;
+}
+
+function nullableStringColumn(row: Record<string, unknown>, name: string): string | null {
+  const value = row[name];
+  return typeof value === 'string' ? value : null;
+}
+
+function numberColumn(row: Record<string, unknown>, name: string): number {
+  const value = row[name];
+  const number = typeof value === 'bigint' ? Number(value) : value;
+  if (typeof number !== 'number' || !Number.isFinite(number)) {
+    throw new Error(`SQLite knowledge row is missing ${name}.`);
+  }
+  return number;
 }
 
 /**
