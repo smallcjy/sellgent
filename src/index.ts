@@ -68,7 +68,7 @@ async function main(): Promise<void> {
     config.browser?.profilePath ?? join(getBaseDir(), '.sellgent', 'chrome-profile');
 
   const memoryStore = new JsonlMemoryStore(config.memoryFile);
-  const templateStore = new TemplateStore(join(getBaseDir(), 'memory'));
+  const templateStore = new TemplateStore(config.memoryDir);
   const cli = new Cli(
     config.ctrlCExitWindowMs,
     config.session.inputHistoryFile,
@@ -138,7 +138,7 @@ async function main(): Promise<void> {
   const memory = new MemoryService({
     store: memoryStore,
     templateStore,
-    memoryDir: join(getBaseDir(), 'memory'),
+    memoryDir: config.memoryDir,
     budget: contextBudget(config.session),
     charsPerToken: config.session.charsPerToken,
     perception,

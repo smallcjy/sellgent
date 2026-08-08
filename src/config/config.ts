@@ -27,6 +27,8 @@ export interface Config {
   session: SessionConfig;
   maxRounds: number;
   logFile: string;
+  /** Root directory for cross-session memories, templates, and knowledge documents. */
+  memoryDir: string;
   /** Cross-session memory file (JSONL). Separate from sessions and the audit log. */
   memoryFile: string;
   /** Ctrl+C 双击退出窗口（毫秒）。空闲态窗口内再次 Ctrl+C 视为安全退出。 */
@@ -192,6 +194,8 @@ export function parsePermissionLevel(raw: string | undefined): PermissionLevel {
 
 
 export function loadConfig(): Config {
+  const memoryDir = process.env.MEMORY_DIR ?? join(getBaseDir(), 'memory');
+
   return {
     llm: {
       apiKey: required('LLM_API_KEY'),
@@ -215,7 +219,8 @@ export function loadConfig(): Config {
     },
     maxRounds: numberEnv('MAX_ROUNDS', 10),
     logFile: process.env.LOG_FILE ?? join(getBaseDir(), 'logs', 'operations.jsonl'),
-    memoryFile: process.env.MEMORY_FILE ?? join(getBaseDir(), 'memory', 'memories.jsonl'),
+    memoryDir,
+    memoryFile: process.env.MEMORY_FILE ?? join(memoryDir, 'memories.jsonl'),
     ctrlCExitWindowMs: numberEnv('CTRL_C_EXIT_WINDOW_MS', 1000),
     gate: {
       priceDropHighPct: numberEnv('GATE_PRICE_DROP_HIGH_PCT', 0.5),
