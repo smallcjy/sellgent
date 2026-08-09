@@ -21,6 +21,16 @@ export interface Config {
     /** 单次 LLM 请求超时（毫秒）。 */
     timeoutMs: number;
   };
+  /** Optional dense retrieval provider. Absent means local BM25-only retrieval. */
+  embedding?: {
+    provider: 'openai-compatible';
+    apiKey: string;
+    baseURL: string;
+    model: string;
+    dimensions: number;
+    version: string;
+    timeoutMs: number;
+  };
   /** 重试参数。 */
   retry: RetryConfig;
   /** 会话状态 / 上下文管理参数。 */
@@ -176,6 +186,33 @@ function boolEnv(name: string, fallback: boolean): boolean {
   return v === 'true' || v === '1' || v === 'yes';
 }
 
+function requiredPositiveInteger(name: string): number {
+  const value = Number(required(name));
+  if (!Number.isSafeInteger(value) || value <= 0) {
+    throw new Error(`Environment variable ${name} must be a positive integer.`);
+  }
+  return value;
+}
+
+function loadEmbeddingConfig(): Pick<Config, 'embedding'> {
+  if (!boolEnv('EMBEDDING_ENABLED', false)) return {};
+  const provider = required('EMBEDDING_PROVIDER');
+  if (provider !== 'openai-compatible') {
+    throw new Error('EMBEDDING_PROVIDER must be openai-compatible.');
+  }
+  return {
+    embedding: {
+      provider,
+      apiKey: required('EMBEDDING_API_KEY'),
+      baseURL: required('EMBEDDING_BASE_URL'),
+      model: required('EMBEDDING_MODEL'),
+      dimensions: requiredPositiveInteger('EMBEDDING_DIMENSIONS'),
+      version: required('EMBEDDING_VERSION'),
+      timeoutMs: numberEnv('EMBEDDING_TIMEOUT_MS', 60000),
+    },
+  };
+}
+
 /**
  * Parse the permission level, falling back to the strictest.
  *
@@ -205,6 +242,7 @@ export function loadConfig(): Config {
       model: required('LLM_MODEL'),
       timeoutMs: numberEnv('LLM_TIMEOUT_MS', 60000),
     },
+    ...loadEmbeddingConfig(),
     retry: {
       maxRetries: numberEnv('RETRY_MAX_RETRIES', 3),
       baseDelayMs: numberEnv('RETRY_BASE_DELAY_MS', 1000),

@@ -6,6 +6,7 @@ import type {
 import type { ToolCall } from './types.js';
 import { withRetry, type RetryConfig, type RetryInfo } from './retry.js';
 import { consumeStream } from './streamAccumulator.js';
+import type { DenseEmbeddingContract, DenseEmbeddingProvider } from '../memory/jsonlMemoryStore.js';
 
 /** LLM 一次返回：文字回复与/或工具调用。 */
 export interface LlmResponse {
@@ -48,6 +49,74 @@ export interface OpenAiClientOptions {
   timeoutMs: number;
   /** 重试参数。 */
   retry: RetryConfig;
+}
+
+/** OpenAI-compatible embedding endpoint options. Credentials stay in configuration only. */
+export interface OpenAiEmbeddingClientOptions {
+  apiKey: string;
+  baseURL: string;
+  model: string;
+  dimensions: number;
+  version: string;
+  timeoutMs: number;
+  retry: RetryConfig;
+}
+
+/**
+ * Dense embedding adapter for OpenAI-compatible providers such as DashScope.
+ *
+ * It deliberately has no logging surface: neither retrieval text nor provider
+ * responses can become runtime-visible diagnostics. SQLite owns the durable
+ * vector format; this adapter only requests and validates a vector batch.
+ */
+export class OpenAiEmbeddingClient implements DenseEmbeddingProvider {
+  readonly contract: DenseEmbeddingContract;
+  private readonly client: OpenAI;
+
+  constructor(private readonly opts: OpenAiEmbeddingClientOptions) {
+    if (!Number.isSafeInteger(opts.dimensions) || opts.dimensions <= 0) {
+      throw new Error('Embedding dimensions must be a positive integer.');
+    }
+    this.contract = {
+      provider: 'openai-compatible',
+      model: opts.model,
+      version: opts.version,
+      dimensions: opts.dimensions,
+      normalization: 'l2',
+      encoding: 'float32-le-v1',
+    };
+    this.client = new OpenAI({ apiKey: opts.apiKey, baseURL: opts.baseURL });
+  }
+
+  async embed(texts: readonly string[], signal?: AbortSignal): Promise<readonly Float32Array[]> {
+    if (texts.length === 0) return [];
+    try {
+      return await withRetry(
+        async () => {
+          const response = await this.client.embeddings.create(
+            {
+              model: this.opts.model,
+              input: [...texts],
+              dimensions: this.opts.dimensions,
+              encoding_format: 'float',
+            },
+            { timeout: this.opts.timeoutMs, signal },
+          );
+          if (response.data.length !== texts.length) {
+            throw new Error('Embedding response count did not match its request.');
+          }
+          return response.data.map((item) => normalizeEmbedding(item.embedding, this.opts.dimensions));
+        },
+        this.opts.retry,
+        undefined,
+        signal,
+      );
+    } catch {
+      // Upstream errors sometimes echo request data. Keep the public failure
+      // deliberately content-free so memory and knowledge text cannot leak.
+      throw new Error('Embedding request failed.');
+    }
+  }
 }
 
 /**
@@ -100,4 +169,18 @@ export class OpenAiClient implements LlmClient {
       opts?.signal, // 取消不重试：withRetry 每次 attempt 前查 aborted
     );
   }
+}
+
+function normalizeEmbedding(values: readonly number[], dimensions: number): Float32Array {
+  if (values.length !== dimensions) throw new Error('Embedding vector dimensions did not match configuration.');
+  let squaredNorm = 0;
+  for (const value of values) {
+    if (!Number.isFinite(value)) throw new Error('Embedding vector contained a non-finite value.');
+    squaredNorm += value * value;
+  }
+  if (!Number.isFinite(squaredNorm) || squaredNorm <= 0) throw new Error('Embedding vector had zero norm.');
+  const inverseNorm = 1 / Math.sqrt(squaredNorm);
+  const vector = new Float32Array(values.length);
+  for (let index = 0; index < values.length; index++) vector[index] = values[index]! * inverseNorm;
+  return vector;
 }
