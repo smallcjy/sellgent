@@ -9,10 +9,14 @@ import type { MemoryEntry, MemoryStore, NewMemoryEntry, RouteDetail } from './me
 const DEFAULT_RECALL_LIMIT = 8;
 
 const SPARSE_RETRIEVAL_COMPONENT = 'sparse-retrieval';
-const SPARSE_RETRIEVAL_VERSION = 'sparse-bm25-v1';
+const SPARSE_RETRIEVAL_VERSION = 'sparse-bm25-v2';
 const SPARSE_RETRIEVAL_CONFIG_HASH = createHash('sha256')
-  .update('unicode61+cjk-bigram+identifier-normalization-v1')
+  .update('unicode61+cjk-bigram+identifier-normalization-v1+dense-source-text-v1')
   .digest('hex');
+const DENSE_RETRIEVAL_COMPONENT = 'dense-retrieval';
+const DENSE_RETRIEVAL_VERSION = 'dense-exact-cosine-rrf-v1';
+const DENSE_INDEX_BATCH_SIZE = 20;
+const RRF_K = 60;
 
 export type SparseRetrievalKind = MemoryEntry['kind'] | 'knowledge';
 
@@ -44,6 +48,50 @@ export interface SparseCandidate {
   memory?: MemoryEntry;
 }
 
+/** Compatibility contract for one dense vector space. Never contains credentials. */
+export interface DenseEmbeddingContract {
+  provider: string;
+  model: string;
+  version: string;
+  dimensions: number;
+  normalization: 'l2';
+  encoding: 'float32-le-v1';
+}
+
+/** Embeddings are supplied by an adapter; the store owns no network transport. */
+export interface DenseEmbeddingProvider {
+  readonly contract: DenseEmbeddingContract;
+  embed(texts: readonly string[], signal?: AbortSignal): Promise<readonly Float32Array[]>;
+}
+
+export interface DenseQuery {
+  contract: DenseEmbeddingContract;
+  vector: Float32Array;
+}
+
+export interface DenseIndexResult {
+  status: 'ready' | 'error';
+  modelId: string;
+  sources: number;
+  embedded: number;
+  reused: number;
+}
+
+/** RRF keeps raw lexical and semantic ranks for diagnostics without mixing score scales. */
+export interface HybridCandidate extends Omit<SparseCandidate, 'lexicalRank' | 'lexicalScore'> {
+  lexicalRank?: number;
+  lexicalScore?: number;
+  denseRank?: number;
+  denseScore?: number;
+  fusedRank: number;
+  rrfScore: number;
+}
+
+interface DenseCandidate extends Omit<SparseCandidate, 'lexicalRank' | 'lexicalScore'> {
+  denseRank: number;
+  denseScore: number;
+}
+
 type SparseScopeKind = 'global' | 'origin' | 'account';
 
 interface SparseSourceUnit {
@@ -60,6 +108,8 @@ interface SparseSourceUnit {
   title: string;
   context: string;
   body: string;
+  /** Original contextual text for embedding; never FTS-expanded tokens or scope metadata. */
+  denseText: string;
   contentHash: string;
   indexHash: string;
   memoryId?: string;
@@ -535,6 +585,115 @@ export class SqliteMemoryStore implements MemoryStore {
     });
   }
 
+  /**
+   * Build or resume the local dense index from canonical retrieval units.
+   *
+   * The provider call is deliberately injected: this store owns durable state,
+   * vector validation, and scope-safe retrieval, but never credentials or HTTP.
+   * A failed batch leaves valid prior batches reusable and returns an error state
+   * instead of exposing a partial dense index to a browser task.
+   */
+  async synchronizeDenseIndex(
+    provider: DenseEmbeddingProvider,
+    signal?: AbortSignal,
+  ): Promise<DenseIndexResult> {
+    const contract = provider.contract;
+    assertDenseContract(contract);
+    const sources = this.sparseSources();
+    this.ensureSparseIndex(sources);
+    this.ensureDenseSchema();
+
+    const modelId = this.activateDenseModel(contract);
+    const sourceDigest = denseSourceDigest(sources);
+    const existing = new Map(
+      this.db
+        .prepare(
+          `SELECT unit_id, index_hash, vector, status
+           FROM retrieval_embeddings WHERE model_id = ?`,
+        )
+        .all(modelId)
+        .map((row) => [stringField(row, 'unit_id'), row] as const),
+    );
+    const pending = sources.filter((source) => {
+      const row = existing.get(source.unitId);
+      return !row ||
+        stringField(row, 'index_hash') !== source.indexHash ||
+        stringField(row, 'status') !== 'ready' ||
+        !isL2Normalized(decodeDenseVector(row.vector, contract.dimensions));
+    });
+    const reused = sources.length - pending.length;
+    let embedded = 0;
+
+    try {
+      for (let start = 0; start < pending.length; start += DENSE_INDEX_BATCH_SIZE) {
+        if (signal?.aborted) throw new Error('Embedding indexing aborted.');
+        const batch = pending.slice(start, start + DENSE_INDEX_BATCH_SIZE);
+        const vectors = await provider.embed(batch.map((source) => source.denseText), signal);
+        if (vectors.length !== batch.length) throw new Error('Embedding response count did not match its request.');
+        this.transaction(() => {
+          const upsert = this.db.prepare(
+            `INSERT INTO retrieval_embeddings(unit_id, model_id, index_hash, vector, status, index_error, embedded_at)
+             VALUES (?, ?, ?, ?, 'ready', NULL, ?)
+             ON CONFLICT(unit_id, model_id) DO UPDATE SET
+               index_hash = excluded.index_hash,
+               vector = excluded.vector,
+               status = 'ready',
+               index_error = NULL,
+               embedded_at = excluded.embedded_at`,
+          );
+          batch.forEach((source, index) => {
+            const vector = normalizeDenseVector(vectors[index]!, contract.dimensions);
+            upsert.run(source.unitId, modelId, source.indexHash, encodeDenseVector(vector), new Date().toISOString());
+          });
+        });
+        embedded += batch.length;
+      }
+    } catch {
+      this.transaction(() => {
+        this.writeDenseIndexState(contract, sourceDigest, 'error', 'Embedding provider request failed.');
+      });
+      return { status: 'error', modelId, sources: sources.length, embedded, reused };
+    }
+
+    this.transaction(() => {
+      // A vector may only survive when its source unit and source hash still
+      // exist. This makes deletes and content changes restart-safe without an
+      // FK to the intentionally rebuildable sparse unit table.
+      this.db.prepare(
+        `DELETE FROM retrieval_embeddings
+         WHERE model_id = ? AND NOT EXISTS (
+           SELECT 1 FROM sparse_retrieval_units u
+           WHERE u.unit_id = retrieval_embeddings.unit_id
+             AND u.index_hash = retrieval_embeddings.index_hash
+         )`,
+      ).run(modelId);
+      this.writeDenseIndexState(contract, sourceDigest, 'ready', null);
+    });
+    return { status: 'ready', modelId, sources: sources.length, embedded, reused };
+  }
+
+  /**
+   * Fuse scoped BM25 and scoped exact-cosine candidates with reciprocal-rank
+   * fusion. If dense vectors are absent, incomplete, invalid, or mismatched,
+   * this returns lexical candidates only — no recency fallback and no leak.
+   */
+  async searchHybrid(
+    request: SparseRetrievalRequest,
+    dense?: DenseQuery,
+  ): Promise<HybridCandidate[]> {
+    const lexical = await this.searchSparse(request);
+    if (!dense) return fuseCandidates(lexical, []);
+
+    let denseCandidates: DenseCandidate[] = [];
+    try {
+      denseCandidates = this.searchDense(request, dense);
+    } catch {
+      // The lexical result is already safe and useful. A malformed optional
+      // vector must not turn a read-only browser task into an error.
+    }
+    return fuseCandidates(lexical, denseCandidates);
+  }
+
   async all(): Promise<MemoryEntry[]> {
     return this.readAll();
   }
@@ -605,6 +764,229 @@ export class SqliteMemoryStore implements MemoryStore {
     });
   }
 
+  private searchDense(
+    request: SparseRetrievalRequest,
+    dense: DenseQuery,
+  ): DenseCandidate[] {
+    assertDenseContract(dense.contract);
+    const query = normalizeDenseVector(dense.vector, dense.contract.dimensions);
+    const sources = this.sparseSources();
+    this.ensureSparseIndex(sources);
+    this.ensureDenseSchema();
+    const modelId = this.denseIndexReady(dense.contract, sources);
+    if (!modelId) return [];
+
+    const kinds = [...new Set(request.kinds)];
+    if (kinds.length === 0 || request.limit <= 0) return [];
+    const kindPlaceholders = kinds.map(() => '?').join(', ');
+    const scope = retrievalScopeSql(request.scope, 'u');
+    const rows = this.db
+      .prepare(
+        `SELECT u.*, e.vector
+         FROM retrieval_embeddings e
+         JOIN sparse_retrieval_units u
+           ON u.unit_id = e.unit_id AND u.index_hash = e.index_hash
+         LEFT JOIN memory_entries m ON m.id = u.memory_id
+         WHERE e.model_id = ?
+           AND e.status = 'ready'
+           AND u.kind IN (${kindPlaceholders})
+           AND ${scope.sql}
+           AND (
+             u.memory_id IS NULL OR (
+               m.id IS NOT NULL AND m.index_status = 'ready' AND (
+                 m.success_count + m.failure_count < 3 OR
+                 m.failure_count * 2 < m.success_count + m.failure_count
+               )
+             )
+           )`,
+      )
+      .all(modelId, ...kinds, ...scope.params);
+    const scored = rows.flatMap((row) => {
+      const vector = decodeDenseVector(row.vector, dense.contract.dimensions);
+      if (!vector || !isL2Normalized(vector)) return [];
+      return [{ row, score: dotProduct(query, vector) }];
+    });
+    scored.sort((left, right) => right.score - left.score || stringField(left.row, 'unit_id').localeCompare(stringField(right.row, 'unit_id')));
+
+    const selected = scored.slice(0, request.limit);
+    const memoryIds = selected
+      .map(({ row }) => nullableStringField(row, 'memory_id'))
+      .filter((id): id is string => id !== undefined);
+    const memories = this.memoriesById(memoryIds);
+    return selected.map(({ row, score }, index) => ({
+      ...this.candidateFromRow(row, memories),
+      denseRank: index + 1,
+      denseScore: score,
+    }));
+  }
+
+  private candidateFromRow(row: Record<string, unknown>, memories: Map<string, MemoryEntry>): Omit<SparseCandidate, 'lexicalRank' | 'lexicalScore'> {
+    const memoryId = nullableStringField(row, 'memory_id');
+    const headingPath = nullableStringField(row, 'heading_path');
+    return {
+      unitId: stringField(row, 'unit_id'),
+      parentId: stringField(row, 'parent_id'),
+      kind: stringField(row, 'kind') as SparseRetrievalKind,
+      contentHash: stringField(row, 'content_hash'),
+      indexHash: stringField(row, 'index_hash'),
+      ...(nullableStringField(row, 'display_name')
+        ? { name: nullableStringField(row, 'display_name') }
+        : {}),
+      ...(nullableStringField(row, 'source') ? { source: nullableStringField(row, 'source') } : {}),
+      ...(nullableStringField(row, 'last_changed')
+        ? { lastChanged: nullableStringField(row, 'last_changed') }
+        : {}),
+      ...(headingPath ? { headingPath: sparseHeadingPath(headingPath) } : {}),
+      ...(memoryId && memories.get(memoryId) ? { memory: memories.get(memoryId)! } : {}),
+    };
+  }
+
+  private ensureDenseSchema(): void {
+    this.ensureSparseSchema();
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS dense_embedding_models (
+        id TEXT PRIMARY KEY,
+        provider TEXT NOT NULL,
+        model TEXT NOT NULL,
+        version TEXT NOT NULL,
+        dimensions INTEGER NOT NULL CHECK (dimensions > 0),
+        normalization TEXT NOT NULL CHECK (normalization = 'l2'),
+        encoding TEXT NOT NULL CHECK (encoding = 'float32-le-v1'),
+        config_hash TEXT NOT NULL,
+        active INTEGER NOT NULL CHECK (active IN (0, 1)),
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS retrieval_embeddings (
+        unit_id TEXT NOT NULL,
+        model_id TEXT NOT NULL REFERENCES dense_embedding_models(id) ON DELETE CASCADE,
+        index_hash TEXT NOT NULL,
+        vector BLOB NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('ready', 'error')),
+        index_error TEXT,
+        embedded_at TEXT NOT NULL,
+        PRIMARY KEY(unit_id, model_id)
+      );
+
+      CREATE INDEX IF NOT EXISTS retrieval_embeddings_model
+        ON retrieval_embeddings(model_id, status, unit_id);
+    `);
+  }
+
+  private activateDenseModel(contract: DenseEmbeddingContract): string {
+    const id = denseModelId(contract);
+    const configHash = denseModelConfigHash(contract);
+    this.transaction(() => {
+      this.db.prepare('UPDATE dense_embedding_models SET active = 0 WHERE active = 1 AND id <> ?').run(id);
+      this.db
+        .prepare(
+          `INSERT INTO dense_embedding_models(
+             id, provider, model, version, dimensions, normalization, encoding, config_hash, active, created_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+           ON CONFLICT(id) DO UPDATE SET active = 1`,
+        )
+        .run(
+          id,
+          contract.provider,
+          contract.model,
+          contract.version,
+          contract.dimensions,
+          contract.normalization,
+          contract.encoding,
+          configHash,
+          new Date().toISOString(),
+        );
+    });
+    return id;
+  }
+
+  private denseIndexReady(contract: DenseEmbeddingContract, sources: readonly SparseSourceUnit[]): string | undefined {
+    const modelId = denseModelId(contract);
+    const model = this.db
+      .prepare('SELECT config_hash FROM dense_embedding_models WHERE id = ? AND active = 1')
+      .get(modelId);
+    const state = this.db
+      .prepare(
+        `SELECT format_version, config_hash, source_digest, status
+         FROM retrieval_index_state WHERE component = ?`,
+      )
+      .get(DENSE_RETRIEVAL_COMPONENT);
+    const sourceDigest = denseSourceDigest(sources);
+    const ready =
+      model !== undefined &&
+      state !== undefined &&
+      stringField(model, 'config_hash') === denseModelConfigHash(contract) &&
+      stringField(state, 'format_version') === DENSE_RETRIEVAL_VERSION &&
+      stringField(state, 'config_hash') === denseModelConfigHash(contract) &&
+      stringField(state, 'source_digest') === sourceDigest &&
+      stringField(state, 'status') === 'ready' &&
+      this.denseVectorsHealthy(modelId, sources, contract.dimensions);
+    if (ready) return modelId;
+
+    if (
+      model !== undefined &&
+      state &&
+      stringField(state, 'config_hash') === denseModelConfigHash(contract) &&
+      stringField(state, 'status') === 'ready'
+    ) {
+      this.transaction(() => {
+        this.writeDenseIndexState(contract, sourceDigest, 'error', 'Dense vectors are missing or invalid.');
+      });
+    }
+    return undefined;
+  }
+
+  private denseVectorsHealthy(
+    modelId: string,
+    sources: readonly SparseSourceUnit[],
+    dimensions: number,
+  ): boolean {
+    const rows = this.db
+      .prepare(
+        `SELECT u.unit_id, u.index_hash, e.index_hash AS embedding_index_hash, e.vector, e.status
+         FROM sparse_retrieval_units u
+         LEFT JOIN retrieval_embeddings e ON e.unit_id = u.unit_id AND e.model_id = ?`,
+      )
+      .all(modelId);
+    if (rows.length !== sources.length) return false;
+    return rows.every((row) =>
+      nullableStringField(row, 'embedding_index_hash') === stringField(row, 'index_hash') &&
+      nullableStringField(row, 'status') === 'ready' &&
+      isL2Normalized(decodeDenseVector(row.vector, dimensions)),
+    );
+  }
+
+  private writeDenseIndexState(
+    contract: DenseEmbeddingContract,
+    sourceDigest: string,
+    status: 'ready' | 'error',
+    error: string | null,
+  ): void {
+    this.db
+      .prepare(
+        `INSERT INTO retrieval_index_state(
+           component, format_version, config_hash, source_digest, generation, status, index_error, updated_at
+         ) VALUES (?, ?, ?, ?, 1, ?, ?, ?)
+         ON CONFLICT(component) DO UPDATE SET
+           format_version = excluded.format_version,
+           config_hash = excluded.config_hash,
+           source_digest = excluded.source_digest,
+           generation = retrieval_index_state.generation + 1,
+           status = excluded.status,
+           index_error = excluded.index_error,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        DENSE_RETRIEVAL_COMPONENT,
+        DENSE_RETRIEVAL_VERSION,
+        denseModelConfigHash(contract),
+        sourceDigest,
+        status,
+        error,
+        new Date().toISOString(),
+      );
+  }
+
   private sparseSources(): SparseSourceUnit[] {
     const memories = this.db
       .prepare(`SELECT * FROM memory_entries WHERE index_status = 'ready' ORDER BY id ASC`)
@@ -625,6 +1007,7 @@ export class SqliteMemoryStore implements MemoryStore {
         title: sparseIndexText(title),
         context: sparseIndexText(entry.kind === 'route' ? entry.trigger ?? '' : ''),
         body: sparseIndexText(body),
+        denseText: denseMemoryText(entry),
         contentHash: memoryContentHash(entry),
         indexHash: memoryContentHash(entry),
         memoryId: entry.id,
@@ -658,6 +1041,7 @@ export class SqliteMemoryStore implements MemoryStore {
         title: sparseIndexText(name),
         context: sparseIndexText([source, ...headingPath].filter(Boolean).join(' ')),
         body: sparseIndexText(stringField(row, 'index_text')),
+        denseText: stringField(row, 'index_text').normalize('NFKC').trim(),
         contentHash: stringField(row, 'content_hash'),
         indexHash: stringField(row, 'index_hash'),
         knowledgeChunkId: stringField(row, 'id'),
@@ -695,8 +1079,8 @@ export class SqliteMemoryStore implements MemoryStore {
         `INSERT INTO sparse_retrieval_units(
            unit_rowid, unit_id, parent_id, kind, scope_kind, origin, account,
            display_name, source, last_changed, heading_path,
-           title, context, body, content_hash, index_hash, memory_id, knowledge_chunk_id
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           title, context, body, dense_text, content_hash, index_hash, memory_id, knowledge_chunk_id
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       );
       const insertFts = this.db.prepare(
         'INSERT INTO sparse_retrieval_fts(rowid, title, context, body) VALUES (?, ?, ?, ?)',
@@ -718,6 +1102,7 @@ export class SqliteMemoryStore implements MemoryStore {
           source.title,
           source.context,
           source.body,
+          source.denseText,
           source.contentHash,
           source.indexHash,
           source.memoryId ?? null,
@@ -781,6 +1166,7 @@ export class SqliteMemoryStore implements MemoryStore {
         title TEXT NOT NULL,
         context TEXT NOT NULL,
         body TEXT NOT NULL,
+        dense_text TEXT NOT NULL,
         content_hash TEXT NOT NULL,
         index_hash TEXT NOT NULL,
         memory_id TEXT UNIQUE,
@@ -805,6 +1191,7 @@ export class SqliteMemoryStore implements MemoryStore {
         tokenize = 'unicode61 remove_diacritics 2'
       );
     `);
+    this.ensureColumn('sparse_retrieval_units', 'dense_text', "TEXT NOT NULL DEFAULT ''");
   }
 
   private sparseIndexHealthy(): boolean {
@@ -1080,12 +1467,161 @@ function sparseSourceDigest(sources: readonly SparseSourceUnit[]): string {
           source: source.source ?? null,
           lastChanged: source.lastChanged ?? null,
           headingPath: source.headingPath ?? [],
+          denseText: source.denseText,
           contentHash: source.contentHash,
           indexHash: source.indexHash,
         })),
       ),
     )
     .digest('hex');
+}
+
+function denseSourceDigest(sources: readonly SparseSourceUnit[]): string {
+  return createHash('sha256')
+    .update(
+      JSON.stringify(
+        sources.map((source) => ({
+          unitId: source.unitId,
+          indexHash: source.indexHash,
+          denseText: source.denseText,
+        })),
+      ),
+    )
+    .digest('hex');
+}
+
+function denseMemoryText(entry: MemoryEntry): string {
+  if (entry.kind === 'route' && entry.route) {
+    return [entry.route.goal, entry.route.path].join('\n').normalize('NFKC').trim();
+  }
+  return [entry.trigger, entry.text].filter((part): part is string => Boolean(part && part.trim())).join('\n').normalize('NFKC').trim();
+}
+
+function retrievalScopeSql(scope: SparseRetrievalScope, alias: string): { sql: string; params: string[] } {
+  if (scope.account.status === 'identified') {
+    return {
+      sql:
+        `(${alias}.scope_kind = 'global' OR ` +
+        `(${alias}.scope_kind = 'origin' AND ${alias}.origin = ?) OR ` +
+        `(${alias}.scope_kind = 'account' AND ${alias}.origin = ? AND ${alias}.account = ?))`,
+      params: [scope.origin, scope.origin, scope.account.id],
+    };
+  }
+  return {
+    sql: `(${alias}.scope_kind = 'global' OR (${alias}.scope_kind = 'origin' AND ${alias}.origin = ?))`,
+    params: [scope.origin],
+  };
+}
+
+function assertDenseContract(contract: DenseEmbeddingContract): void {
+  if (
+    !contract.provider.trim() ||
+    !contract.model.trim() ||
+    !contract.version.trim() ||
+    !Number.isSafeInteger(contract.dimensions) ||
+    contract.dimensions <= 0 ||
+    contract.normalization !== 'l2' ||
+    contract.encoding !== 'float32-le-v1'
+  ) {
+    throw new Error('Invalid dense embedding contract.');
+  }
+}
+
+function denseModelConfigHash(contract: DenseEmbeddingContract): string {
+  return createHash('sha256')
+    .update(JSON.stringify({
+      provider: contract.provider,
+      model: contract.model,
+      version: contract.version,
+      dimensions: contract.dimensions,
+      normalization: contract.normalization,
+      encoding: contract.encoding,
+    }))
+    .digest('hex');
+}
+
+function denseModelId(contract: DenseEmbeddingContract): string {
+  return denseModelConfigHash(contract);
+}
+
+function normalizeDenseVector(vector: Float32Array, dimensions: number): Float32Array {
+  if (vector.length !== dimensions) throw new Error('Embedding vector dimensions do not match its contract.');
+  let squaredNorm = 0;
+  for (const value of vector) {
+    if (!Number.isFinite(value)) throw new Error('Embedding vector contained a non-finite value.');
+    squaredNorm += value * value;
+  }
+  if (!Number.isFinite(squaredNorm) || squaredNorm <= 0) throw new Error('Embedding vector had zero norm.');
+  const inverseNorm = 1 / Math.sqrt(squaredNorm);
+  const normalized = new Float32Array(vector.length);
+  for (let index = 0; index < vector.length; index++) normalized[index] = vector[index]! * inverseNorm;
+  return normalized;
+}
+
+function encodeDenseVector(vector: Float32Array): Uint8Array {
+  const bytes = new Uint8Array(vector.length * Float32Array.BYTES_PER_ELEMENT);
+  const view = new DataView(bytes.buffer);
+  vector.forEach((value, index) => view.setFloat32(index * Float32Array.BYTES_PER_ELEMENT, value, true));
+  return bytes;
+}
+
+function decodeDenseVector(value: unknown, dimensions: number): Float32Array | undefined {
+  if (!(value instanceof Uint8Array) || value.byteLength !== dimensions * Float32Array.BYTES_PER_ELEMENT) return undefined;
+  const view = new DataView(value.buffer, value.byteOffset, value.byteLength);
+  const vector = new Float32Array(dimensions);
+  for (let index = 0; index < dimensions; index++) vector[index] = view.getFloat32(index * Float32Array.BYTES_PER_ELEMENT, true);
+  return vector;
+}
+
+function isL2Normalized(vector: Float32Array | undefined): vector is Float32Array {
+  if (!vector || vector.length === 0) return false;
+  let squaredNorm = 0;
+  for (const value of vector) {
+    if (!Number.isFinite(value)) return false;
+    squaredNorm += value * value;
+  }
+  return Number.isFinite(squaredNorm) && Math.abs(squaredNorm - 1) < 0.002;
+}
+
+function dotProduct(left: Float32Array, right: Float32Array): number {
+  let score = 0;
+  for (let index = 0; index < left.length; index++) score += left[index]! * right[index]!;
+  return score;
+}
+
+function fuseCandidates(lexical: readonly SparseCandidate[], dense: readonly DenseCandidate[]): HybridCandidate[] {
+  const fused = new Map<string, HybridCandidate>();
+  for (const candidate of lexical) {
+    fused.set(candidate.unitId, {
+      ...candidate,
+      fusedRank: 0,
+      rrfScore: 1 / (RRF_K + candidate.lexicalRank),
+    });
+  }
+  for (const candidate of dense) {
+    const previous = fused.get(candidate.unitId);
+    if (previous) {
+      previous.denseRank = candidate.denseRank;
+      previous.denseScore = candidate.denseScore;
+      previous.rrfScore += 1 / (RRF_K + candidate.denseRank);
+      continue;
+    }
+    fused.set(candidate.unitId, {
+      ...candidate,
+      fusedRank: 0,
+      rrfScore: 1 / (RRF_K + candidate.denseRank),
+    });
+  }
+  return [...fused.values()]
+    .sort((left, right) => {
+      const score = right.rrfScore - left.rrfScore;
+      if (score !== 0) return score;
+      const bestRank = Math.min(left.lexicalRank ?? Infinity, left.denseRank ?? Infinity) -
+        Math.min(right.lexicalRank ?? Infinity, right.denseRank ?? Infinity);
+      if (bestRank !== 0) return bestRank;
+      return left.unitId.localeCompare(right.unitId);
+    })
+    .map((candidate, index) => ({ ...candidate, fusedRank: index + 1 }));
 }
 
 function sparseHeadingPath(raw: string): string[] {
