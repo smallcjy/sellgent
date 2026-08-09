@@ -2,6 +2,7 @@ import type { LlmClient } from '../llm/client.js';
 import type { Perception } from '../perception/perception.js';
 import type { FinishedRun, MemoryPort } from '../kernel/loop.js';
 import type { MemoryStore } from './memoryStore.js';
+import type { SparseCandidate, SparseRetrievalRequest } from './jsonlMemoryStore.js';
 import type { TemplateStore } from './templateStore.js';
 import { distillCorrection } from './distill.js';
 import { distillRoute } from './distillRoute.js';
@@ -19,7 +20,7 @@ import {
 import { estimateTokens } from '../agent/tokenEstimate.js';
 
 export interface MemoryServiceDeps {
-  store: MemoryStore;
+  store: MemoryStore & Partial<SparseSearchableStore>;
   templateStore?: TemplateStore;
   /**
    * Memory base directory, used to resolve `[[name]]` knowledge references.
@@ -56,6 +57,10 @@ export interface MemoryServiceDeps {
   onBeforeAsk?: () => void;
 }
 
+interface SparseSearchableStore {
+  searchSparse(request: SparseRetrievalRequest): Promise<SparseCandidate[]>;
+}
+
 /**
  * Binds the store, the distiller, and the page to the narrow port the kernel
  * uses. This is the only place that knows all three.
@@ -86,12 +91,22 @@ export class MemoryService implements MemoryPort {
 
   constructor(private readonly deps: MemoryServiceDeps) {}
 
-  async recallForCurrentPage(signal?: AbortSignal): Promise<string> {
+  async recallForCurrentPage(request: string, signal?: AbortSignal): Promise<string> {
     const url = await this.deps.perception.currentUrl(signal);
     const origin = originOf(url);
     if (!origin) return '';
 
-    const entries = await this.deps.store.recall(origin, this.deps.account);
+    const entries = this.deps.store.searchSparse
+      ? (await this.deps.store.searchSparse({
+          query: request,
+          scope: this.deps.account
+            ? { origin, account: { status: 'identified', id: this.deps.account } }
+            : { origin, account: { status: 'unavailable' } },
+          kinds: ['site_knowledge', 'working_strategy'],
+          limit: 8,
+        }))
+          .flatMap((candidate) => candidate.memory ? [candidate.memory] : [])
+      : await this.deps.store.recall(origin, this.deps.account);
     const rendered = renderMemories(entries);
 
     // Track which memories were recalled so we can mark their outcome later

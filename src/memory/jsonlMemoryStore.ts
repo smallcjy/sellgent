@@ -8,6 +8,64 @@ import type { MemoryEntry, MemoryStore, NewMemoryEntry, RouteDetail } from './me
 /** How many memories may be injected at once. */
 const DEFAULT_RECALL_LIMIT = 8;
 
+const SPARSE_RETRIEVAL_COMPONENT = 'sparse-retrieval';
+const SPARSE_RETRIEVAL_VERSION = 'sparse-bm25-v1';
+const SPARSE_RETRIEVAL_CONFIG_HASH = createHash('sha256')
+  .update('unicode61+cjk-bigram+identifier-normalization-v1')
+  .digest('hex');
+
+export type SparseRetrievalKind = MemoryEntry['kind'] | 'knowledge';
+
+/** A page scope resolved by code before retrieval starts. */
+export type SparseRetrievalScope =
+  | { origin: string; account: { status: 'identified'; id: string } }
+  | { origin: string; account: { status: 'unavailable' } };
+
+export interface SparseRetrievalRequest {
+  query: string;
+  scope: SparseRetrievalScope;
+  kinds: readonly SparseRetrievalKind[];
+  limit: number;
+}
+
+/** Retrieval metadata only. Knowledge bodies remain behind TemplateStore's evidence boundary. */
+export interface SparseCandidate {
+  unitId: string;
+  parentId: string;
+  kind: SparseRetrievalKind;
+  lexicalRank: number;
+  lexicalScore: number;
+  contentHash: string;
+  indexHash: string;
+  name?: string;
+  source?: string;
+  lastChanged?: string;
+  headingPath?: string[];
+  memory?: MemoryEntry;
+}
+
+type SparseScopeKind = 'global' | 'origin' | 'account';
+
+interface SparseSourceUnit {
+  unitId: string;
+  parentId: string;
+  kind: SparseRetrievalKind;
+  scopeKind: SparseScopeKind;
+  origin?: string;
+  account?: string;
+  name?: string;
+  source?: string;
+  lastChanged?: string;
+  headingPath?: string[];
+  title: string;
+  context: string;
+  body: string;
+  contentHash: string;
+  indexHash: string;
+  memoryId?: string;
+  knowledgeChunkId?: string;
+}
+
 /**
  * Local JSONL implementation of the memory store (one file, one entry per line).
  *
@@ -399,6 +457,84 @@ export class SqliteMemoryStore implements MemoryStore {
     );
   }
 
+  /**
+   * Search the local, rebuildable sparse index. This is intentionally outside
+   * MemoryStore: canonical memory writes remain a narrow boundary, while
+   * BM25/FTS are replaceable derived data.
+   */
+  async searchSparse(request: SparseRetrievalRequest): Promise<SparseCandidate[]> {
+    const match = sparseMatchQuery(request.query);
+    const kinds = [...new Set(request.kinds)];
+    if (!match || kinds.length === 0 || request.limit <= 0) return [];
+
+    const sources = this.sparseSources();
+    this.ensureSparseIndex(sources);
+
+    const kindPlaceholders = kinds.map(() => '?').join(', ');
+    const scope = request.scope.account.status === 'identified'
+      ? {
+          sql:
+            `(u.scope_kind = 'global' OR ` +
+            `(u.scope_kind = 'origin' AND u.origin = ?) OR ` +
+            `(u.scope_kind = 'account' AND u.origin = ? AND u.account = ?))`,
+          params: [request.scope.origin, request.scope.origin, request.scope.account.id],
+        }
+      : {
+          sql: `(u.scope_kind = 'global' OR (u.scope_kind = 'origin' AND u.origin = ?))`,
+          params: [request.scope.origin],
+        };
+
+    const rows = this.db
+      .prepare(
+        `SELECT u.*, bm25(sparse_retrieval_fts, 8.0, 3.0, 1.0) AS lexical_score
+         FROM sparse_retrieval_fts
+         JOIN sparse_retrieval_units u ON u.unit_rowid = sparse_retrieval_fts.rowid
+         LEFT JOIN memory_entries m ON m.id = u.memory_id
+         WHERE sparse_retrieval_fts MATCH ?
+           AND u.kind IN (${kindPlaceholders})
+           AND ${scope.sql}
+           AND (
+             u.memory_id IS NULL OR (
+               m.id IS NOT NULL AND m.index_status = 'ready' AND (
+                 m.success_count + m.failure_count < 3 OR
+                 m.failure_count * 2 < m.success_count + m.failure_count
+               )
+             )
+           )
+         ORDER BY lexical_score ASC, u.unit_id ASC
+         LIMIT ?`,
+      )
+      .all(match, ...kinds, ...scope.params, request.limit);
+
+    const memoryIds = rows
+      .map((row) => nullableStringField(row, 'memory_id'))
+      .filter((id): id is string => id !== undefined);
+    const memories = this.memoriesById(memoryIds);
+
+    return rows.map((row, index) => {
+      const memoryId = nullableStringField(row, 'memory_id');
+      const headingPath = nullableStringField(row, 'heading_path');
+      return {
+        unitId: stringField(row, 'unit_id'),
+        parentId: stringField(row, 'parent_id'),
+        kind: stringField(row, 'kind') as SparseRetrievalKind,
+        lexicalRank: index + 1,
+        lexicalScore: numberField(row, 'lexical_score'),
+        contentHash: stringField(row, 'content_hash'),
+        indexHash: stringField(row, 'index_hash'),
+        ...(nullableStringField(row, 'display_name')
+          ? { name: nullableStringField(row, 'display_name') }
+          : {}),
+        ...(nullableStringField(row, 'source') ? { source: nullableStringField(row, 'source') } : {}),
+        ...(nullableStringField(row, 'last_changed')
+          ? { lastChanged: nullableStringField(row, 'last_changed') }
+          : {}),
+        ...(headingPath ? { headingPath: sparseHeadingPath(headingPath) } : {}),
+        ...(memoryId && memories.get(memoryId) ? { memory: memories.get(memoryId)! } : {}),
+      };
+    });
+  }
+
   async all(): Promise<MemoryEntry[]> {
     return this.readAll();
   }
@@ -467,6 +603,235 @@ export class SqliteMemoryStore implements MemoryStore {
         .run(sourcePath, contentHash, importedAt);
       return { sourcePresent: true, imported, existing, skipped: false };
     });
+  }
+
+  private sparseSources(): SparseSourceUnit[] {
+    const memories = this.db
+      .prepare(`SELECT * FROM memory_entries WHERE index_status = 'ready' ORDER BY id ASC`)
+      .all()
+      .map((row) => this.toEntry(row));
+    const sources: SparseSourceUnit[] = memories.map((entry) => {
+      const route = entry.route;
+      const title = route?.goal ?? entry.trigger ?? '';
+      const body = route?.path ?? entry.text;
+      return {
+        unitId: `memory:${entry.id}`,
+        parentId: `memory:${entry.id}`,
+        kind: entry.kind,
+        scopeKind: entry.kind === 'site_knowledge' ? 'origin' : 'account',
+        origin: entry.origin,
+        ...(entry.account ? { account: entry.account } : {}),
+        ...(title ? { name: title } : {}),
+        title: sparseIndexText(title),
+        context: sparseIndexText(entry.kind === 'route' ? entry.trigger ?? '' : ''),
+        body: sparseIndexText(body),
+        contentHash: memoryContentHash(entry),
+        indexHash: memoryContentHash(entry),
+        memoryId: entry.id,
+      };
+    });
+
+    if (!this.tableExists('knowledge_documents') || !this.tableExists('knowledge_chunks')) return sources;
+    const chunks = this.db
+      .prepare(
+        `SELECT c.id, c.document_id, c.heading_path, c.index_text, c.content_hash, c.index_hash,
+                d.name, d.provenance_source, d.last_changed
+         FROM knowledge_chunks c JOIN knowledge_documents d ON d.id = c.document_id
+         WHERE d.index_status = 'ready'
+         ORDER BY d.id ASC, c.ordinal ASC`,
+      )
+      .all();
+    for (const row of chunks) {
+      const name = stringField(row, 'name');
+      const source = nullableStringField(row, 'provenance_source');
+      const lastChanged = stringField(row, 'last_changed');
+      const headingPath = sparseHeadingPath(stringField(row, 'heading_path'));
+      sources.push({
+        unitId: `knowledge:${stringField(row, 'id')}`,
+        parentId: `knowledge-document:${stringField(row, 'document_id')}`,
+        kind: 'knowledge',
+        scopeKind: 'global',
+        name,
+        ...(source ? { source } : {}),
+        lastChanged,
+        headingPath,
+        title: sparseIndexText(name),
+        context: sparseIndexText([source, ...headingPath].filter(Boolean).join(' ')),
+        body: sparseIndexText(stringField(row, 'index_text')),
+        contentHash: stringField(row, 'content_hash'),
+        indexHash: stringField(row, 'index_hash'),
+        knowledgeChunkId: stringField(row, 'id'),
+      });
+    }
+    return sources;
+  }
+
+  private ensureSparseIndex(sources: readonly SparseSourceUnit[]): void {
+    this.ensureSparseSchema();
+    const sourceDigest = sparseSourceDigest(sources);
+    const state = this.db
+      .prepare(
+        `SELECT format_version, config_hash, source_digest, status
+         FROM retrieval_index_state WHERE component = ?`,
+      )
+      .get(SPARSE_RETRIEVAL_COMPONENT);
+    const count = this.db.prepare('SELECT count(*) AS count FROM sparse_retrieval_units').get();
+    const current =
+      state &&
+      count &&
+      stringField(state, 'format_version') === SPARSE_RETRIEVAL_VERSION &&
+      stringField(state, 'config_hash') === SPARSE_RETRIEVAL_CONFIG_HASH &&
+      stringField(state, 'source_digest') === sourceDigest &&
+      stringField(state, 'status') === 'ready' &&
+      numberField(count, 'count') === sources.length &&
+      this.sparseIndexHealthy();
+    if (current) return;
+
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.db.prepare('DELETE FROM sparse_retrieval_units').run();
+      this.db.prepare("INSERT INTO sparse_retrieval_fts(sparse_retrieval_fts) VALUES ('delete-all')").run();
+      const insertUnit = this.db.prepare(
+        `INSERT INTO sparse_retrieval_units(
+           unit_rowid, unit_id, parent_id, kind, scope_kind, origin, account,
+           display_name, source, last_changed, heading_path,
+           title, context, body, content_hash, index_hash, memory_id, knowledge_chunk_id
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+      const insertFts = this.db.prepare(
+        'INSERT INTO sparse_retrieval_fts(rowid, title, context, body) VALUES (?, ?, ?, ?)',
+      );
+      sources.forEach((source, index) => {
+        const rowid = index + 1;
+        insertUnit.run(
+          rowid,
+          source.unitId,
+          source.parentId,
+          source.kind,
+          source.scopeKind,
+          source.origin ?? null,
+          source.account ?? null,
+          source.name ?? null,
+          source.source ?? null,
+          source.lastChanged ?? null,
+          source.headingPath ? JSON.stringify(source.headingPath) : null,
+          source.title,
+          source.context,
+          source.body,
+          source.contentHash,
+          source.indexHash,
+          source.memoryId ?? null,
+          source.knowledgeChunkId ?? null,
+        );
+        insertFts.run(rowid, source.title, source.context, source.body);
+      });
+      this.db
+        .prepare(
+          `INSERT INTO retrieval_index_state(
+             component, format_version, config_hash, source_digest, generation, status, index_error, updated_at
+           ) VALUES (?, ?, ?, ?, 1, 'ready', NULL, ?)
+           ON CONFLICT(component) DO UPDATE SET
+             format_version = excluded.format_version,
+             config_hash = excluded.config_hash,
+             source_digest = excluded.source_digest,
+             generation = retrieval_index_state.generation + 1,
+             status = 'ready',
+             index_error = NULL,
+             updated_at = excluded.updated_at`,
+        )
+        .run(
+          SPARSE_RETRIEVAL_COMPONENT,
+          SPARSE_RETRIEVAL_VERSION,
+          SPARSE_RETRIEVAL_CONFIG_HASH,
+          sourceDigest,
+          new Date().toISOString(),
+        );
+      this.db.exec('COMMIT');
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  private ensureSparseSchema(): void {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS retrieval_index_state (
+        component TEXT PRIMARY KEY,
+        format_version TEXT NOT NULL,
+        config_hash TEXT NOT NULL,
+        source_digest TEXT NOT NULL,
+        generation INTEGER NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('ready', 'error')),
+        index_error TEXT,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS sparse_retrieval_units (
+        unit_rowid INTEGER PRIMARY KEY,
+        unit_id TEXT NOT NULL UNIQUE,
+        parent_id TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('site_knowledge', 'working_strategy', 'route', 'knowledge')),
+        scope_kind TEXT NOT NULL CHECK (scope_kind IN ('global', 'origin', 'account')),
+        origin TEXT,
+        account TEXT,
+        display_name TEXT,
+        source TEXT,
+        last_changed TEXT,
+        heading_path TEXT,
+        title TEXT NOT NULL,
+        context TEXT NOT NULL,
+        body TEXT NOT NULL,
+        content_hash TEXT NOT NULL,
+        index_hash TEXT NOT NULL,
+        memory_id TEXT UNIQUE,
+        knowledge_chunk_id TEXT UNIQUE,
+        CHECK (
+          (memory_id IS NOT NULL AND knowledge_chunk_id IS NULL) OR
+          (memory_id IS NULL AND knowledge_chunk_id IS NOT NULL)
+        ),
+        CHECK (
+          (scope_kind = 'global' AND origin IS NULL AND account IS NULL) OR
+          (scope_kind = 'origin' AND origin IS NOT NULL AND account IS NULL) OR
+          (scope_kind = 'account' AND origin IS NOT NULL AND account IS NOT NULL)
+        )
+      );
+
+      CREATE INDEX IF NOT EXISTS sparse_retrieval_units_scope
+        ON sparse_retrieval_units(kind, scope_kind, origin, account);
+
+      CREATE VIRTUAL TABLE IF NOT EXISTS sparse_retrieval_fts USING fts5(
+        title, context, body,
+        content = '',
+        tokenize = 'unicode61 remove_diacritics 2'
+      );
+    `);
+  }
+
+  private sparseIndexHealthy(): boolean {
+    try {
+      this.db.prepare("INSERT INTO sparse_retrieval_fts(sparse_retrieval_fts) VALUES ('integrity-check')").run();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private tableExists(name: string): boolean {
+    return this.db
+      .prepare(`SELECT 1 AS present FROM sqlite_master WHERE type = 'table' AND name = ?`)
+      .get(name) !== undefined;
+  }
+
+  private memoriesById(ids: readonly string[]): Map<string, MemoryEntry> {
+    const unique = [...new Set(ids)];
+    if (unique.length === 0) return new Map();
+    const rows = this.db
+      .prepare(`SELECT * FROM memory_entries WHERE id IN (${unique.map(() => '?').join(', ')})`)
+      .all(...unique);
+    return new Map(rows.map((row) => {
+      const entry = this.toEntry(row);
+      return [entry.id, entry] as const;
+    }));
   }
 
   private insert(entry: MemoryEntry, ignoreConflict = false, lineage = RUNTIME_MEMORY_LINEAGE) {
@@ -645,6 +1010,91 @@ export async function migrateJsonlMemoryStore(
   const contentHash = createHash('sha256').update(raw).digest('hex');
   const entries = await new JsonlMemoryStore(sourcePath).all();
   return target.importLegacyJsonl(sourcePath, contentHash, entries);
+}
+
+/**
+ * Preserve raw text while adding stable CJK bigrams and compact identifiers.
+ * `unicode61` alone treats an uninterrupted Chinese sentence as one token;
+ * the appended tokens make short field names and embedded terms searchable.
+ */
+function sparseIndexText(text: string): string {
+  const normalized = text.normalize('NFKC').toLowerCase();
+  return `${normalized}\n${sparseTerms(normalized).join(' ')}`.trim();
+}
+
+/** Compile user text into quoted FTS5 terms; raw user text is never MATCH syntax. */
+function sparseMatchQuery(query: string): string {
+  const normalized = query.normalize('NFKC').toLowerCase();
+  const groups: string[] = [];
+  for (const run of normalized.matchAll(/[\p{Script=Han}]+/gu)) {
+    const chars = [...run[0]!];
+    const terms = chars.length === 1
+      ? chars
+      : chars.slice(0, -1).map((char, index) => `${char}${chars[index + 1]!}`);
+    if (terms.length > 0) groups.push(`(${terms.map(sparseQuote).join(' AND ')})`);
+  }
+  for (const token of normalized.matchAll(/[\p{L}\p{N}]+(?:[-_./][\p{L}\p{N}]+)*/gu)) {
+    const terms = sparseIdentifierTerms(token[0]!);
+    if (terms.length > 0) groups.push(`(${terms.map(sparseQuote).join(' OR ')})`);
+  }
+  return groups.join(' OR ');
+}
+
+function sparseTerms(text: string): string[] {
+  const terms = new Set<string>();
+  for (const run of text.matchAll(/[\p{Script=Han}]+/gu)) {
+    const chars = [...run[0]!];
+    if (chars.length === 1) terms.add(chars[0]!);
+    for (let index = 0; index < chars.length - 1; index++) {
+      terms.add(`${chars[index]!}${chars[index + 1]!}`);
+    }
+  }
+  for (const token of text.matchAll(/[\p{L}\p{N}]+(?:[-_./][\p{L}\p{N}]+)*/gu)) {
+    for (const term of sparseIdentifierTerms(token[0]!)) terms.add(term);
+  }
+  return [...terms];
+}
+
+function sparseIdentifierTerms(token: string): string[] {
+  const compact = token.replace(/[^\p{L}\p{N}]/gu, '');
+  const parts = token.split(/[-_./]+/).filter(Boolean);
+  return [...new Set([token, compact, ...parts].filter((term) => term.length > 0))];
+}
+
+function sparseQuote(term: string): string {
+  return `"${term.replaceAll('"', '""')}"`;
+}
+
+function sparseSourceDigest(sources: readonly SparseSourceUnit[]): string {
+  return createHash('sha256')
+    .update(
+      JSON.stringify(
+        sources.map((source) => ({
+          unitId: source.unitId,
+          parentId: source.parentId,
+          kind: source.kind,
+          scopeKind: source.scopeKind,
+          origin: source.origin ?? null,
+          account: source.account ?? null,
+          name: source.name ?? null,
+          source: source.source ?? null,
+          lastChanged: source.lastChanged ?? null,
+          headingPath: source.headingPath ?? [],
+          contentHash: source.contentHash,
+          indexHash: source.indexHash,
+        })),
+      ),
+    )
+    .digest('hex');
+}
+
+function sparseHeadingPath(raw: string): string[] {
+  try {
+    const value: unknown = JSON.parse(raw);
+    return Array.isArray(value) && value.every((item) => typeof item === 'string') ? value : [];
+  } catch {
+    return [];
+  }
 }
 
 /** Compare texts ignoring case and surrounding whitespace. */

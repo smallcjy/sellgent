@@ -148,8 +148,8 @@ export interface KernelDeps {
  * "the user corrected me"; it does not know about stores, files, or distillers.
  */
 export interface MemoryPort {
-  /** Notes that apply to the page the browser is on right now. */
-  recallForCurrentPage(signal?: AbortSignal): Promise<string>;
+  /** Notes relevant to this request that apply to the page the browser is on right now. */
+  recallForCurrentPage(request: string, signal?: AbortSignal): Promise<string>;
   /**
    * A route for this request, if one is stored and code confirms the live page
    * still matches the one it was recorded on. Returns '' when there is none —
@@ -356,7 +356,7 @@ export class Kernel {
         if (this.deps.memory && rounds > 1) {
           if (!memoryInjected) {
             memoryInjected = true;
-            memoryNotes = await this.recall(signal);
+            memoryNotes = await this.recall(instruction, signal);
           }
 
 
@@ -1008,9 +1008,9 @@ export class Kernel {
     }
   }
 
-  private async recall(signal?: AbortSignal): Promise<string> {
+  private async recall(request: string, signal?: AbortSignal): Promise<string> {
     try {
-      return await this.deps.memory!.recallForCurrentPage(signal);
+      return await this.deps.memory!.recallForCurrentPage(request, signal);
     } catch {
       return '';
     }
