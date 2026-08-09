@@ -85,13 +85,14 @@
 
 完成条件：memory 与 knowledge 都具备完整、可查询、版本明确的 metadata；重启后结果不变；修改或删除一份来源后只更新对应索引项，旧内容不再被召回。
 
-### R2 — Knowledge ingestion 与 contextual chunking `[active]`
+### R2 — Knowledge ingestion 与 contextual chunking `[done]`
 
-- 按 Markdown 标题、段落和列表边界切块，避免固定长度从语义中间切断规则。
-- 每个 chunk 带文档名、source、heading path、lastChanged 和相邻上下文。
-- 为 embedding/BM25 构造简短 contextual prefix，但注入模型时保留原文和出处。
-- 对超长章节设置确定性上限和少量 overlap；对短章节不强行填满 chunk。
-- 解析失败的文档不进入可检索目录，并留下可诊断原因。
+- `[done]` 按 Markdown 标题、段落和列表边界切块，避免固定长度从语义中间切断规则。
+- `[done]` 每个 chunk 带文档名、source、heading path、lastChanged 和相邻上下文。
+- `[done]` 为 embedding/BM25 构造简短 contextual prefix，但注入模型时保留原文和出处。
+- `[done]` 对超长章节设置确定性上限和少量 overlap；对短章节不强行填满 chunk。
+- `[done]` 解析失败的文档不进入可检索目录，并留下可诊断原因。
+- `[done]` 已登录 Shopify Products 只读回归成功读取《定价器知识文档》、识别 9 个产品管理控件和 19 个产品；全程无写操作或确认卡。
 
 完成条件：真实长文档中的目标规则可以以单个或少量完整 chunk 被召回，不再要求加载整篇文档。
 
