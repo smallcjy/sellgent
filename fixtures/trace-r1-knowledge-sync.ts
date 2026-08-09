@@ -1,5 +1,5 @@
 /**
- * R1 knowledge metadata / bootstrap-chunk lifecycle trace.
+ * R1 knowledge metadata / chunk lifecycle trace.
  *
  * Run:
  *   MEMORY_DIR=memory/r0 npx tsx fixtures/trace-r1-knowledge-sync.ts
@@ -29,7 +29,7 @@ async function main(): Promise<void> {
   const databasePath = join(root, 'memory.sqlite');
   const initialSync = await store.syncKnowledge();
   const initial = await store.ensureDerivedIndexes();
-  assert(initial.documents === 300 && initial.chunks === 300, 'Initial sync did not index 300 documents/chunks.');
+  assert(initial.documents === 300 && initial.chunks >= 300, 'Initial sync did not index every R0 document.');
   assert(initialSync.changedSources === 300, 'Initial sync did not report every source as new.');
 
   const repeatedSync = await store.syncKnowledge();
@@ -44,7 +44,7 @@ async function main(): Promise<void> {
   const modifiedSync = await store.syncKnowledge();
   const modified = await store.ensureDerivedIndexes();
   assert(modifiedSync.changedSources === 1 && modifiedSync.deletedSources === 0, 'One document edit changed more than one source.');
-  assert(modified.documents === 300 && modified.chunks === 300, 'One document edit changed corpus size.');
+  assert(modified.documents === 300 && modified.chunks >= 300, 'One document edit removed indexed content.');
   assert(!modified.rebuilt, 'A valid one-document update rebuilt the whole index.');
 
   const db = new DatabaseSync(databasePath);
@@ -53,7 +53,7 @@ async function main(): Promise<void> {
     .prepare(`SELECT format_version, config_hash, source_digest, generation, status
               FROM retrieval_index_state WHERE component = 'knowledge-chunks'`)
     .get();
-  assert(state && state.format_version === 'bootstrap-whole-v1', 'Chunk index has no explicit format version.');
+  assert(state && state.format_version === 'markdown-structure-v2', 'Chunk index has no explicit format version.');
   assert(state.status === 'ready' && typeof state.source_digest === 'string', 'Chunk index state is not queryable.');
   const sourceState = db
     .prepare(`SELECT format_version, source_digest, status
@@ -72,7 +72,7 @@ async function main(): Promise<void> {
   assert(damaged && typeof damaged.id === 'string', 'No chunk was available for the damage check.');
   db.prepare('DELETE FROM knowledge_chunks WHERE id = ?').run(damaged.id);
   const repaired = await store.ensureDerivedIndexes();
-  assert(repaired.rebuilt && repaired.chunks === 300, 'Missing derived chunk was not detected and rebuilt.');
+  assert(repaired.rebuilt && repaired.chunks >= 300, 'Missing derived chunk was not detected and rebuilt.');
 
   const targetChunk = db
     .prepare(
@@ -99,7 +99,7 @@ async function main(): Promise<void> {
   const deletedSync = await store.syncKnowledge();
   const deleted = await store.ensureDerivedIndexes();
   assert(deletedSync.changedSources === 0 && deletedSync.deletedSources === 1, 'One document deletion was not isolated.');
-  assert(deleted.documents === 299 && deleted.chunks === 299, 'Deleted document or its chunk remained indexed.');
+  assert(deleted.documents === 299 && deleted.chunks >= 299, 'Deleted document or its chunk remained indexed.');
   const retainedVectors = db.prepare('SELECT count(*) AS count FROM chunk_embeddings WHERE chunk_id = ?').get(targetChunk.id);
   assert(retainedVectors && retainedVectors.count === 0, 'Deleting a source did not cascade to its vectors.');
 

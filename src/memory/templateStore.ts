@@ -3,6 +3,7 @@ import { mkdirSync } from 'node:fs';
 import { readFile, readdir, writeFile, mkdir, stat } from 'node:fs/promises';
 import { join, basename, dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { load as loadYaml } from 'js-yaml';
 import { unified } from 'unified';
 import remarkParse from 'remark-parse';
 import remarkGfm from 'remark-gfm';
@@ -135,12 +136,21 @@ interface IndexedKnowledgeSource {
   contentHash: string;
   status: 'ready' | 'error';
   error: string | null;
-  body?: string;
+  chunks?: KnowledgeChunkDraft[];
 }
 
 const KNOWLEDGE_CHUNK_COMPONENT = 'knowledge-chunks';
-const KNOWLEDGE_CHUNK_VERSION = 'bootstrap-whole-v1';
-const KNOWLEDGE_CHUNK_CONFIG_HASH = hash(`${KNOWLEDGE_CHUNK_VERSION}:body-v1`);
+const KNOWLEDGE_CHUNK_VERSION = 'markdown-structure-v2';
+const KNOWLEDGE_CHUNK_CONFIG_HASH = hash(
+  JSON.stringify({
+    version: KNOWLEDGE_CHUNK_VERSION,
+    targetTokens: KNOWLEDGE_CHUNK_TARGET_TOKENS,
+    hardMaxTokens: KNOWLEDGE_CHUNK_HARD_MAX_TOKENS,
+    overlapTokens: KNOWLEDGE_CHUNK_OVERLAP_TOKENS,
+    contextualPrefixTokens: KNOWLEDGE_CONTEXT_PREFIX_TOKENS,
+    adjacentContextTokens: KNOWLEDGE_ADJACENT_CONTEXT_TOKENS,
+  }),
+);
 const KNOWLEDGE_SOURCE_COMPONENT = 'knowledge-sources';
 const KNOWLEDGE_SOURCE_VERSION = 'markdown-source-v1';
 const KNOWLEDGE_SOURCE_CONFIG_HASH = hash('frontmatter-source-v1');
@@ -187,6 +197,9 @@ export class TemplateStore {
         ordinal INTEGER NOT NULL,
         body TEXT NOT NULL,
         index_text TEXT NOT NULL,
+        heading_path TEXT NOT NULL,
+        context_before TEXT NOT NULL,
+        context_after TEXT NOT NULL,
         content_hash TEXT NOT NULL,
         index_hash TEXT NOT NULL,
         chunker_version TEXT NOT NULL,
@@ -229,6 +242,9 @@ export class TemplateStore {
       );
     `);
     this.ensureColumn('knowledge_chunks', 'index_hash', "TEXT NOT NULL DEFAULT ''");
+    this.ensureColumn('knowledge_chunks', 'heading_path', "TEXT NOT NULL DEFAULT '[]'");
+    this.ensureColumn('knowledge_chunks', 'context_before', "TEXT NOT NULL DEFAULT ''");
+    this.ensureColumn('knowledge_chunks', 'context_after', "TEXT NOT NULL DEFAULT ''");
   }
 
   /**
@@ -489,7 +505,7 @@ export class TemplateStore {
          FROM retrieval_index_state WHERE component = ?`,
       )
       .get(KNOWLEDGE_CHUNK_COMPONENT);
-    const intact = this.knowledgeChunksIntact();
+    const intact = this.knowledgeChunksIntact(sources);
     const matches =
       state !== undefined &&
       stringColumn(state, 'format_version') === KNOWLEDGE_CHUNK_VERSION &&
@@ -622,8 +638,8 @@ export class TemplateStore {
       try {
         const [content, stats] = await Promise.all([readFile(join(dir, file), 'utf8'), stat(join(dir, file))]);
         const lastChanged = stats.mtime.toISOString().slice(0, 10);
-        const doc = parseKnowledgeDocument(name, content, lastChanged);
-        if (!doc) {
+        const parsed = parseKnowledgeDocumentResult(name, content, lastChanged);
+        if (!parsed.doc) {
           sources.push({
             id,
             name,
@@ -632,7 +648,21 @@ export class TemplateStore {
             lastChanged,
             contentHash: hash(content),
             status: 'error',
-            error: 'Knowledge frontmatter must contain source.',
+            error: parsed.error ?? 'Knowledge document could not be parsed.',
+          });
+          continue;
+        }
+        const chunks = chunkKnowledgeDocument(parsed.doc);
+        if (chunks.length === 0) {
+          sources.push({
+            id,
+            name,
+            relativePath,
+            source: parsed.doc.source,
+            lastChanged,
+            contentHash: hash(content),
+            status: 'error',
+            error: 'Knowledge document has no retrievable Markdown blocks.',
           });
           continue;
         }
@@ -640,12 +670,12 @@ export class TemplateStore {
           id,
           name,
           relativePath,
-          source: doc.source,
+          source: parsed.doc.source,
           lastChanged,
           contentHash: hash(content),
           status: 'ready',
           error: null,
-          body: doc.body,
+          chunks,
         });
       } catch (error) {
         sources.push({
@@ -694,25 +724,36 @@ export class TemplateStore {
     // An invalid source must not retain a previous valid chunk. That would make
     // a user-visible Markdown error silently recall old content.
     this.knowledgeDb!.prepare('DELETE FROM knowledge_chunks WHERE document_id = ?').run(source.id);
-    if (source.status !== 'ready' || source.body === undefined) return;
+    if (source.status !== 'ready' || source.chunks === undefined) return;
+    this.writeKnowledgeChunks(source);
+  }
 
-    const chunkerVersion = KNOWLEDGE_CHUNK_VERSION;
-    this.knowledgeDb!
-      .prepare(
-        `INSERT INTO knowledge_chunks(
-          id, document_id, ordinal, body, index_text, content_hash, index_hash, chunker_version, token_count
-        ) VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        hash(`${source.id}:${chunkerVersion}:0`),
-        source.id,
-        source.body,
-        source.body,
-        hash(source.body),
-        hash(source.body),
-        chunkerVersion,
-        Math.ceil(source.body.length / 4),
-      );
+  private writeKnowledgeChunks(source: IndexedKnowledgeSource): void {
+    if (source.status !== 'ready' || source.chunks === undefined) return;
+    for (const [ordinal, chunk] of source.chunks.entries()) {
+      const headingPath = JSON.stringify(chunk.headingPath);
+      this.knowledgeDb!
+        .prepare(
+          `INSERT INTO knowledge_chunks(
+            id, document_id, ordinal, body, index_text, heading_path, context_before, context_after,
+            content_hash, index_hash, chunker_version, token_count
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          hash(`${source.id}:${KNOWLEDGE_CHUNK_VERSION}:${ordinal}`),
+          source.id,
+          ordinal,
+          chunk.body,
+          chunk.indexText,
+          headingPath,
+          chunk.contextBefore,
+          chunk.contextAfter,
+          hash(chunk.body),
+          hash(`${headingPath}\n${chunk.contextBefore}\n${chunk.contextAfter}\n${chunk.indexText}`),
+          KNOWLEDGE_CHUNK_VERSION,
+          chunk.estimatedTokens,
+        );
+    }
   }
 
   private knowledgeSourceDigest(): string {
@@ -725,10 +766,11 @@ export class TemplateStore {
     return hash(rows.map((row) => `${stringColumn(row, 'id')}:${stringColumn(row, 'content_hash')}`).join('\n'));
   }
 
-  private knowledgeChunksIntact(): boolean {
+  private knowledgeChunksIntact(sources: IndexedKnowledgeSource[]): boolean {
     const rows = this.knowledgeDb!
       .prepare(
         `SELECT d.id AS document_id, c.id AS chunk_id, c.ordinal, c.body, c.index_text,
+                c.heading_path, c.context_before, c.context_after,
                 c.content_hash, c.index_hash, c.chunker_version, c.token_count
          FROM knowledge_documents d
          LEFT JOIN knowledge_chunks c ON c.document_id = d.id
@@ -736,30 +778,45 @@ export class TemplateStore {
          ORDER BY d.id ASC, c.ordinal ASC`,
       )
       .all();
-    const readyDocuments = numberColumn(
-      this.knowledgeDb!.prepare(`SELECT count(*) AS count FROM knowledge_documents WHERE index_status = 'ready'`).get()!,
-      'count',
-    );
-    if (rows.length !== readyDocuments) return false;
-    return rows.every((row) => {
+    const expected = sources.flatMap((source) =>
+      source.status === 'ready' && source.chunks
+        ? source.chunks.map((chunk, ordinal) => ({ source, chunk, ordinal }))
+        : [],
+    ).sort((a, b) => a.source.id.localeCompare(b.source.id) || a.ordinal - b.ordinal);
+    if (rows.length !== expected.length) return false;
+    return rows.every((row, index) => {
+      const expectation = expected[index];
       const documentId = nullableStringColumn(row, 'document_id');
       const chunkId = nullableStringColumn(row, 'chunk_id');
       const body = nullableStringColumn(row, 'body');
       const indexText = nullableStringColumn(row, 'index_text');
+      const headingPath = nullableStringColumn(row, 'heading_path');
+      const contextBefore = nullableStringColumn(row, 'context_before');
+      const contextAfter = nullableStringColumn(row, 'context_after');
       const contentHash = nullableStringColumn(row, 'content_hash');
       const indexHash = nullableStringColumn(row, 'index_hash');
       const chunkerVersion = nullableStringColumn(row, 'chunker_version');
-      if (!documentId || !chunkId || body === null || indexText === null || contentHash === null || indexHash === null || chunkerVersion === null) {
+      if (
+        !documentId || !chunkId || body === null || indexText === null || headingPath === null ||
+        contextBefore === null || contextAfter === null || contentHash === null || indexHash === null ||
+        chunkerVersion === null
+      ) {
         return false;
       }
+      const expectedHeadingPath = JSON.stringify(expectation.chunk.headingPath);
       return (
-        chunkId === hash(`${documentId}:${KNOWLEDGE_CHUNK_VERSION}:0`) &&
-        numberColumn(row, 'ordinal') === 0 &&
-        indexText === body &&
-        contentHash === hash(body) &&
-        indexHash === hash(body) &&
+        documentId === expectation.source.id &&
+        chunkId === hash(`${documentId}:${KNOWLEDGE_CHUNK_VERSION}:${expectation.ordinal}`) &&
+        numberColumn(row, 'ordinal') === expectation.ordinal &&
+        body === expectation.chunk.body &&
+        indexText === expectation.chunk.indexText &&
+        headingPath === expectedHeadingPath &&
+        contextBefore === expectation.chunk.contextBefore &&
+        contextAfter === expectation.chunk.contextAfter &&
+        contentHash === hash(expectation.chunk.body) &&
+        indexHash === hash(`${expectedHeadingPath}\n${contextBefore}\n${contextAfter}\n${indexText}`) &&
         chunkerVersion === KNOWLEDGE_CHUNK_VERSION &&
-        numberColumn(row, 'token_count') === Math.ceil(body.length / 4)
+        numberColumn(row, 'token_count') === expectation.chunk.estimatedTokens
       );
     });
   }
@@ -767,24 +824,7 @@ export class TemplateStore {
   private rebuildKnowledgeChunks(sources: IndexedKnowledgeSource[]): void {
     this.knowledgeDb!.exec('DELETE FROM knowledge_chunks');
     for (const source of sources) {
-      if (source.status !== 'ready' || source.body === undefined) continue;
-      const chunkerVersion = KNOWLEDGE_CHUNK_VERSION;
-      this.knowledgeDb!
-        .prepare(
-          `INSERT INTO knowledge_chunks(
-            id, document_id, ordinal, body, index_text, content_hash, index_hash, chunker_version, token_count
-          ) VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?)`,
-        )
-        .run(
-          hash(`${source.id}:${chunkerVersion}:0`),
-          source.id,
-          source.body,
-          source.body,
-          hash(source.body),
-          hash(source.body),
-          chunkerVersion,
-          Math.ceil(source.body.length / 4),
-        );
+      this.writeKnowledgeChunks(source);
     }
   }
 
@@ -869,21 +909,41 @@ function knowledgeInputDigest(sources: IndexedKnowledgeSource[]): string {
   );
 }
 
-/** Parse the only knowledge frontmatter field the runtime depends on. */
-function parseKnowledgeDocument(name: string, content: string, lastChanged: string): KnowledgeDoc | undefined {
-  const match = /^---\n([\s\S]+?)\n---/.exec(content);
-  if (!match) return undefined;
+interface KnowledgeParseResult {
+  doc?: KnowledgeDoc;
+  error?: string;
+}
 
-  let source = '';
-  for (const line of match[1].split('\n')) {
-    const colonIdx = line.indexOf(':');
-    if (colonIdx === -1) continue;
-    if (line.slice(0, colonIdx).trim() === 'source') {
-      source = line.slice(colonIdx + 1).trim();
-    }
+/** Parse the small frontmatter contract and retain a diagnostic for ingestion. */
+function parseKnowledgeDocumentResult(name: string, content: string, lastChanged: string): KnowledgeParseResult {
+  const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(content);
+  if (!match) return { error: 'Knowledge frontmatter must start and end with ---.' };
+
+  let frontmatter: unknown;
+  try {
+    frontmatter = loadYaml(match[1]);
+  } catch (error) {
+    return { error: `Knowledge frontmatter YAML could not be parsed: ${errorMessage(error)}` };
   }
-  if (!source) return undefined;
-  return { name, source, lastChanged, body: content.slice(match[0].length).trim() };
+  if (!frontmatter || typeof frontmatter !== 'object' || Array.isArray(frontmatter)) {
+    return { error: 'Knowledge frontmatter must be a YAML object containing source.' };
+  }
+  const source = (frontmatter as Record<string, unknown>).source;
+  if (typeof source !== 'string' || !source.trim()) {
+    return { error: 'Knowledge frontmatter must contain a non-empty source.' };
+  }
+  const body = content.slice(match[0].length).trim();
+  if (!body) return { error: 'Knowledge document body must not be empty.' };
+  return { doc: { name, source: source.trim(), lastChanged, body } };
+}
+
+/** Read callers only need whether a document is usable; sync keeps the reason. */
+function parseKnowledgeDocument(name: string, content: string, lastChanged: string): KnowledgeDoc | undefined {
+  return parseKnowledgeDocumentResult(name, content, lastChanged).doc;
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : 'Unknown error.';
 }
 
 /**
