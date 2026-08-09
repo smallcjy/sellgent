@@ -18,6 +18,7 @@ import {
   type DenseQuery,
   type SparseRetrievalRequest,
 } from '../src/memory/jsonlMemoryStore.js';
+import { MemoryService } from '../src/memory/memoryPort.js';
 import { TemplateStore } from '../src/memory/templateStore.js';
 
 const r0Dir = resolve(process.cwd(), 'memory', 'r0');
@@ -55,6 +56,7 @@ const provider: DenseEmbeddingProvider = {
   contract,
   async embed(texts) {
     return texts.map((text) => {
+      if (text === 'zephyr semantic query') return new Float32Array([0, 0, 10]);
       if (text.includes('meridian velvet operation')) return new Float32Array([0, 0, 10]);
       if (text.includes('cobalt lexical bridge')) return new Float32Array([10, 0, 0]);
       if (text.includes('cobalt lexical decoy')) return new Float32Array([0, 10, 0]);
@@ -107,6 +109,22 @@ async function main(): Promise<void> {
     assert(
       semanticCandidate?.denseRank === 1 && semanticCandidate.lexicalRank === undefined,
       'A dense-only semantic candidate was not retrieved without a lexical match.',
+    );
+
+    const service = new MemoryService({
+      store,
+      embedding: provider,
+      account: scope.account,
+      perception: {
+        currentUrl: async () => `${scope.origin}/store/${scope.account}/products`,
+      } as never,
+      llm: {} as never,
+    });
+    await service.recallForCurrentPage('zephyr semantic query');
+    const renderedSemantic = await service.recallForCurrentPage('zephyr semantic query');
+    assert(
+      renderedSemantic.includes('Classify the customer-facing catalogue task'),
+      'MemoryService did not use the ready hybrid retriever for a semantic-only memory.',
     );
 
     const fused = await store.searchHybrid(request('cobalt lexical'), query([5, 0, 0]));
@@ -164,6 +182,7 @@ async function main(): Promise<void> {
       sources: indexed.sources,
       embedded: indexed.embedded,
       semanticTop: semanticOnly[0]?.unitId,
+      memoryServiceHybrid: true,
       rrfTop: fused[0]?.unitId,
       accountUnavailable: noAccount.length,
       repaired: repaired.embedded,

@@ -2,7 +2,12 @@ import type { LlmClient } from '../llm/client.js';
 import type { Perception } from '../perception/perception.js';
 import type { FinishedRun, MemoryPort } from '../kernel/loop.js';
 import type { MemoryStore } from './memoryStore.js';
-import type { SparseCandidate, SparseRetrievalRequest } from './jsonlMemoryStore.js';
+import type {
+  DenseEmbeddingProvider,
+  HybridCandidate,
+  SparseCandidate,
+  SparseRetrievalRequest,
+} from './jsonlMemoryStore.js';
 import type { TemplateStore } from './templateStore.js';
 import { distillCorrection } from './distill.js';
 import { distillRoute } from './distillRoute.js';
@@ -20,7 +25,9 @@ import {
 import { estimateTokens } from '../agent/tokenEstimate.js';
 
 export interface MemoryServiceDeps {
-  store: MemoryStore & Partial<SparseSearchableStore>;
+  store: MemoryStore & Partial<SparseSearchableStore & HybridSearchableStore>;
+  /** Optional remote dense provider. Absent means the existing BM25-only path. */
+  embedding?: DenseEmbeddingProvider;
   templateStore?: TemplateStore;
   /**
    * Memory base directory, used to resolve `[[name]]` knowledge references.
@@ -61,6 +68,17 @@ interface SparseSearchableStore {
   searchSparse(request: SparseRetrievalRequest): Promise<SparseCandidate[]>;
 }
 
+interface HybridSearchableStore {
+  synchronizeDenseIndex(
+    provider: DenseEmbeddingProvider,
+    signal?: AbortSignal,
+  ): Promise<{ status: 'ready' | 'error'; sources: number; embedded: number; reused: number }>;
+  searchHybrid(
+    request: SparseRetrievalRequest,
+    dense?: { contract: DenseEmbeddingProvider['contract']; vector: Float32Array },
+  ): Promise<HybridCandidate[]>;
+}
+
 /**
  * Binds the store, the distiller, and the page to the narrow port the kernel
  * uses. This is the only place that knows all three.
@@ -82,6 +100,8 @@ export class MemoryService implements MemoryPort {
    * cannot have changed.
    */
   private lastRejectedAt: string | undefined;
+  /** Dense indexing never holds up a browser turn. */
+  private denseIndexState: 'idle' | 'building' | 'ready' | 'error' = 'idle';
   /** IDs of memories recalled in the current turn. */
   private lastRecalledIds: string[] = [];
   /** ID of the route recalled in the current turn. */
@@ -96,15 +116,17 @@ export class MemoryService implements MemoryPort {
     const origin = originOf(url);
     if (!origin) return '';
 
+    const retrievalRequest: SparseRetrievalRequest = {
+      query: request,
+      scope: this.deps.account
+        ? { origin, account: { status: 'identified', id: this.deps.account } }
+        : { origin, account: { status: 'unavailable' } },
+      kinds: ['site_knowledge', 'working_strategy'],
+      limit: 8,
+    };
+    this.startDenseIndex();
     const entries = this.deps.store.searchSparse
-      ? (await this.deps.store.searchSparse({
-          query: request,
-          scope: this.deps.account
-            ? { origin, account: { status: 'identified', id: this.deps.account } }
-            : { origin, account: { status: 'unavailable' } },
-          kinds: ['site_knowledge', 'working_strategy'],
-          limit: 8,
-        }))
+      ? (await this.searchMemoryCandidates(retrievalRequest, signal))
           .flatMap((candidate) => candidate.memory ? [candidate.memory] : [])
       : await this.deps.store.recall(origin, this.deps.account);
     const rendered = renderMemories(entries);
@@ -113,6 +135,49 @@ export class MemoryService implements MemoryPort {
     this.lastRecalledIds = rendered.ids;
 
     return rendered.text;
+  }
+
+  private startDenseIndex(): void {
+    const provider = this.deps.embedding;
+    const synchronize = this.deps.store.synchronizeDenseIndex;
+    const hybrid = this.deps.store.searchHybrid;
+    if (!provider || !synchronize || !hybrid || this.denseIndexState !== 'idle') return;
+
+    this.denseIndexState = 'building';
+    void synchronize.call(this.deps.store, provider)
+      .then((result) => {
+        this.denseIndexState = result.status === 'ready' ? 'ready' : 'error';
+        this.deps.onDebug?.(
+          result.status === 'ready'
+            ? `dense retrieval ready (${result.sources} units; ${result.embedded} embedded; ${result.reused} reused)`
+            : 'dense retrieval unavailable; BM25-only retrieval continues',
+        );
+      })
+      .catch(() => {
+        this.denseIndexState = 'error';
+        this.deps.onDebug?.('dense retrieval unavailable; BM25-only retrieval continues');
+      });
+  }
+
+  private async searchMemoryCandidates(
+    request: SparseRetrievalRequest,
+    signal?: AbortSignal,
+  ): Promise<Array<SparseCandidate | HybridCandidate>> {
+    const sparse = this.deps.store.searchSparse!;
+    const hybrid = this.deps.store.searchHybrid;
+    const provider = this.deps.embedding;
+    if (this.denseIndexState !== 'ready' || !hybrid || !provider) {
+      return sparse.call(this.deps.store, request);
+    }
+    try {
+      const vectors = await provider.embed([request.query], signal);
+      const vector = vectors[0];
+      if (!vector || vectors.length !== 1) throw new Error('Embedding query response was invalid.');
+      return hybrid.call(this.deps.store, request, { contract: provider.contract, vector });
+    } catch {
+      this.deps.onDebug?.('dense query unavailable; BM25-only retrieval continues');
+      return sparse.call(this.deps.store, request);
+    }
   }
 
   /**

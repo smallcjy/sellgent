@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { loadConfig, contextBudget } from './config/config.js';
 import { getBaseDir } from './env/baseDir.js';
-import { OpenAiClient } from './llm/client.js';
+import { OpenAiClient, OpenAiEmbeddingClient } from './llm/client.js';
 import { resolveBrowserBinary } from './channel/binary.js';
 import { Channel, STEALTH_ARGS } from './channel/channel.js';
 import { Gate } from './gate/gate.js';
@@ -56,6 +56,17 @@ async function main(): Promise<void> {
     timeoutMs: config.llm.timeoutMs,
     retry: config.retry,
   });
+  const embedding = config.embedding
+    ? new OpenAiEmbeddingClient({
+        apiKey: config.embedding.apiKey,
+        baseURL: config.embedding.baseURL,
+        model: config.embedding.model,
+        dimensions: config.embedding.dimensions,
+        version: config.embedding.version,
+        timeoutMs: config.embedding.timeoutMs,
+        retry: config.retry,
+      })
+    : undefined;
 
   // The profile defaults to a directory of our own rather than staying unset.
   // Unset means a throwaway directory, so every run started logged out — and
@@ -139,6 +150,7 @@ async function main(): Promise<void> {
   // goes through the same gate, and nothing here can approve anything.
   const memory = new MemoryService({
     store: memoryStore,
+    ...(embedding ? { embedding } : {}),
     templateStore,
     memoryDir: config.memoryDir,
     budget: contextBudget(config.session),
