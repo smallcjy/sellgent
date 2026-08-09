@@ -85,7 +85,7 @@
 
 完成条件：memory 与 knowledge 都具备完整、可查询、版本明确的 metadata；重启后结果不变；修改或删除一份来源后只更新对应索引项，旧内容不再被召回。
 
-### R2 — Knowledge ingestion 与 contextual chunking `[pending]`
+### R2 — Knowledge ingestion 与 contextual chunking `[active]`
 
 - 按 Markdown 标题、段落和列表边界切块，避免固定长度从语义中间切断规则。
 - 每个 chunk 带文档名、source、heading path、lastChanged 和相邻上下文。
