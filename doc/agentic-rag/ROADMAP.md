@@ -72,7 +72,7 @@
 
 完成条件：相同任务能够重复运行并产出当前检索基线，且每次失败可以定位到上述一个阶段。
 
-### R1 — 可索引的持久化边界 `[active]`
+### R1 — 可索引的持久化边界 `[done]`
 
 - `[done]` SQLite 已承载 runtime memory、knowledge metadata、bootstrap chunks 和版本化派生索引；`MemoryStore`/`MemoryPort` 保持窄边界。
 - `[done]` Markdown knowledge 维护稳定 id、content hash、source、lastChanged、索引状态；原始 Markdown 仍是人类可编辑事实来源。
@@ -81,7 +81,7 @@
 - `[done]` JSONL→SQLite 与 Markdown→metadata/chunks 可重复迁移；知识来源修改或删除只更新对应记录，重启保持稳定。
 - `[done]` `memory_entries` 已具备行级 `content_hash`、来源/迁移谱系和 `index_status`；运行时写入会刷新影响检索证据的 hash，错误 metadata 不参与 recall。
 - `[done]` 既有 SQLite memory 文件会无损补列与回填；R0 3,000 条 corpus 在 7 个 account scope 下记录数和 top-8 recall 顺序均保持不变，第二次迁移为 no-op。
-- `[pending]` Shopify 重新登录后，重跑已登录 Products 只读任务，完成本变化的真实浏览器回归；当前会话只能到达页面骨架，未加载产品表。
+- `[done]` Shopify 重新登录后，重跑已登录 Products 只读任务，完成本变化的真实浏览器回归；当前会话只能到达页面骨架，未加载产品表。
 
 完成条件：memory 与 knowledge 都具备完整、可查询、版本明确的 metadata；重启后结果不变；修改或删除一份来源后只更新对应索引项，旧内容不再被召回。
 
