@@ -84,6 +84,39 @@ export interface KnowledgeChunkDraft {
   estimatedTokens: number;
 }
 
+/**
+ * Retrieval-only view. It deliberately exposes contextual index text rather
+ * than a model-ready evidence body.
+ */
+export interface KnowledgeRetrievalChunk {
+  id: string;
+  name: string;
+  source: string;
+  lastChanged: string;
+  ordinal: number;
+  headingPath: string[];
+  indexText: string;
+  contentHash: string;
+  indexHash: string;
+  tokenCount: number;
+}
+
+/**
+ * Model-ready evidence view. `indexText` and neighbor excerpts are absent by
+ * construction, so retrieval scaffolding cannot be quoted as source text.
+ */
+export interface KnowledgeEvidenceChunk {
+  id: string;
+  name: string;
+  source: string;
+  lastChanged: string;
+  ordinal: number;
+  headingPath: string[];
+  body: string;
+  contentHash: string;
+  tokenCount: number;
+}
+
 /** Initial, versioned chunking limits. They intentionally favour whole rules. */
 export const KNOWLEDGE_CHUNK_TARGET_TOKENS = 500;
 export const KNOWLEDGE_CHUNK_HARD_MAX_TOKENS = 640;
@@ -418,9 +451,77 @@ export class TemplateStore {
   }
 
   /**
-   * Synchronize human-editable Markdown into metadata and bootstrap chunks.
-   * A bootstrap chunk is deliberately one whole document: semantic chunking is
-   * R2 work, while this change proves updates and deletion are exact.
+   * The local input corpus for a future sparse/dense retriever. This is not a
+   * prompt-facing API: it returns `indexText`, whose deterministic prefix is
+   * retrieval context rather than source material for the model to quote.
+   */
+  async listKnowledgeRetrievalChunks(): Promise<KnowledgeRetrievalChunk[]> {
+    if (!this.knowledgeDb) return [];
+    await this.ensureDerivedIndexes();
+    return this.knowledgeDb
+      .prepare(
+        `SELECT c.id, c.ordinal, c.heading_path, c.index_text, c.content_hash, c.index_hash, c.token_count,
+                d.name, d.provenance_source, d.last_changed
+         FROM knowledge_chunks c JOIN knowledge_documents d ON d.id = c.document_id
+         WHERE d.index_status = 'ready' AND c.chunker_version = ?
+         ORDER BY d.id ASC, c.ordinal ASC`,
+      )
+      .all(KNOWLEDGE_CHUNK_VERSION)
+      .map((row) => ({
+        id: stringColumn(row, 'id'),
+        name: stringColumn(row, 'name'),
+        source: stringColumn(row, 'provenance_source'),
+        lastChanged: stringColumn(row, 'last_changed'),
+        ordinal: numberColumn(row, 'ordinal'),
+        headingPath: headingPathColumn(row),
+        indexText: stringColumn(row, 'index_text'),
+        contentHash: stringColumn(row, 'content_hash'),
+        indexHash: stringColumn(row, 'index_hash'),
+        tokenCount: numberColumn(row, 'token_count'),
+      }));
+  }
+
+  /**
+   * Turn selected chunk IDs into evidence that is safe to render to the model.
+   * Callers cannot receive `indexText` through this path, and requested order
+   * is preserved so a future ranker remains responsible for ranking.
+   */
+  async readKnowledgeEvidence(chunkIds: readonly string[]): Promise<KnowledgeEvidenceChunk[]> {
+    if (!this.knowledgeDb) return [];
+    const requested = [...new Set(chunkIds.filter((id) => id.trim().length > 0))];
+    if (requested.length === 0) return [];
+    await this.ensureDerivedIndexes();
+    const placeholders = requested.map(() => '?').join(', ');
+    const rows = this.knowledgeDb
+      .prepare(
+        `SELECT c.id, c.ordinal, c.heading_path, c.body, c.content_hash, c.token_count,
+                d.name, d.provenance_source, d.last_changed
+         FROM knowledge_chunks c JOIN knowledge_documents d ON d.id = c.document_id
+         WHERE d.index_status = 'ready' AND c.chunker_version = ? AND c.id IN (${placeholders})`,
+      )
+      .all(KNOWLEDGE_CHUNK_VERSION, ...requested)
+      .map((row) => ({
+        id: stringColumn(row, 'id'),
+        name: stringColumn(row, 'name'),
+        source: stringColumn(row, 'provenance_source'),
+        lastChanged: stringColumn(row, 'last_changed'),
+        ordinal: numberColumn(row, 'ordinal'),
+        headingPath: headingPathColumn(row),
+        body: stringColumn(row, 'body'),
+        contentHash: stringColumn(row, 'content_hash'),
+        tokenCount: numberColumn(row, 'token_count'),
+      }));
+    const byId = new Map(rows.map((row) => [row.id, row]));
+    return requested.flatMap((id) => {
+      const row = byId.get(id);
+      return row ? [row] : [];
+    });
+  }
+
+  /**
+   * Synchronize human-editable Markdown into metadata and structural chunks.
+   * The Markdown source remains authoritative; SQLite rows are rebuilt from it
+   * whenever their versioned contract or integrity check no longer matches.
    */
   async syncKnowledge(): Promise<KnowledgeSyncResult> {
     if (!this.knowledgeDb) {
@@ -1231,6 +1332,20 @@ function stringColumn(row: Record<string, unknown>, name: string): string {
 function nullableStringColumn(row: Record<string, unknown>, name: string): string | null {
   const value = row[name];
   return typeof value === 'string' ? value : null;
+}
+
+function headingPathColumn(row: Record<string, unknown>): string[] {
+  const raw = stringColumn(row, 'heading_path');
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error('SQLite knowledge row has an invalid heading path.');
+  }
+  if (!Array.isArray(parsed) || !parsed.every((part) => typeof part === 'string' && part.trim().length > 0)) {
+    throw new Error('SQLite knowledge row has an invalid heading path.');
+  }
+  return parsed;
 }
 
 function numberColumn(row: Record<string, unknown>, name: string): number {
