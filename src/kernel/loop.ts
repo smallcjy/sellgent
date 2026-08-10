@@ -14,6 +14,7 @@ import {
   BROWSER_CHOOSE_TOOL_NAME,
   FINISH_TOOL_NAME,
   KNOWLEDGE_TOOL_NAME,
+  RETRIEVE_EVIDENCE_TOOL_NAME,
   CapabilityManager,
   capabilityForTool,
   toolsForCapabilities,
@@ -150,6 +151,20 @@ export interface KernelDeps {
 export interface MemoryPort {
   /** Notes relevant to this request that apply to the page the browser is on right now. */
   recallForCurrentPage(request: string, signal?: AbortSignal): Promise<string>;
+  /**
+   * One scoped semantic retrieval round over memory and knowledge.
+   *
+   * The kernel receives model-ready evidence and provenance only. Storage,
+   * ranking, chunk IDs, and index implementation stay behind this boundary.
+   */
+  retrieveEvidence?(
+    query: string,
+    signal?: AbortSignal,
+  ): Promise<{
+    text: string;
+    knowledgeNames: string[];
+    rounds: 1;
+  }>;
   /**
    * A route for this request, if one is stored and code confirms the live page
    * still matches the one it was recorded on. Returns '' when there is none —
@@ -638,6 +653,41 @@ export class Kernel {
             continue;
           }
 
+          if (call.name === RETRIEVE_EVIDENCE_TOOL_NAME) {
+            const query = parseRetrieveEvidenceCall(call.rawArguments);
+            if (!query) {
+              session.addToolResult(
+                call.id,
+                'Pass the evidence need as {"query": "..."}.',
+              );
+              continue;
+            }
+
+            if (!this.deps.memory?.retrieveEvidence) {
+              session.addToolResult(call.id, 'Semantic evidence retrieval is not available.');
+              continue;
+            }
+
+            this.deps.ui.onProgress('Retrieve relevant evidence', [RETRIEVE_EVIDENCE_TOOL_NAME]);
+            let retrieved: Awaited<ReturnType<NonNullable<MemoryPort['retrieveEvidence']>>>;
+            try {
+              retrieved = await this.deps.memory.retrieveEvidence(query, signal);
+            } catch {
+              this.deps.ui.onProgressDone?.(false);
+              session.addToolResult(call.id, 'Semantic evidence retrieval is temporarily unavailable.');
+              continue;
+            }
+            this.deps.ui.onProgressDone?.(true);
+            for (const name of retrieved.knowledgeNames) {
+              if (!trajectory.knowledgeUsed.includes(name)) trajectory.knowledgeUsed.push(name);
+            }
+            session.addToolResult(
+              call.id,
+              retrieved.text || 'No reliable evidence was found for this request.',
+            );
+            continue;
+          }
+
           if (call.name === BROWSER_BATCH_TOOL_NAME) {
             const parsed = parseBrowserBatchCall(call.rawArguments);
             if (!parsed.ok) {
@@ -791,7 +841,7 @@ export class Kernel {
               call.id,
               `There is no tool named "${call.name}". Use "${BROWSER_TOOL_NAME}", ` +
                 `"${BROWSER_BATCH_TOOL_NAME}", "${BROWSER_CHOOSE_TOOL_NAME}", ` +
-                `"${KNOWLEDGE_TOOL_NAME}", or "${FINISH_TOOL_NAME}".`,
+                `"${KNOWLEDGE_TOOL_NAME}", "${RETRIEVE_EVIDENCE_TOOL_NAME}", or "${FINISH_TOOL_NAME}".`,
             );
             continue;
           }
@@ -1262,6 +1312,16 @@ function parseKnowledgeCall(raw: string): string {
   try {
     const args = JSON.parse(raw || '{}') as { name?: unknown };
     return typeof args.name === 'string' && args.name.trim() ? args.name.trim() : '';
+  } catch {
+    return '';
+  }
+}
+
+/** The semantic need from a `retrieve_evidence` call, or '' when unusable. */
+function parseRetrieveEvidenceCall(raw: string): string {
+  try {
+    const args = JSON.parse(raw || '{}') as { query?: unknown };
+    return typeof args.query === 'string' && args.query.trim() ? args.query.trim() : '';
   } catch {
     return '';
   }

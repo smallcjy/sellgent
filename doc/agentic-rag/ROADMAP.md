@@ -108,13 +108,13 @@
 
 完成条件：在同一评估集上，hybrid + rerank 的检索指标优于当前基线，同时 scope/freshness 边界保持为零违规。
 
-### R4 — 有界 Agentic Retrieval `[pending]`
+### R4 — 有界 Agentic Retrieval `[in progress]`
 
-- 主 agent 通过语义工具表达检索需求，不引入第二套长期运行的 agent 或重量级工作流框架。
-- controller 可判断 memory kind、改写查询、拆分多意图任务，并评价证据的 relevance、support、conflict 和 sufficiency。
-- 首轮证据不足时最多再检索一次；第二轮后必须返回 evidence pack 或明确无可靠证据。
-- 对普通习惯保留主动召回，避免模型必须先“记得搜索”才能遵守用户偏好。
-- route 的 agentic 部分只负责找候选；信任和 landmark 检查仍由确定性代码完成。
+- `[done]` 主 agent 通过只读语义工具 `retrieve_evidence({ query })` 表达检索需求；入口复用 R3 scoped hybrid + rerank，不引入第二套长期运行的 agent 或重量级工作流框架。
+- `[pending]` controller 可判断 memory kind、改写查询、拆分多意图任务，并评价证据的 relevance、support、conflict 和 sufficiency。
+- `[pending]` 首轮证据不足时最多再检索一次；第二轮后必须返回 evidence pack 或明确无可靠证据。
+- `[done]` 对普通习惯保留主动召回，避免模型必须先“记得搜索”才能遵守用户偏好。
+- `[pending]` route 的 agentic 部分只负责找候选；信任和 landmark 检查仍由确定性代码完成。
 
 完成条件：agentic retry 在困难查询子集上改善检索或真实任务结果，并且简单查询的延迟与 LLM 调用没有无意义增长。
 

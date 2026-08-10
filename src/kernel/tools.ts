@@ -15,7 +15,8 @@ import type { CapabilityRuntime } from '../capability/runtime.js';
 import { debugLog } from '../logging/debug.js';
 
 /**
- * The tool surface the model sees: one channel, plus finishing.
+ * The tool surface the model sees: one browser channel, bounded semantic
+ * reads, a few stable interaction shapes, and finishing.
  *
  * Six typed tools became one. The old shape charged six files per capability
  * (definition, schema, gate rule, preview, result mapping, test) and then
@@ -34,8 +35,8 @@ export const BROWSER_BATCH_TOOL_NAME = 'browser_batch';
 /**
  * Pick an option out of a dropdown, as one action.
  *
- * The fourth tool, and the argument for it is the same one that admitted
- * `knowledge`: it is O(1), not O(N). This does not wrap a browser capability —
+ * A dedicated tool, and the argument for it is the same one that admitted
+ * semantic reads: it is O(1), not O(N). This does not wrap a browser capability —
  * there is no `choose` verb upstream — it wraps a *shape of interaction* that
  * recurs on every page ever built: click something open, read what appeared,
  * click one of them, sometimes confirm. That shape does not multiply as the
@@ -55,10 +56,12 @@ export const BROWSER_BATCH_TOOL_NAME = 'browser_batch';
 export const BROWSER_CHOOSE_TOOL_NAME = 'browser_choose';
 /** Ends the turn with an answer for the user. */
 export const FINISH_TOOL_NAME = 'finish';
+/** Finds scoped memory and knowledge by meaning, without requiring a document name. */
+export const RETRIEVE_EVIDENCE_TOOL_NAME = 'retrieve_evidence';
 /**
  * Reads one of the user's knowledge documents by name.
  *
- * A third tool, added knowingly. The argument above for collapsing six tools
+ * A dedicated semantic tool, added knowingly. The argument above for collapsing six tools
  * into one channel is about *browser capabilities*: those are O(N) and grow
  * every time upstream ships a feature, so wrapping each one costs six files
  * forever. Knowledge does not behave that way — it is "read one by name" no
@@ -99,6 +102,29 @@ const ALL_TOOLS: ChatCompletionTool[] = [
           },
         },
         required: ['command'],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: RETRIEVE_EVIDENCE_TOOL_NAME,
+      description:
+        'Find memory and knowledge evidence relevant to a need on the current site. Navigate ' +
+        'to the relevant site first because account and origin scope are resolved from the live ' +
+        'page. Describe what you need to know, not a document name or search syntax. This performs ' +
+        'one bounded retrieval round and may return no evidence. It reads only and needs no approval.',
+      parameters: {
+        type: 'object',
+        properties: {
+          query: {
+            type: 'string',
+            description:
+              'A concise semantic description of the evidence needed. Preserve exact product names, SKUs, field names, and error codes when known.',
+          },
+        },
+        required: ['query'],
         additionalProperties: false,
       },
     },

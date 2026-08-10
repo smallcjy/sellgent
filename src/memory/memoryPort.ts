@@ -118,6 +118,11 @@ interface TypedRetrieval {
   route?: MemoryEntry;
 }
 
+interface MaterializedKnowledge {
+  text: string;
+  names: string[];
+}
+
 interface CachedRouteCandidate {
   queryHash: string;
   scopeKey: string;
@@ -197,9 +202,42 @@ export class MemoryService implements MemoryPort {
     const knowledge = await this.materializeKnowledge(retrieved.knowledge);
 
     // Track which memories were recalled so we can mark their outcome later
-    this.lastRecalledIds = rendered.ids;
+    this.trackRecalled(rendered.ids);
 
-    return [rendered.text, knowledge].filter(Boolean).join('\n\n');
+    return [rendered.text, knowledge.text].filter(Boolean).join('\n\n');
+  }
+
+  /**
+   * The R4 semantic tool's first vertical slice: one existing R3 retrieval
+   * round, scoped from the live page, with current-source materialization.
+   * Query planning and bounded retry belong to R4-2.
+   */
+  async retrieveEvidence(
+    query: string,
+    signal?: AbortSignal,
+  ): Promise<{ text: string; knowledgeNames: string[]; rounds: 1 }> {
+    const url = await this.deps.perception.currentUrl(signal);
+    const origin = originOf(url);
+    if (!origin) return { text: '', knowledgeNames: [], rounds: 1 };
+
+    const scope = retrievalScope(origin, this.deps.account);
+    const retrieved = await this.retrieveTyped(
+      query,
+      scope,
+      ['site_knowledge', 'working_strategy', 'knowledge'],
+      signal,
+    );
+    const memories = renderMemories([...retrieved.site, ...retrieved.strategy]);
+    const knowledge = await this.materializeKnowledge(retrieved.knowledge);
+    this.trackRecalled(memories.ids);
+    this.deps.onDebug?.(
+      `semantic evidence retrieval completed in one round (${memories.ids.length} memories, ${knowledge.names.length} knowledge sources)`,
+    );
+    return {
+      text: [memories.text, knowledge.text].filter(Boolean).join('\n\n'),
+      knowledgeNames: knowledge.names,
+      rounds: 1,
+    };
   }
 
   private startDenseIndex(): void {
@@ -376,8 +414,8 @@ export class MemoryService implements MemoryPort {
     });
   }
 
-  private async materializeKnowledge(candidates: readonly RetrievalCandidate[]): Promise<string> {
-    if (!this.deps.templateStore || candidates.length === 0) return '';
+  private async materializeKnowledge(candidates: readonly RetrievalCandidate[]): Promise<MaterializedKnowledge> {
+    if (!this.deps.templateStore || candidates.length === 0) return { text: '', names: [] };
     const selected = candidates.flatMap((candidate) => candidate.knowledgeChunkId ? [candidate] : []);
     const evidence = await this.deps.templateStore.readKnowledgeEvidence(selected.map((candidate) => candidate.knowledgeChunkId!));
     const byId = new Map(evidence.map((chunk) => [chunk.id, chunk]));
@@ -385,9 +423,14 @@ export class MemoryService implements MemoryPort {
       const chunk = byId.get(candidate.knowledgeChunkId!);
       return chunk && chunk.contentHash === candidate.contentHash ? [chunk] : [];
     });
-    if (valid.length === 0) return '';
+    if (valid.length === 0) return { text: '', names: [] };
     const budget = this.deps.budget ?? 0;
-    if (budget <= 0) return renderKnowledgeEvidence(valid);
+    if (budget <= 0) {
+      return {
+        text: renderKnowledgeEvidence(valid),
+        names: uniqueStrings(valid.map((chunk) => chunk.name)),
+      };
+    }
     const cap = Math.floor(budget * KNOWLEDGE_BUDGET_SHARE);
     const accepted = [] as typeof valid;
     for (const chunk of valid) {
@@ -397,7 +440,14 @@ export class MemoryService implements MemoryPort {
       });
       if (tokens <= cap) accepted.push(chunk);
     }
-    return renderKnowledgeEvidence(accepted);
+    return {
+      text: renderKnowledgeEvidence(accepted),
+      names: uniqueStrings(accepted.map((chunk) => chunk.name)),
+    };
+  }
+
+  private trackRecalled(ids: readonly string[]): void {
+    this.lastRecalledIds = uniqueStrings([...this.lastRecalledIds, ...ids]);
   }
 
   private rememberRerank(key: string, entry: RerankCacheEntry): void {
@@ -916,4 +966,8 @@ function candidateStageCounts(candidates: readonly RetrievalCandidate[]): {
 
 function sha256(value: string): string {
   return createHash('sha256').update(value).digest('hex');
+}
+
+function uniqueStrings(values: readonly string[]): string[] {
+  return [...new Set(values)];
 }
