@@ -111,10 +111,10 @@
 ### R4 — 有界 Agentic Retrieval `[in progress]`
 
 - `[done]` 主 agent 通过只读语义工具 `retrieve_evidence({ query })` 表达检索需求；入口复用 R3 scoped hybrid + rerank，不引入第二套长期运行的 agent 或重量级工作流框架。
-- `[pending]` controller 可判断 memory kind、改写查询、拆分多意图任务，并评价证据的 relevance、support、conflict 和 sufficiency。
-- `[pending]` 首轮证据不足时最多再检索一次；第二轮后必须返回 evidence pack 或明确无可靠证据。
+- `[done]` controller 可判断 memory kind、改写查询、拆分并去重最多 3 个意图；候选必须用已有 evidence id 接受 relevance、support、conflict 和 sufficiency 判断，未评估内容不会注入。
+- `[done]` 首轮证据不足时按 missing evidence 生成一次受限补检索；即使 judge 漏掉 retry plan 也有确定性兜底，第二轮后只能返回可靠证据、冲突或无可靠证据。
 - `[done]` 对普通习惯保留主动召回，避免模型必须先“记得搜索”才能遵守用户偏好。
-- `[pending]` route 的 agentic 部分只负责找候选；信任和 landmark 检查仍由确定性代码完成。
+- `[done]` route 的 agentic 部分只负责找最多一条候选；候选在 origin、account、URL 和 live landmark 的既有确定性检查通过前不会作为路线正文注入。
 
 完成条件：agentic retry 在困难查询子集上改善检索或真实任务结果，并且简单查询的延迟与 LLM 调用没有无意义增长。
 

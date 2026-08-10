@@ -159,11 +159,13 @@ export interface MemoryPort {
    */
   retrieveEvidence?(
     query: string,
+    task: string,
     signal?: AbortSignal,
   ): Promise<{
     text: string;
     knowledgeNames: string[];
-    rounds: 1;
+    rounds: 1 | 2;
+    status: 'reliable_evidence' | 'conflict' | 'no_reliable_evidence';
   }>;
   /**
    * A route for this request, if one is stored and code confirms the live page
@@ -671,7 +673,7 @@ export class Kernel {
             this.deps.ui.onProgress('Retrieve relevant evidence', [RETRIEVE_EVIDENCE_TOOL_NAME]);
             let retrieved: Awaited<ReturnType<NonNullable<MemoryPort['retrieveEvidence']>>>;
             try {
-              retrieved = await this.deps.memory.retrieveEvidence(query, signal);
+              retrieved = await this.deps.memory.retrieveEvidence(query, instruction, signal);
             } catch {
               this.deps.ui.onProgressDone?.(false);
               session.addToolResult(call.id, 'Semantic evidence retrieval is temporarily unavailable.');
