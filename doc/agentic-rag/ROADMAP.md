@@ -1,6 +1,6 @@
 # Sellgent Agentic RAG Roadmap
 
-最后更新：2026-08-10
+最后更新：2026-08-11
 
 ## 目标
 
@@ -115,6 +115,8 @@
 - `[done]` 首轮证据不足时按 missing evidence 生成一次受限补检索；即使 judge 漏掉 retry plan 也有确定性兜底，第二轮后只能返回可靠证据、冲突或无可靠证据。
 - `[done]` 对普通习惯保留主动召回，避免模型必须先“记得搜索”才能遵守用户偏好。
 - `[done]` route 的 agentic 部分只负责找最多一条候选；候选在 origin、account、URL 和 live landmark 的既有确定性检查通过前不会作为路线正文注入。
+- `[done]` `trace-r4-evaluation.ts` 覆盖简单、困难重试、冲突、负样本和 route guard 五类控制场景；5/5 终态正确，最多两轮，安全边界零违规，并生成可重复的 Agentic RAG 评估报告。
+- `[pending]` 真实 Shopify 困难查询完成了两意图判断和一次有界重试，但知识库缺少创建/编辑步骤正文，最终正确拒绝；Products 页面同时被 Cloudflare challenge 阻断，补齐正文并完成人机验证后重跑最终验收。
 
 完成条件：agentic retry 在困难查询子集上改善检索或真实任务结果，并且简单查询的延迟与 LLM 调用没有无意义增长。
 
