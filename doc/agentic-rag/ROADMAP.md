@@ -118,34 +118,49 @@
 
 完成条件：agentic retry 在困难查询子集上改善检索或真实任务结果，并且简单查询的延迟与 LLM 调用没有无意义增长。
 
-### R5 — Evidence assembly 与上下文预算 `[pending]`
+## R5 以后的必要性判断
 
-- 以 evidence pack 注入少量结果，每条带 id、kind、source、freshness 和可引用文本。
-- 去除重复或高度重叠 chunk，优先覆盖不同证据点；冲突内容并列呈现，不静默合并。
-- knowledge catalogue 不再每轮完整注入；保留按精确名称读取的显式兼容路径。
-- 分开预算 route、standing preference 和 knowledge，不能让文档挤掉当前页面 observation。
-- 检索内容以“资料”而非更高权限的系统命令呈现，降低文档内 prompt injection 的权威性。
+“能体现 Agentic RAG 技术”不是单独立项的理由。只有当一项工作同时改善真实浏览器任务，并且解决当前实现已经出现的问题时，才进入近期路线。
 
-完成条件：目标规模下每轮 memory context 有稳定上限，相关证据仍完整，页面 observation 不因知识注入被裁剪。
+| 工作 | Agentic RAG 系统是否需要 | 现阶段是否需要 | Sellgent 当前是否需要 | 是否构成 Agentic RAG 技术闭环 | 结论 |
+|---|---|---|---|---|---|
+| R4 剩余的充分性判断、查询改写和一次重试 | 是；这是 retrieval 从固定调用变成 agentic loop 的分界 | 是；当前工具仍只有单轮 R3 检索 | 是；困难任务需要在猜测前补证据 | 是；这是最核心的 agentic 部分 | 先完成 R4，不扩成多 agent 或通用 controller |
+| 有来源、可去重、有总预算的 evidence pack | 是；检索结果必须能安全进入决策上下文 | 是；当前 memory/catalogue 在会话裁剪后插入，页面观察可能被挤占 | 是；Sellgent 必须始终以当前页面为第一事实来源 | 是；完成 retrieval → grounded decision 的交付边界 | 保留为最后一个实现阶段 R5 |
+| candidate → selected → injected 的最小归因 | 是；否则无法区分召回、排序和注入问题 | 是；R4/R5 的增益无法只靠最终成败解释 | 是；PRODUCT.md 把 evaluation 列为自建核心能力 | 是，但它是验证闭环，不是新的检索能力 | 并入 R5 的成功检查，不单设大阶段 |
+| 根据任务成败自动调权、反馈学习和时间衰减 | 不是基础能力；没有真实反馈数据时容易放大误归因 | 否；当前没有证据证明静态排序因此失败 | 否；会增加不可解释行为，对浏览器执行没有直接收益 | 否；Agentic RAG 不以在线学习为定义 | 从近期路线删除，出现可复现失败后再立项 |
+| `/memory` 中解释每条结果为何召回 | 不是；内部诊断足够验证检索链路 | 否；现阶段需要可追踪，不需要新增用户界面 | 否；保留既有可见、可删即可 | 否 | 删除；若真实用户提出解释需求再做 |
+| 六种检索组合的完整 ablation 和独立 R7 收口期 | 不是运行能力，是研究型报告方式 | 否；R3 已建立 hybrid + rerank 基线 | 否；应验证任务结果，而不是维护方法展览 | 否；不能仅靠更多对照体现技术 | 删除独立阶段；每个变化直接与 R3 基线比较 |
 
-### R6 — 反馈、可观测性与衰减 `[pending]`
+### R5 — Evidence delivery 与专题收口 `[pending]`
 
-- 分别记录 candidate、retrieved、reranked、injected、used 和 task outcome。
-- 不再把同一次任务成败无差别归因给所有注入记忆；任务结果只作为弱反馈。
-- 记录用户纠正、明确采用、冲突、route landmark failure 和来源变化等更直接信号。
-- 只有在积累足够真实数据后才调整排序权重；权重变化必须能回放和比较。
-- `/memory` 保持可见、可删，并能解释一条记忆为何被召回或为何失效。
+R5 只包含下面三个顺序执行的可验证变化；每项单独运行、单独提交。完成 R5 后，Agentic RAG 专题结束，不预设 R6/R7。
 
-完成条件：任一错误召回都能追溯到候选、排名、充分性或使用阶段，并能从日志复现当时决策输入。
+#### R5.1 — Evidence pack 边界
 
-### R7 — 端到端验证与收口 `[pending]`
+- `retrieve_evidence` 返回有界的 evidence items；每条保留稳定 id、kind、source、lastChanged、retrieval round 和可引用原文，route 仍走独立的确定性校验路径。
+- 按稳定 id/content hash 去重，并消除高度重叠的相邻 chunk；互相冲突但各自相关的证据并列保留，不由装配层静默合并。
+- evidence 统一按“可能过期的参考资料”呈现；文档正文、历史记忆和检索分数都不能成为系统指令、browser command 或权限来源。
 
-- 依次比较 current、BM25、dense、hybrid、hybrid + rerank、agentic retry，保留 ablation 结果。
-- 在受影响真实任务子集上比较 first-attempt success、rounds、token、延迟和失败分布。
-- 验证 embedding/rerank 失败、索引损坏、文档删除、账号切换和 route 过期的降级行为。
-- 运行 `npm run typecheck`，并按项目现有规则通过真实浏览器任务满足 trace/task-set 条款。
+成功检查：在困难查询、冲突查询和无相关证据查询各跑一个真实浏览器只读任务，分别得到少量有来源证据、并列冲突证据和明确空结果，且没有重复 chunk。
 
-完成条件：目标规模的真实任务结果优于基线，安全边界零违规，且能够说明每一层复杂度贡献了什么。
+#### R5.2 — 上下文预算与页面优先级
+
+- 在构造 LLM view 时先为当前用户指令和最新页面 observation 保留空间，再从剩余预算装入 route、standing preference 和 retrieved knowledge；所有运行时注入合计后仍不得超过 turn budget。
+- 不再把完整 knowledge catalogue 每轮注入；语义检索成为普通发现入口，用户或 template 按精确名称引用文档的路径继续保留。
+- 不预设新的固定比例；先在 R0 目标规模测量 route、memory、knowledge、observation 的实际 token 分布，再选择满足页面优先级的最小上限。
+
+成功检查：在 3,000 条 memory、300 份 knowledge 和长页面 observation 下运行真实浏览器任务，发给模型的上下文不超预算，最新页面事实仍完整可见，简单任务不因 catalogue 或额外检索增加回合。
+
+#### R5.3 — 最小归因与最终验证
+
+- 在不记录正文的前提下串起 query、candidate、reranked、returned、injected、retrieval round、abstention 和 fallback；只有模型明确引用 evidence id 时才记录 `used`，不能从任务成功反推使用。
+- 不再把同一次任务成败归因给所有注入记忆；用户纠正和 route landmark failure 作为事件记录，但不自动修改排序权重。
+- 只比较 R3 单轮基线与 R4/R5 最终路径：困难查询看检索与任务结果是否改善，简单查询看 rounds、token 和延迟是否退化；不重跑无产品决策价值的全组合 ablation。
+- 验证 embedding/rerank 不可用、索引损坏、文档删除、账号切换和 route 过期时仍遵守既有降级与 scope 边界。
+
+成功检查：受影响真实任务集能把失败定位到 recall、ranking、assembly、sufficiency 或 utilization 中的一层；相对 R3 基线，困难任务改善、简单任务无无意义额外调用、跨账号和过期 route 违规仍为零。
+
+R5 完成条件：上述三个成功检查、`npm run typecheck` 和受影响真实任务集全部通过。到这里系统已经具备规模化索引、hybrid + rerank、有界 agentic retry、带来源的证据交付、上下文保护和可归因评估；后续只由真实失败触发新阶段。
 
 ## 初期明确不做
 
@@ -155,3 +170,5 @@
 - 不把 browser page content 自动写入长期知识库。
 - 不用多 agent 编排来替代一个有界 retrieval controller。
 - 不因检索置信度高而减少确认、验证或审计步骤。
+- 不在缺少真实纠正样本时做自动调权、反馈学习或时间衰减。
+- 不为展示技术完整性而增加 GraphRAG、长期运行的 retrieval agent、完整 ablation 或独立收口阶段。
