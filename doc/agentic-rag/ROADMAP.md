@@ -108,7 +108,7 @@
 
 完成条件：在同一评估集上，hybrid + rerank 的检索指标优于当前基线，同时 scope/freshness 边界保持为零违规。
 
-### R4 — 有界 Agentic Retrieval `[in progress]`
+### R4 — 有界 Agentic Retrieval `[done]`
 
 - `[done]` 主 agent 通过只读语义工具 `retrieve_evidence({ query })` 表达检索需求；入口复用 R3 scoped hybrid + rerank，不引入第二套长期运行的 agent 或重量级工作流框架。
 - `[done]` controller 可判断 memory kind、改写查询、拆分并去重最多 3 个意图；候选必须用已有 evidence id 接受 relevance、support、conflict 和 sufficiency 判断，未评估内容不会注入。
@@ -116,7 +116,7 @@
 - `[done]` 对普通习惯保留主动召回，避免模型必须先“记得搜索”才能遵守用户偏好。
 - `[done]` route 的 agentic 部分只负责找最多一条候选；候选在 origin、account、URL 和 live landmark 的既有确定性检查通过前不会作为路线正文注入。
 - `[done]` `trace-r4-evaluation.ts` 覆盖简单、困难重试、冲突、负样本和 route guard 五类控制场景；5/5 终态正确，最多两轮，安全边界零违规，并生成可重复的 Agentic RAG 评估报告。
-- `[pending]` 真实 Shopify 困难查询完成了两意图判断和一次有界重试，但知识库缺少创建/编辑步骤正文，最终正确拒绝；Products 页面同时被 Cloudflare challenge 阻断，补齐正文并完成人机验证后重跑最终验收。
+- `[done]` 现有 Shopify 官方来源锚点已补充桌面端创建/编辑产品的真实步骤正文并同步进 corpus generator；真实 Products 只读任务识别标题、10 个管理控件和 19 个产品，困难查询只为首轮缺口重试一次后得到 `reliable_evidence`，简单查询首轮即终止，全程零写操作。
 
 完成条件：agentic retry 在困难查询子集上改善检索或真实任务结果，并且简单查询的延迟与 LLM 调用没有无意义增长。
 

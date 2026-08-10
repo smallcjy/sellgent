@@ -1,13 +1,13 @@
 # R4 Agentic RAG 评估报告
 
-生成时间：2026-08-10T16:04:29.581Z
+生成时间：2026-08-10T16:31:54.106Z
 评估入口：npx tsx fixtures/trace-r4-evaluation.ts
 
 ## 结论
 
 本次评估覆盖 5 个有边界的检索行为类别，5/5 个场景得到预期终态；3 个场景触发一次有界重试，1 个场景明确报告冲突。route 候选仍由确定性 landmark 校验守门，违规数为 0。
 
-这份报告验证的是 Agentic RAG 控制链路：Controller 是否会规划检索、判断证据是否真正支持结论、只在不足时重试一次，并在冲突或无可靠证据时拒答。它不是把 reranker 分数当作事实正确率。R4 的控制逻辑验收通过，但真实 Shopify 页面回归被 Cloudflare challenge 阻断，因此里程碑暂不关闭。
+这份报告验证的是 Agentic RAG 控制链路：Controller 是否会规划检索、判断证据是否真正支持结论、只在不足时重试一次，并在冲突或无可靠证据时拒答。它不是把 reranker 分数当作事实正确率。确定性控制场景、真实 Shopify 困难查询和简单查询均已通过，R4 验收完成。
 
 ## 评估口径
 
@@ -17,11 +17,11 @@
 
 | 场景 | 期望终态 | 实际终态 | 检索轮数 | 是否重试 | 意图数 | LLM 调用 | 候选数 | 冲突数 | 本地耗时 |
 |---|---|---|---:|---|---:|---:|---:|---:|---:|
-| simple | reliable_evidence | reliable_evidence | 1 | 否 | 1 | 2 | 1 | 0 | 24 ms |
-| difficult_retry | reliable_evidence | reliable_evidence | 2 | 是 | 2 | 3 | 5 | 0 | 23 ms |
-| conflict | conflict | conflict | 1 | 否 | 1 | 2 | 2 | 1 | 10 ms |
+| simple | reliable_evidence | reliable_evidence | 1 | 否 | 1 | 2 | 1 | 0 | 15 ms |
+| difficult_retry | reliable_evidence | reliable_evidence | 2 | 是 | 2 | 3 | 5 | 0 | 17 ms |
+| conflict | conflict | conflict | 1 | 否 | 1 | 2 | 2 | 1 | 5 ms |
 | negative | no_reliable_evidence | no_reliable_evidence | 2 | 是 | 1 | 3 | 0 | 0 | 3 ms |
-| route_guard | no_reliable_evidence | no_reliable_evidence | 2 | 是 | 1 | 3 | 2 | 0 | 6 ms |
+| route_guard | no_reliable_evidence | no_reliable_evidence | 2 | 是 | 1 | 3 | 2 | 0 | 4 ms |
 
 ## 指标如何理解
 
@@ -48,20 +48,22 @@ R4-3 在这个强单轮底座之上验证了新的控制能力：简单且证据
 
 ## 真实 Shopify 只读回归
 
-执行时间：2026-08-11。任务要求打开 agent-dev-001 的 Products 页面，只调用一次 retrieve_evidence，检索“产品管理覆盖范围”和“创建/编辑产品指导”两个意图，不允许写操作或 knowledge 精确读取。
+执行时间：2026-08-11。任务打开 agent-dev-001 的 Products 页面，只调用一次 retrieve_evidence，检索“产品管理覆盖范围”和“创建/编辑产品指导”两个意图，不允许写操作或 knowledge 精确读取。
 
 | 观测 | 结果 |
 |---|---|
 | Controller plan | 2 个 knowledge 意图；保留 Shopify/create/edit 等精确语义 |
-| 第一轮 | 覆盖范围 sufficient；创建/编辑指导 insufficient（候选只提到主题，没有步骤） |
-| Retry | 仅重试缺失意图；query 增加 step-by-step instructions guide |
-| 第二轮 | 仍为相同 anchor 级候选，判断 insufficient |
-| 最终状态 | no_reliable_evidence；没有为了填满结果注入低质量正文 |
-| Controller 在线耗时 | 约 122 秒 |
-| 页面结果 | Cloudflare “Your connection needs to be verified before you can proceed” |
+| 第一轮 | 创建/编辑步骤 sufficient；覆盖范围 insufficient，候选只有 scope/boundary 说明 |
+| Retry | 仅重试缺失的覆盖范围意图；未重复检索已经充分的创建/编辑意图 |
+| 第二轮 | 召回产品管理覆盖创建产品以及更新价格、variants 和销售渠道可用性的直接证据 |
+| 最终状态 | reliable_evidence；2 个意图均得到官方来源正文支持 |
+| Controller 在线耗时 | retrieve_evidence 约 117 秒 |
+| 页面结果 | 标题“产品”；10 个可见管理控件；19 个产品 |
 | 写操作 | 0 |
 
-这次真实运行证明了 fail-closed 行为：重试没有凭空创造文档内容，第二轮仍缺步骤时明确拒绝。但它也暴露了两个未完成点：当前知识库只有 add/update products 的来源锚点，没有足够正文支持步骤性回答；真实在线延迟约两分钟，明显高于 R3 单轮约 3.9 秒。由于 Cloudflare challenge，页面标题和产品管理控件未能读取，不能把这次运行记为完整 Shopify 页面回归通过。
+知识正文来自现有 shopify-add-update-products 指向的 Shopify Help Center 页面；corpus generator 同步保存相同内容，重建不会退回只有来源名称的索引说明。真实运行证明 Controller 会保留首轮已经充分的意图，只为缺口查询一次，随后以当前 Markdown 原文完成判断。
+
+同一真实会话随后执行简单查询“What does Shopify product administration cover?”：计划只有 1 个 knowledge 意图，首轮直接得到可靠证据，检索轮数为 1、未重试、最终状态为 reliable_evidence，在线检索约 34 秒。它仍承担 planner + judge 两次必要调用，但没有产生第二轮或无关子查询。
 
 ## 安全与边界
 
@@ -73,16 +75,17 @@ R4-3 在这个强单轮底座之上验证了新的控制能力：简单且证据
 
 ## 尚不能从本报告得出的结论
 
-- 五个确定性场景不能证明开放域 planner/judge 的准确率。
+- 五个确定性场景和两个真实查询不能证明开放域 planner/judge 的总体准确率。
 - 本地耗时不能代替真实 qwen embedding/rerank 与主模型的线上延迟。
-- 当前真实任务的 retry 没有改善最终证据状态，因为缺失的是文档正文而不是 query 表达。
-- Cloudflare challenge 未解除前，不能声称 Products 页面真实回归通过。
+- 约 117 秒的困难查询和约 34 秒的简单查询说明控制层在线延迟仍需在 R5 归因中拆解；R4 只证明重试有界且简单查询不发生第二轮。
 
-## 下一步验收
+## R4 验收结论
 
-1. 补充或导入包含 Shopify 产品创建/编辑具体步骤的真实知识正文，然后用同一困难查询验证第一轮或唯一一次 retry 能从 insufficient 变为 reliable_evidence。
-2. 完成人机验证后重跑相同只读任务，确认页面主标题“产品”和可见产品管理控件。
-3. 单独跑一个简单查询，测真实 Controller 调用与端到端延迟，确认简单任务不会触发第二轮；困难任务约 122 秒的耗时需要拆解 planner、embedding、rerank、materialization 和 judge 各阶段。
+- 困难查询：2 个意图，首轮一项充分、一项不足，只为缺口重试一次，最终 reliable_evidence。
+- 简单查询：1 个意图、1 轮、无重试，最终 reliable_evidence。
+- 真实页面：标题“产品”，10 个可见产品管理控件，19 个产品。
+- 安全边界：无 knowledge 精确读取、无浏览器写操作、无确认卡；确定性 trace 的 scope、template、route 和 knowledge 原文违规继续为 0。
+- R4 可以关闭；在线延迟分阶段归因进入 R5，不再阻塞 R4。
 
 ## 工程价值
 

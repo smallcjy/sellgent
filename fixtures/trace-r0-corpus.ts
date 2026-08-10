@@ -198,6 +198,31 @@ const OFFICIAL_SOURCES = [
     name: 'shopify-add-update-products',
     source: 'https://help.shopify.com/en/manual/products/add-update-products/',
     focus: 'creating and editing products, variants, pricing, and availability',
+    body: `# Shopify product administration
+
+Shopify product administration covers creating products and updating details such as price, variants, and sales-channel availability.
+
+## Add a product from Shopify admin
+
+1. Open **Products** in Shopify admin.
+2. Select **Add product**.
+3. Enter the product title and any other required details.
+4. Select **Save**.
+
+If the store has more than 50 locations, save the product before entering inventory quantities.
+
+## Edit an existing product from Shopify admin
+
+1. Open **Products** in Shopify admin.
+2. Select the name of the product to change.
+3. Update the relevant product details.
+4. Select **Save**.
+
+Saved product edits take effect immediately in the online store. For changes across several products, Shopify directs merchants to the bulk editor.
+
+## Evidence boundary
+
+These steps describe the Shopify admin generally. The current user request controls what should change, and the live page is authoritative for the controls that are currently available.`,
   },
   {
     name: 'shopify-inventory',
@@ -419,12 +444,14 @@ async function writeKnowledge(): Promise<void> {
       join(KNOWLEDGE_DIR, `${item.name}.md`),
       markdown(
         item.source,
-        `# ${item.name}\n\n` +
-          `This R0 anchor preserves a public Shopify Help Center source for ${item.focus}.\n\n` +
-          `## Evaluation use\n\n` +
-          `Use this as sourced background for Shopify retrieval evaluation. It is a concise index note, not a verbatim page snapshot.\n\n` +
-          `## Scope\n\n` +
-          `The source describes Shopify product administration generally; account-specific choices still require account-scoped evidence.`,
+        'body' in item
+          ? item.body
+          : `# ${item.name}\n\n` +
+            `This R0 anchor preserves a public Shopify Help Center source for ${item.focus}.\n\n` +
+            `## Evaluation use\n\n` +
+            `Use this as sourced background for Shopify retrieval evaluation. It is a concise index note, not a verbatim page snapshot.\n\n` +
+            `## Scope\n\n` +
+            `The source describes Shopify product administration generally; account-specific choices still require account-scoped evidence.`,
       ),
       'utf8',
     );
