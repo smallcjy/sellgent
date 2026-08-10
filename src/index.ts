@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { loadConfig, contextBudget } from './config/config.js';
 import { getBaseDir } from './env/baseDir.js';
-import { OpenAiClient, OpenAiEmbeddingClient } from './llm/client.js';
+import { DashscopeRerankClient, OpenAiClient, OpenAiEmbeddingClient } from './llm/client.js';
 import { resolveBrowserBinary } from './channel/binary.js';
 import { Channel, STEALTH_ARGS } from './channel/channel.js';
 import { Gate } from './gate/gate.js';
@@ -64,6 +64,16 @@ async function main(): Promise<void> {
         dimensions: config.embedding.dimensions,
         version: config.embedding.version,
         timeoutMs: config.embedding.timeoutMs,
+        retry: config.retry,
+      })
+    : undefined;
+  const reranker = config.rerank
+    ? new DashscopeRerankClient({
+        apiKey: config.rerank.apiKey,
+        baseURL: config.rerank.baseURL,
+        model: config.rerank.model,
+        version: config.rerank.version,
+        timeoutMs: config.rerank.timeoutMs,
         retry: config.retry,
       })
     : undefined;
@@ -151,6 +161,16 @@ async function main(): Promise<void> {
   const memory = new MemoryService({
     store: memoryStore,
     ...(embedding ? { embedding } : {}),
+    ...(reranker && config.rerank
+      ? {
+          reranker,
+          rerankPolicy: {
+            candidateLimit: config.rerank.candidateLimit,
+            minScore: config.rerank.minScore,
+            maxResults: config.rerank.maxResults,
+          },
+        }
+      : {}),
     templateStore,
     memoryDir: config.memoryDir,
     budget: contextBudget(config.session),

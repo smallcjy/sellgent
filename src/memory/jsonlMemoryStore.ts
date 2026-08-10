@@ -46,6 +46,8 @@ export interface SparseCandidate {
   lastChanged?: string;
   headingPath?: string[];
   memory?: MemoryEntry;
+  /** Internal contextual text for embedding/rerank only; never evidence to inject. */
+  retrievalText: string;
 }
 
 /** Compatibility contract for one dense vector space. Never contains credentials. */
@@ -90,6 +92,48 @@ export interface HybridCandidate extends Omit<SparseCandidate, 'lexicalRank' | '
 interface DenseCandidate extends Omit<SparseCandidate, 'lexicalRank' | 'lexicalScore'> {
   denseRank: number;
   denseScore: number;
+}
+
+export type RerankDiagnosticStatus = 'selected' | 'empty' | 'reranker_unavailable';
+export type RerankDiagnosticReason =
+  | 'selected'
+  | 'below_relevance_threshold'
+  | 'selection_limit'
+  | 'reranker_unavailable';
+
+export interface RerankCandidateDiagnostic {
+  unitId: string;
+  kind: SparseRetrievalKind;
+  lexicalRank?: number;
+  lexicalScore?: number;
+  denseRank?: number;
+  denseScore?: number;
+  fusedRank?: number;
+  rrfScore?: number;
+  rerankRank?: number;
+  rerankScore?: number;
+  decision: 'selected' | 'rejected';
+  reason: RerankDiagnosticReason;
+}
+
+export interface RerankDiagnostic {
+  queryHash: string;
+  provider: string;
+  model: string;
+  version: string;
+  policyHash: string;
+  status: RerankDiagnosticStatus;
+  lexicalCount: number;
+  denseCount: number;
+  fusedCount: number;
+  candidateCount: number;
+  rerankedCount: number;
+  selectedCount: number;
+  retrievalDurationMs: number;
+  rerankDurationMs: number;
+  durationMs: number;
+  cacheHit: boolean;
+  candidates: readonly RerankCandidateDiagnostic[];
 }
 
 type SparseScopeKind = 'global' | 'origin' | 'account';
@@ -581,6 +625,7 @@ export class SqliteMemoryStore implements MemoryStore {
           : {}),
         ...(headingPath ? { headingPath: sparseHeadingPath(headingPath) } : {}),
         ...(memoryId && memories.get(memoryId) ? { memory: memories.get(memoryId)! } : {}),
+        retrievalText: stringField(row, 'dense_text'),
       };
     });
   }
@@ -692,6 +737,74 @@ export class SqliteMemoryStore implements MemoryStore {
       // vector must not turn a read-only browser task into an error.
     }
     return fuseCandidates(lexical, denseCandidates);
+  }
+
+  /**
+   * Store bounded, content-free retrieval diagnostics. Candidate text and the
+   * raw user request deliberately never cross this persistence boundary.
+   */
+  recordRerankDiagnostic(diagnostic: RerankDiagnostic): void {
+    this.ensureRerankDiagnosticSchema();
+    this.transaction(() => {
+      const createdAt = new Date().toISOString();
+      const inserted = this.db.prepare(
+        `INSERT INTO retrieval_diagnostic_runs(
+          query_hash, reranker_provider, reranker_model, reranker_version,
+          policy_hash, status, lexical_count, dense_count, fused_count,
+          candidate_count, reranked_count, selected_count, retrieval_duration_ms,
+          rerank_duration_ms, duration_ms, cache_hit, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        diagnostic.queryHash,
+        diagnostic.provider,
+        diagnostic.model,
+        diagnostic.version,
+        diagnostic.policyHash,
+        diagnostic.status,
+        diagnostic.lexicalCount,
+        diagnostic.denseCount,
+        diagnostic.fusedCount,
+        diagnostic.candidateCount,
+        diagnostic.rerankedCount,
+        diagnostic.selectedCount,
+        diagnostic.retrievalDurationMs,
+        diagnostic.rerankDurationMs,
+        diagnostic.durationMs,
+        diagnostic.cacheHit ? 1 : 0,
+        createdAt,
+      );
+      const runId = Number(inserted.lastInsertRowid);
+      const insertCandidate = this.db.prepare(
+        `INSERT INTO retrieval_candidate_diagnostics(
+          run_id, unit_id, kind, lexical_rank, lexical_score, dense_rank,
+          dense_score, fused_rank, rrf_score, rerank_rank, rerank_score,
+          decision, reason
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+      for (const candidate of diagnostic.candidates) {
+        insertCandidate.run(
+          runId,
+          candidate.unitId,
+          candidate.kind,
+          candidate.lexicalRank ?? null,
+          candidate.lexicalScore ?? null,
+          candidate.denseRank ?? null,
+          candidate.denseScore ?? null,
+          candidate.fusedRank ?? null,
+          candidate.rrfScore ?? null,
+          candidate.rerankRank ?? null,
+          candidate.rerankScore ?? null,
+          candidate.decision,
+          candidate.reason,
+        );
+      }
+      this.db.prepare(
+        `DELETE FROM retrieval_diagnostic_runs
+         WHERE id NOT IN (
+           SELECT id FROM retrieval_diagnostic_runs ORDER BY id DESC LIMIT 500
+         )`,
+      ).run();
+    });
   }
 
   async all(): Promise<MemoryEntry[]> {
@@ -838,6 +951,7 @@ export class SqliteMemoryStore implements MemoryStore {
         : {}),
       ...(headingPath ? { headingPath: sparseHeadingPath(headingPath) } : {}),
       ...(memoryId && memories.get(memoryId) ? { memory: memories.get(memoryId)! } : {}),
+      retrievalText: stringField(row, 'dense_text'),
     };
   }
 
@@ -871,6 +985,58 @@ export class SqliteMemoryStore implements MemoryStore {
       CREATE INDEX IF NOT EXISTS retrieval_embeddings_model
         ON retrieval_embeddings(model_id, status, unit_id);
     `);
+  }
+
+  private ensureRerankDiagnosticSchema(): void {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS retrieval_diagnostic_runs (
+        id INTEGER PRIMARY KEY,
+        query_hash TEXT NOT NULL,
+        reranker_provider TEXT NOT NULL,
+        reranker_model TEXT NOT NULL,
+        reranker_version TEXT NOT NULL,
+        policy_hash TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('selected', 'empty', 'reranker_unavailable')),
+        lexical_count INTEGER NOT NULL CHECK (lexical_count >= 0),
+        dense_count INTEGER NOT NULL CHECK (dense_count >= 0),
+        fused_count INTEGER NOT NULL CHECK (fused_count >= 0),
+        candidate_count INTEGER NOT NULL CHECK (candidate_count >= 0),
+        reranked_count INTEGER NOT NULL CHECK (reranked_count >= 0),
+        selected_count INTEGER NOT NULL CHECK (selected_count >= 0),
+        retrieval_duration_ms INTEGER NOT NULL CHECK (retrieval_duration_ms >= 0),
+        rerank_duration_ms INTEGER NOT NULL CHECK (rerank_duration_ms >= 0),
+        duration_ms INTEGER NOT NULL CHECK (duration_ms >= 0),
+        cache_hit INTEGER NOT NULL CHECK (cache_hit IN (0, 1)),
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS retrieval_candidate_diagnostics (
+        run_id INTEGER NOT NULL REFERENCES retrieval_diagnostic_runs(id) ON DELETE CASCADE,
+        unit_id TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('site_knowledge', 'working_strategy', 'route', 'knowledge')),
+        lexical_rank INTEGER,
+        lexical_score REAL,
+        dense_rank INTEGER,
+        dense_score REAL,
+        fused_rank INTEGER,
+        rrf_score REAL,
+        rerank_rank INTEGER,
+        rerank_score REAL,
+        decision TEXT NOT NULL CHECK (decision IN ('selected', 'rejected')),
+        reason TEXT NOT NULL CHECK (reason IN ('selected', 'below_relevance_threshold', 'selection_limit', 'reranker_unavailable')),
+        PRIMARY KEY(run_id, unit_id)
+      );
+
+      CREATE INDEX IF NOT EXISTS retrieval_diagnostic_runs_created
+        ON retrieval_diagnostic_runs(created_at DESC);
+      CREATE INDEX IF NOT EXISTS retrieval_candidate_diagnostics_run
+        ON retrieval_candidate_diagnostics(run_id, decision, reason);
+    `);
+    this.ensureColumn('retrieval_diagnostic_runs', 'lexical_count', 'INTEGER NOT NULL DEFAULT 0');
+    this.ensureColumn('retrieval_diagnostic_runs', 'dense_count', 'INTEGER NOT NULL DEFAULT 0');
+    this.ensureColumn('retrieval_diagnostic_runs', 'fused_count', 'INTEGER NOT NULL DEFAULT 0');
+    this.ensureColumn('retrieval_diagnostic_runs', 'retrieval_duration_ms', 'INTEGER NOT NULL DEFAULT 0');
+    this.ensureColumn('retrieval_diagnostic_runs', 'rerank_duration_ms', 'INTEGER NOT NULL DEFAULT 0');
   }
 
   private activateDenseModel(contract: DenseEmbeddingContract): string {

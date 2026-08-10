@@ -1,0 +1,8 @@
+- R3-3 uses DashScope's official SDK and a versioned `qwen3-rerank` deployment.
+- Scope filtering always precedes candidate text construction and reranker calls.
+- RRF supplies at most 32 candidates; rerank admits at most four above a configured threshold.
+- Rerank scores are request-local, so `RERANK_MIN_SCORE` is required when enabled and must be calibrated on R0.
+- With reranking enabled, provider failures are fail-empty: browser work continues without memory injection.
+- Diagnostics retain query hashes, ranks, scores, decisions, counts, and timings, never raw queries or candidate text.
+- SQLite retains the newest 500 diagnostic runs; repeated identical inputs use a bounded process-local cache.
+- R3-4 will apply this contract to knowledge and route type policies; R3-3 only gates recalled memories.

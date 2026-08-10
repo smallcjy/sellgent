@@ -11,6 +11,7 @@
   },
   "dependencies": {
     "@playwright/mcp": "^0.0.76",
+    "dashscope-sdk-official": "^1.26.0",
     "dotenv": "^16.4.5",
     "js-yaml": "^5.2.2",
     "openai": "^4.67.0",

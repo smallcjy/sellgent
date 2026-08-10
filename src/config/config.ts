@@ -31,6 +31,18 @@ export interface Config {
     version: string;
     timeoutMs: number;
   };
+  /** Optional cross-encoder precision gate after local hybrid retrieval. */
+  rerank?: {
+    provider: 'dashscope';
+    apiKey: string;
+    baseURL: string;
+    model: string;
+    version: string;
+    candidateLimit: number;
+    minScore: number;
+    maxResults: number;
+    timeoutMs: number;
+  };
   /** 重试参数。 */
   retry: RetryConfig;
   /** 会话状态 / 上下文管理参数。 */
@@ -213,6 +225,40 @@ function loadEmbeddingConfig(): Pick<Config, 'embedding'> {
   };
 }
 
+function requiredScore(name: string): number {
+  const value = Number(required(name));
+  if (!Number.isFinite(value) || value < 0 || value > 1) {
+    throw new Error(`Environment variable ${name} must be a number from 0 to 1.`);
+  }
+  return value;
+}
+
+function loadRerankConfig(): Pick<Config, 'rerank'> {
+  if (!boolEnv('RERANK_ENABLED', false)) return {};
+  const provider = required('RERANK_PROVIDER');
+  if (provider !== 'dashscope') {
+    throw new Error('RERANK_PROVIDER must be dashscope.');
+  }
+  const candidateLimit = requiredPositiveInteger('RERANK_CANDIDATE_LIMIT');
+  const maxResults = requiredPositiveInteger('RERANK_MAX_RESULTS');
+  if (maxResults > candidateLimit) {
+    throw new Error('RERANK_MAX_RESULTS cannot exceed RERANK_CANDIDATE_LIMIT.');
+  }
+  return {
+    rerank: {
+      provider,
+      apiKey: required('RERANK_API_KEY'),
+      baseURL: required('RERANK_BASE_URL'),
+      model: required('RERANK_MODEL'),
+      version: required('RERANK_VERSION'),
+      candidateLimit,
+      minScore: requiredScore('RERANK_MIN_SCORE'),
+      maxResults,
+      timeoutMs: requiredPositiveInteger('RERANK_TIMEOUT_MS'),
+    },
+  };
+}
+
 /**
  * Parse the permission level, falling back to the strictest.
  *
@@ -243,6 +289,7 @@ export function loadConfig(): Config {
       timeoutMs: numberEnv('LLM_TIMEOUT_MS', 60000),
     },
     ...loadEmbeddingConfig(),
+    ...loadRerankConfig(),
     retry: {
       maxRetries: numberEnv('RETRY_MAX_RETRIES', 3),
       baseDelayMs: numberEnv('RETRY_BASE_DELAY_MS', 1000),

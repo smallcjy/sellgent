@@ -1,4 +1,5 @@
 import OpenAI from 'openai';
+import { Configuration, DashscopeApi } from 'dashscope-sdk-official';
 import type {
   ChatCompletionMessageParam,
   ChatCompletionTool,
@@ -119,6 +120,96 @@ export class OpenAiEmbeddingClient implements DenseEmbeddingProvider {
   }
 }
 
+/** Contract for a versioned rerank deployment. Never contains credentials. */
+export interface RerankContract {
+  provider: 'dashscope';
+  model: string;
+  version: string;
+}
+
+/** Text is an internal retrieval payload and must never be rendered directly. */
+export interface RerankCandidate {
+  unitId: string;
+  text: string;
+}
+
+export interface RerankResult {
+  unitId: string;
+  score: number;
+  rank: number;
+}
+
+/** Cross-encoder adapter boundary. Memory code never owns a provider transport. */
+export interface RerankProvider {
+  readonly contract: RerankContract;
+  rerank(
+    query: string,
+    candidates: readonly RerankCandidate[],
+    signal?: AbortSignal,
+  ): Promise<readonly RerankResult[]>;
+}
+
+export interface DashscopeRerankClientOptions {
+  apiKey: string;
+  baseURL: string;
+  model: string;
+  version: string;
+  timeoutMs: number;
+  retry: RetryConfig;
+}
+
+const RERANK_INSTRUCTION =
+  'Rank evidence by whether it directly and safely applies to the browser task. Prefer precise operational guidance over merely related topics.';
+
+/**
+ * DashScope's official SDK adapter for qwen3-rerank.
+ *
+ * The SDK owns HTTP and authentication. This wrapper only validates the small
+ * provider response contract and removes upstream error bodies before they can
+ * reach logs or runtime-visible product text.
+ */
+export class DashscopeRerankClient implements RerankProvider {
+  readonly contract: RerankContract;
+  private readonly api: DashscopeApi;
+
+  constructor(private readonly opts: DashscopeRerankClientOptions) {
+    this.contract = { provider: 'dashscope', model: opts.model, version: opts.version };
+    this.api = new DashscopeApi(new Configuration({ apiKey: opts.apiKey, basePath: opts.baseURL }));
+  }
+
+  async rerank(
+    query: string,
+    candidates: readonly RerankCandidate[],
+    signal?: AbortSignal,
+  ): Promise<readonly RerankResult[]> {
+    if (candidates.length === 0) return [];
+    if (signal?.aborted) throw new Error('Rerank request aborted.');
+    try {
+      return await withRetry(
+        async () => {
+          const response = await withTimeout(
+            this.api.createTextReRank({
+              model: this.opts.model,
+              query,
+              documents: candidates.map((candidate) => candidate.text),
+              top_n: candidates.length,
+              return_documents: false,
+              instruct: RERANK_INSTRUCTION,
+            }),
+            this.opts.timeoutMs,
+          );
+          return parseRerankResults(response, candidates);
+        },
+        this.opts.retry,
+        undefined,
+        signal,
+      );
+    } catch {
+      throw new Error('Rerank request failed.');
+    }
+  }
+}
+
 /**
  * 基于 openai SDK 的实现（凭证经配置注入）。
  *
@@ -183,4 +274,58 @@ function normalizeEmbedding(values: readonly number[], dimensions: number): Floa
   const vector = new Float32Array(values.length);
   for (let index = 0; index < values.length; index++) vector[index] = values[index]! * inverseNorm;
   return vector;
+}
+
+function parseRerankResults(response: unknown, candidates: readonly RerankCandidate[]): RerankResult[] {
+  const root = objectValue(response);
+  const output = optionalObjectValue(root.output) ?? root;
+  const rawResults = output.results;
+  if (!Array.isArray(rawResults) || rawResults.length !== candidates.length) {
+    throw new Error('Rerank response count did not match its request.');
+  }
+  const seen = new Set<number>();
+  const results = rawResults.map((raw) => {
+    const item = objectValue(raw);
+    const index = item.index;
+    const score = item.relevance_score;
+    if (typeof index !== 'number' || !Number.isSafeInteger(index) || index < 0 || index >= candidates.length || seen.has(index)) {
+      throw new Error('Rerank response contained an invalid candidate index.');
+    }
+    if (typeof score !== 'number' || !Number.isFinite(score) || score < 0 || score > 1) {
+      throw new Error('Rerank response contained an invalid relevance score.');
+    }
+    seen.add(index);
+    return { unitId: candidates[index]!.unitId, score };
+  });
+  return results
+    .sort((left, right) => right.score - left.score || left.unitId.localeCompare(right.unitId))
+    .map((result, index) => ({ ...result, rank: index + 1 }));
+}
+
+function objectValue(value: unknown): Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error('Rerank response had an invalid shape.');
+  }
+  return value as Record<string, unknown>;
+}
+
+function optionalObjectValue(value: unknown): Record<string, unknown> | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  return value as Record<string, unknown>;
+}
+
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timeout = setTimeout(() => reject(new Error('Rerank request timed out.')), timeoutMs);
+    void promise.then(
+      (value) => {
+        clearTimeout(timeout);
+        resolve(value);
+      },
+      (error: unknown) => {
+        clearTimeout(timeout);
+        reject(error);
+      },
+    );
+  });
 }

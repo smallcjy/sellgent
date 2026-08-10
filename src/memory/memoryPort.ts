@@ -1,10 +1,13 @@
-import type { LlmClient } from '../llm/client.js';
+import { createHash } from 'node:crypto';
+import type { LlmClient, RerankProvider, RerankResult } from '../llm/client.js';
 import type { Perception } from '../perception/perception.js';
 import type { FinishedRun, MemoryPort } from '../kernel/loop.js';
 import type { MemoryStore } from './memoryStore.js';
 import type {
   DenseEmbeddingProvider,
   HybridCandidate,
+  RerankCandidateDiagnostic,
+  RerankDiagnostic,
   SparseCandidate,
   SparseRetrievalRequest,
 } from './jsonlMemoryStore.js';
@@ -28,6 +31,9 @@ export interface MemoryServiceDeps {
   store: MemoryStore & Partial<SparseSearchableStore & HybridSearchableStore>;
   /** Optional remote dense provider. Absent means the existing BM25-only path. */
   embedding?: DenseEmbeddingProvider;
+  /** Optional cross-encoder precision gate after scoped retrieval. */
+  reranker?: RerankProvider;
+  rerankPolicy?: { candidateLimit: number; minScore: number; maxResults: number };
   templateStore?: TemplateStore;
   /**
    * Memory base directory, used to resolve `[[name]]` knowledge references.
@@ -79,6 +85,18 @@ interface HybridSearchableStore {
   ): Promise<HybridCandidate[]>;
 }
 
+interface RerankDiagnosableStore {
+  recordRerankDiagnostic(diagnostic: RerankDiagnostic): void;
+}
+
+type RetrievalCandidate = SparseCandidate | HybridCandidate;
+
+interface RerankCacheEntry {
+  status: RerankDiagnostic['status'];
+  candidates: RetrievalCandidate[];
+  diagnostics: RerankCandidateDiagnostic[];
+}
+
 /**
  * Binds the store, the distiller, and the page to the narrow port the kernel
  * uses. This is the only place that knows all three.
@@ -102,6 +120,8 @@ export class MemoryService implements MemoryPort {
   private lastRejectedAt: string | undefined;
   /** Dense indexing never holds up a browser turn. */
   private denseIndexState: 'idle' | 'building' | 'ready' | 'error' = 'idle';
+  /** Bounded per-process cache: query hash + safe scope fingerprint + source hashes. */
+  private readonly rerankCache = new Map<string, RerankCacheEntry>();
   /** IDs of memories recalled in the current turn. */
   private lastRecalledIds: string[] = [];
   /** ID of the route recalled in the current turn. */
@@ -122,7 +142,7 @@ export class MemoryService implements MemoryPort {
         ? { origin, account: { status: 'identified', id: this.deps.account } }
         : { origin, account: { status: 'unavailable' } },
       kinds: ['site_knowledge', 'working_strategy'],
-      limit: 8,
+      limit: this.deps.reranker && this.deps.rerankPolicy ? this.deps.rerankPolicy.candidateLimit : 8,
     };
     this.startDenseIndex();
     const entries = this.deps.store.searchSparse
@@ -162,22 +182,163 @@ export class MemoryService implements MemoryPort {
   private async searchMemoryCandidates(
     request: SparseRetrievalRequest,
     signal?: AbortSignal,
-  ): Promise<Array<SparseCandidate | HybridCandidate>> {
+  ): Promise<RetrievalCandidate[]> {
+    const retrievalStartedAt = Date.now();
     const sparse = this.deps.store.searchSparse!;
     const hybrid = this.deps.store.searchHybrid;
     const provider = this.deps.embedding;
+    let candidates: RetrievalCandidate[];
     if (this.denseIndexState !== 'ready' || !hybrid || !provider) {
-      return sparse.call(this.deps.store, request);
+      candidates = await sparse.call(this.deps.store, request);
+    } else {
+      try {
+        const vectors = await provider.embed([request.query], signal);
+        const vector = vectors[0];
+        if (!vector || vectors.length !== 1) throw new Error('Embedding query response was invalid.');
+        candidates = await hybrid.call(this.deps.store, request, { contract: provider.contract, vector });
+      } catch {
+        this.deps.onDebug?.('dense query unavailable; BM25-only retrieval continues');
+        candidates = await sparse.call(this.deps.store, request);
+      }
     }
+    return this.rerankMemoryCandidates(request, candidates, Date.now() - retrievalStartedAt, signal);
+  }
+
+  private async rerankMemoryCandidates(
+    request: SparseRetrievalRequest,
+    candidates: RetrievalCandidate[],
+    retrievalDurationMs: number,
+    signal?: AbortSignal,
+  ): Promise<RetrievalCandidate[]> {
+    const reranker = this.deps.reranker;
+    const policy = this.deps.rerankPolicy;
+    if (!reranker || !policy) return candidates;
+
+    const policyHash = sha256(JSON.stringify({ contract: reranker.contract, policy }));
+    const queryHash = sha256(request.query);
+    const cacheKey = sha256(JSON.stringify({
+      queryHash,
+      scope: request.scope,
+      policyHash,
+      candidates: candidates.map((candidate) => [candidate.unitId, candidate.contentHash, candidate.indexHash]),
+    }));
+    const cached = this.rerankCache.get(cacheKey);
+    if (cached) {
+      this.recordRerankDiagnostic({
+        queryHash,
+        provider: reranker.contract.provider,
+        model: reranker.contract.model,
+        version: reranker.contract.version,
+        policyHash,
+        status: cached.status,
+        ...candidateStageCounts(candidates),
+        candidateCount: candidates.length,
+        rerankedCount: cached.diagnostics.filter((candidate) => candidate.rerankRank !== undefined).length,
+        selectedCount: cached.candidates.length,
+        retrievalDurationMs,
+        rerankDurationMs: 0,
+        durationMs: retrievalDurationMs,
+        cacheHit: true,
+        candidates: cached.diagnostics,
+      });
+      return cached.candidates;
+    }
+
+    const startedAt = Date.now();
+    if (candidates.length === 0) {
+      const entry: RerankCacheEntry = { status: 'empty', candidates: [], diagnostics: [] };
+      this.rememberRerank(cacheKey, entry);
+      this.recordRerankDiagnostic({
+        queryHash,
+        provider: reranker.contract.provider,
+        model: reranker.contract.model,
+        version: reranker.contract.version,
+        policyHash,
+        status: 'empty',
+        ...candidateStageCounts(candidates),
+        candidateCount: 0,
+        rerankedCount: 0,
+        selectedCount: 0,
+        retrievalDurationMs,
+        rerankDurationMs: Date.now() - startedAt,
+        durationMs: retrievalDurationMs + Date.now() - startedAt,
+        cacheHit: false,
+        candidates: [],
+      });
+      return [];
+    }
+
     try {
-      const vectors = await provider.embed([request.query], signal);
-      const vector = vectors[0];
-      if (!vector || vectors.length !== 1) throw new Error('Embedding query response was invalid.');
-      return hybrid.call(this.deps.store, request, { contract: provider.contract, vector });
+      const ranked = await reranker.rerank(
+        request.query,
+        candidates.map((candidate) => ({ unitId: candidate.unitId, text: candidate.retrievalText })),
+        signal,
+      );
+      const selected = selectRerankedCandidates(candidates, ranked, policy);
+      const entry: RerankCacheEntry = {
+        status: selected.candidates.length > 0 ? 'selected' : 'empty',
+        candidates: selected.candidates,
+        diagnostics: selected.diagnostics,
+      };
+      this.rememberRerank(cacheKey, entry);
+      this.recordRerankDiagnostic({
+        queryHash,
+        provider: reranker.contract.provider,
+        model: reranker.contract.model,
+        version: reranker.contract.version,
+        policyHash,
+        status: entry.status,
+        ...candidateStageCounts(candidates),
+        candidateCount: candidates.length,
+        rerankedCount: ranked.length,
+        selectedCount: entry.candidates.length,
+        retrievalDurationMs,
+        rerankDurationMs: Date.now() - startedAt,
+        durationMs: retrievalDurationMs + Date.now() - startedAt,
+        cacheHit: false,
+        candidates: entry.diagnostics,
+      });
+      return entry.candidates;
     } catch {
-      this.deps.onDebug?.('dense query unavailable; BM25-only retrieval continues');
-      return sparse.call(this.deps.store, request);
+      const diagnostics = candidates.map((candidate) => ({
+        ...candidateDiagnostic(candidate),
+        decision: 'rejected' as const,
+        reason: 'reranker_unavailable' as const,
+      }));
+      const entry: RerankCacheEntry = { status: 'reranker_unavailable', candidates: [], diagnostics };
+      this.rememberRerank(cacheKey, entry);
+      this.recordRerankDiagnostic({
+        queryHash,
+        provider: reranker.contract.provider,
+        model: reranker.contract.model,
+        version: reranker.contract.version,
+        policyHash,
+        status: entry.status,
+        ...candidateStageCounts(candidates),
+        candidateCount: candidates.length,
+        rerankedCount: 0,
+        selectedCount: 0,
+        retrievalDurationMs,
+        rerankDurationMs: Date.now() - startedAt,
+        durationMs: retrievalDurationMs + Date.now() - startedAt,
+        cacheHit: false,
+        candidates: diagnostics,
+      });
+      this.deps.onDebug?.('rerank unavailable; memory injection skipped');
+      return [];
     }
+  }
+
+  private rememberRerank(key: string, entry: RerankCacheEntry): void {
+    this.rerankCache.set(key, entry);
+    if (this.rerankCache.size <= 64) return;
+    const oldest = this.rerankCache.keys().next().value;
+    if (oldest) this.rerankCache.delete(oldest);
+  }
+
+  private recordRerankDiagnostic(diagnostic: RerankDiagnostic): void {
+    const store = this.deps.store as Partial<RerankDiagnosableStore>;
+    store.recordRerankDiagnostic?.(diagnostic);
   }
 
   /**
@@ -548,4 +709,77 @@ export function originOf(url: string): string {
   } catch {
     return '';
   }
+}
+
+function selectRerankedCandidates(
+  candidates: readonly RetrievalCandidate[],
+  ranked: readonly RerankResult[],
+  policy: NonNullable<MemoryServiceDeps['rerankPolicy']>,
+): { candidates: RetrievalCandidate[]; diagnostics: RerankCandidateDiagnostic[] } {
+  const candidateById = new Map(candidates.map((candidate) => [candidate.unitId, candidate]));
+  if (ranked.length !== candidates.length || ranked.some((result) => !candidateById.has(result.unitId))) {
+    throw new Error('Rerank result did not cover the retrieval candidate set.');
+  }
+  const selectedIds = new Set<string>();
+  const sorted = [...ranked].sort((left, right) => {
+    const score = right.score - left.score;
+    if (score !== 0) return score;
+    const leftCandidate = candidateById.get(left.unitId)!;
+    const rightCandidate = candidateById.get(right.unitId)!;
+    return fusedOrder(leftCandidate) - fusedOrder(rightCandidate) || left.unitId.localeCompare(right.unitId);
+  });
+  const diagnostics = sorted.map((result, index) => {
+    const candidate = candidateById.get(result.unitId)!;
+    const eligible = result.score >= policy.minScore;
+    const selected = eligible && selectedIds.size < policy.maxResults;
+    if (selected) selectedIds.add(candidate.unitId);
+    return {
+      ...candidateDiagnostic(candidate),
+      rerankRank: index + 1,
+      rerankScore: result.score,
+      decision: selected ? 'selected' as const : 'rejected' as const,
+      reason: selected
+        ? 'selected' as const
+        : eligible
+          ? 'selection_limit' as const
+          : 'below_relevance_threshold' as const,
+    };
+  });
+  return {
+    candidates: sorted.flatMap((result) => selectedIds.has(result.unitId) ? [candidateById.get(result.unitId)!] : []),
+    diagnostics,
+  };
+}
+
+function candidateDiagnostic(candidate: RetrievalCandidate): Omit<RerankCandidateDiagnostic, 'decision' | 'reason' | 'rerankRank' | 'rerankScore'> {
+  return {
+    unitId: candidate.unitId,
+    kind: candidate.kind,
+    ...(candidate.lexicalRank !== undefined ? { lexicalRank: candidate.lexicalRank } : {}),
+    ...(candidate.lexicalScore !== undefined ? { lexicalScore: candidate.lexicalScore } : {}),
+    ...('denseRank' in candidate && candidate.denseRank !== undefined ? { denseRank: candidate.denseRank } : {}),
+    ...('denseScore' in candidate && candidate.denseScore !== undefined ? { denseScore: candidate.denseScore } : {}),
+    ...('fusedRank' in candidate ? { fusedRank: candidate.fusedRank } : {}),
+    ...('rrfScore' in candidate ? { rrfScore: candidate.rrfScore } : {}),
+  };
+}
+
+function fusedOrder(candidate: RetrievalCandidate): number {
+  return 'fusedRank' in candidate ? candidate.fusedRank : candidate.lexicalRank;
+}
+
+function candidateStageCounts(candidates: readonly RetrievalCandidate[]): {
+  lexicalCount: number;
+  denseCount: number;
+  fusedCount: number;
+} {
+  return {
+    lexicalCount: candidates.filter((candidate) => candidate.lexicalRank !== undefined).length,
+    denseCount: candidates.filter((candidate) => 'denseRank' in candidate && candidate.denseRank !== undefined).length,
+    fusedCount: candidates.filter((candidate) => 'fusedRank' in candidate).length,
+  };
+}
+
+function sha256(value: string): string {
+  return createHash('sha256').update(value).digest('hex');
 }

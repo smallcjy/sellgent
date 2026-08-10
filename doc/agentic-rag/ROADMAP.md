@@ -96,13 +96,14 @@
 
 完成条件：真实长文档中的目标规则可以以单个或少量完整 chunk 被召回，不再要求加载整篇文档。
 
-### R3 — Hybrid retrieval 与类型策略 `[pending]`
+### R3 — Hybrid retrieval 与类型策略 `[in progress]`
 
-- 稀疏检索覆盖名称、SKU、字段、错误码和专有词；dense retrieval 覆盖同义与自然语言表达。
-- 用 RRF 合并两种排名，避免直接比较不可校准的 BM25 和 cosine 分数。
-- 对融合后的有限候选进行 rerank；保存各阶段排名和淘汰原因。
-- `site_knowledge`/`working_strategy` 返回少量相关记忆；knowledge 返回 chunks；route 只产生待校验候选。
-- 空结果是一等结果；低相关候选不因 top-k 有空位而被强制注入。
+- `[done]` 稀疏检索覆盖名称、SKU、字段、错误码和专有词；dense retrieval 覆盖同义与自然语言表达。
+- `[done]` 用 RRF 合并两种排名，避免直接比较不可校准的 BM25 和 cosine 分数。
+- `[done]` 对融合后的有限候选进行 rerank；保存各阶段排名、分数、淘汰原因和有界诊断。
+- `[pending]` `site_knowledge`/`working_strategy` 返回少量相关记忆；knowledge 返回 chunks；route 只产生待校验候选。
+- `[done]` 空结果是一等结果；低相关候选不因 top-k 有空位而被强制注入。
+- `[pending]` 使用配置的 qwen3-rerank 在 R0 正/负样本上校准阈值，并完成 Shopify 只读回归。
 
 完成条件：在同一评估集上，hybrid + rerank 的检索指标优于当前基线，同时 scope/freshness 边界保持为零违规。
 
