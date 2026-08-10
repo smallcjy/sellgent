@@ -46,6 +46,8 @@ export interface SparseCandidate {
   lastChanged?: string;
   headingPath?: string[];
   memory?: MemoryEntry;
+  /** Stable knowledge chunk ID for late evidence materialization only. */
+  knowledgeChunkId?: string;
   /** Internal contextual text for embedding/rerank only; never evidence to inject. */
   retrievalText: string;
 }
@@ -56,6 +58,7 @@ export interface DenseEmbeddingContract {
   model: string;
   version: string;
   dimensions: number;
+  inputSemantics: 'symmetric-v1' | 'query-document-v1';
   normalization: 'l2';
   encoding: 'float32-le-v1';
 }
@@ -63,7 +66,8 @@ export interface DenseEmbeddingContract {
 /** Embeddings are supplied by an adapter; the store owns no network transport. */
 export interface DenseEmbeddingProvider {
   readonly contract: DenseEmbeddingContract;
-  embed(texts: readonly string[], signal?: AbortSignal): Promise<readonly Float32Array[]>;
+  embedDocuments(texts: readonly string[], signal?: AbortSignal): Promise<readonly Float32Array[]>;
+  embedQuery(text: string, signal?: AbortSignal): Promise<Float32Array>;
 }
 
 export interface DenseQuery {
@@ -89,7 +93,7 @@ export interface HybridCandidate extends Omit<SparseCandidate, 'lexicalRank' | '
   rrfScore: number;
 }
 
-interface DenseCandidate extends Omit<SparseCandidate, 'lexicalRank' | 'lexicalScore'> {
+export interface DenseCandidate extends Omit<SparseCandidate, 'lexicalRank' | 'lexicalScore'> {
   denseRank: number;
   denseScore: number;
 }
@@ -578,7 +582,7 @@ export class SqliteMemoryStore implements MemoryStore {
           params: [request.scope.origin],
         };
 
-    const rows = this.db
+    const rankedRows = this.db
       .prepare(
         `SELECT u.*, bm25(sparse_retrieval_fts, 8.0, 3.0, 1.0) AS lexical_score
          FROM sparse_retrieval_fts
@@ -598,7 +602,15 @@ export class SqliteMemoryStore implements MemoryStore {
          ORDER BY lexical_score ASC, u.unit_id ASC
          LIMIT ?`,
       )
-      .all(match, ...kinds, ...scope.params, request.limit);
+      .all(
+        match,
+        ...kinds,
+        ...scope.params,
+        kinds.length === 1 && kinds[0] === 'knowledge' ? request.limit * 4 : request.limit,
+      );
+    const rows = kinds.length === 1 && kinds[0] === 'knowledge'
+      ? reserveNonSyntheticKnowledge(rankedRows, request.limit, (row) => nullableStringField(row, 'source'))
+      : rankedRows.slice(0, request.limit);
 
     const memoryIds = rows
       .map((row) => nullableStringField(row, 'memory_id'))
@@ -625,6 +637,9 @@ export class SqliteMemoryStore implements MemoryStore {
           : {}),
         ...(headingPath ? { headingPath: sparseHeadingPath(headingPath) } : {}),
         ...(memoryId && memories.get(memoryId) ? { memory: memories.get(memoryId)! } : {}),
+        ...(nullableStringField(row, 'knowledge_chunk_id')
+          ? { knowledgeChunkId: nullableStringField(row, 'knowledge_chunk_id') }
+          : {}),
         retrievalText: stringField(row, 'dense_text'),
       };
     });
@@ -673,7 +688,7 @@ export class SqliteMemoryStore implements MemoryStore {
       for (let start = 0; start < pending.length; start += DENSE_INDEX_BATCH_SIZE) {
         if (signal?.aborted) throw new Error('Embedding indexing aborted.');
         const batch = pending.slice(start, start + DENSE_INDEX_BATCH_SIZE);
-        const vectors = await provider.embed(batch.map((source) => source.denseText), signal);
+        const vectors = await provider.embedDocuments(batch.map((source) => source.denseText), signal);
         if (vectors.length !== batch.length) throw new Error('Embedding response count did not match its request.');
         this.transaction(() => {
           const upsert = this.db.prepare(
@@ -727,16 +742,28 @@ export class SqliteMemoryStore implements MemoryStore {
     dense?: DenseQuery,
   ): Promise<HybridCandidate[]> {
     const lexical = await this.searchSparse(request);
-    if (!dense) return fuseCandidates(lexical, []);
+    if (!dense) return fuseCandidates(lexical, []).slice(0, request.limit);
 
     let denseCandidates: DenseCandidate[] = [];
     try {
-      denseCandidates = this.searchDense(request, dense);
+      denseCandidates = this.searchDenseCandidates(request, dense);
     } catch {
       // The lexical result is already safe and useful. A malformed optional
       // vector must not turn a read-only browser task into an error.
     }
-    return fuseCandidates(lexical, denseCandidates);
+    // Each channel independently obeys request.limit, but their union can be
+    // almost twice as large. The caller's limit is a final candidate contract,
+    // not a per-channel hint, so enforce it after RRF has established rank.
+    return fuseCandidates(lexical, denseCandidates).slice(0, request.limit);
+  }
+
+  /** Scoped exact-cosine retrieval for evaluation and type-policy composition. */
+  async searchDense(request: SparseRetrievalRequest, dense: DenseQuery): Promise<DenseCandidate[]> {
+    try {
+      return this.searchDenseCandidates(request, dense);
+    } catch {
+      return [];
+    }
   }
 
   /**
@@ -877,7 +904,7 @@ export class SqliteMemoryStore implements MemoryStore {
     });
   }
 
-  private searchDense(
+  private searchDenseCandidates(
     request: SparseRetrievalRequest,
     dense: DenseQuery,
   ): DenseCandidate[] {
@@ -921,7 +948,9 @@ export class SqliteMemoryStore implements MemoryStore {
     });
     scored.sort((left, right) => right.score - left.score || stringField(left.row, 'unit_id').localeCompare(stringField(right.row, 'unit_id')));
 
-    const selected = scored.slice(0, request.limit);
+    const selected = kinds.length === 1 && kinds[0] === 'knowledge'
+      ? reserveNonSyntheticKnowledge(scored, request.limit, ({ row }) => nullableStringField(row, 'source'))
+      : scored.slice(0, request.limit);
     const memoryIds = selected
       .map(({ row }) => nullableStringField(row, 'memory_id'))
       .filter((id): id is string => id !== undefined);
@@ -951,6 +980,9 @@ export class SqliteMemoryStore implements MemoryStore {
         : {}),
       ...(headingPath ? { headingPath: sparseHeadingPath(headingPath) } : {}),
       ...(memoryId && memories.get(memoryId) ? { memory: memories.get(memoryId)! } : {}),
+      ...(nullableStringField(row, 'knowledge_chunk_id')
+        ? { knowledgeChunkId: nullableStringField(row, 'knowledge_chunk_id') }
+        : {}),
       retrievalText: stringField(row, 'dense_text'),
     };
   }
@@ -964,6 +996,7 @@ export class SqliteMemoryStore implements MemoryStore {
         model TEXT NOT NULL,
         version TEXT NOT NULL,
         dimensions INTEGER NOT NULL CHECK (dimensions > 0),
+        input_semantics TEXT NOT NULL,
         normalization TEXT NOT NULL CHECK (normalization = 'l2'),
         encoding TEXT NOT NULL CHECK (encoding = 'float32-le-v1'),
         config_hash TEXT NOT NULL,
@@ -985,6 +1018,7 @@ export class SqliteMemoryStore implements MemoryStore {
       CREATE INDEX IF NOT EXISTS retrieval_embeddings_model
         ON retrieval_embeddings(model_id, status, unit_id);
     `);
+    this.ensureColumn('dense_embedding_models', 'input_semantics', "TEXT NOT NULL DEFAULT 'symmetric-v1'");
   }
 
   private ensureRerankDiagnosticSchema(): void {
@@ -1047,8 +1081,8 @@ export class SqliteMemoryStore implements MemoryStore {
       this.db
         .prepare(
           `INSERT INTO dense_embedding_models(
-             id, provider, model, version, dimensions, normalization, encoding, config_hash, active, created_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+             id, provider, model, version, dimensions, input_semantics, normalization, encoding, config_hash, active, created_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
            ON CONFLICT(id) DO UPDATE SET active = 1`,
         )
         .run(
@@ -1057,6 +1091,7 @@ export class SqliteMemoryStore implements MemoryStore {
           contract.model,
           contract.version,
           contract.dimensions,
+          contract.inputSemantics,
           contract.normalization,
           contract.encoding,
           configHash,
@@ -1618,6 +1653,23 @@ function sparseQuote(term: string): string {
   return `"${term.replaceAll('"', '""')}"`;
 }
 
+/**
+ * Synthetic conflict fixtures must remain searchable, but cannot crowd every
+ * sourced document out of a bounded knowledge candidate pool. Reserve half of
+ * the pool for non-synthetic provenance, then fill the rest by retrieval rank.
+ */
+function reserveNonSyntheticKnowledge<T>(
+  ranked: readonly T[],
+  limit: number,
+  sourceOf: (item: T) => string | undefined,
+): T[] {
+  const reserved = ranked
+    .filter((item) => !sourceOf(item)?.startsWith('synthetic://'))
+    .slice(0, Math.ceil(limit / 2));
+  const selected = new Set(reserved);
+  return [...reserved, ...ranked.filter((item) => !selected.has(item))].slice(0, limit);
+}
+
 function sparseSourceDigest(sources: readonly SparseSourceUnit[]): string {
   return createHash('sha256')
     .update(
@@ -1686,6 +1738,7 @@ function assertDenseContract(contract: DenseEmbeddingContract): void {
     !contract.version.trim() ||
     !Number.isSafeInteger(contract.dimensions) ||
     contract.dimensions <= 0 ||
+    !['symmetric-v1', 'query-document-v1'].includes(contract.inputSemantics) ||
     contract.normalization !== 'l2' ||
     contract.encoding !== 'float32-le-v1'
   ) {
@@ -1700,6 +1753,7 @@ function denseModelConfigHash(contract: DenseEmbeddingContract): string {
       model: contract.model,
       version: contract.version,
       dimensions: contract.dimensions,
+      inputSemantics: contract.inputSemantics,
       normalization: contract.normalization,
       encoding: contract.encoding,
     }))

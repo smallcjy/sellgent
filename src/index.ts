@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { loadConfig, contextBudget } from './config/config.js';
 import { getBaseDir } from './env/baseDir.js';
-import { DashscopeRerankClient, OpenAiClient, OpenAiEmbeddingClient } from './llm/client.js';
+import { createEmbeddingClient, DashscopeRerankClient, OpenAiClient } from './llm/client.js';
 import { resolveBrowserBinary } from './channel/binary.js';
 import { Channel, STEALTH_ARGS } from './channel/channel.js';
 import { Gate } from './gate/gate.js';
@@ -57,7 +57,7 @@ async function main(): Promise<void> {
     retry: config.retry,
   });
   const embedding = config.embedding
-    ? new OpenAiEmbeddingClient({
+    ? createEmbeddingClient(config.embedding.provider, {
         apiKey: config.embedding.apiKey,
         baseURL: config.embedding.baseURL,
         model: config.embedding.model,

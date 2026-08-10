@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { loadConfig } from '../src/config/config.js';
-import { OpenAiEmbeddingClient } from '../src/llm/client.js';
+import { createEmbeddingClient } from '../src/llm/client.js';
 import {
   migrateJsonlMemoryStore,
   SqliteMemoryStore,
@@ -46,7 +46,7 @@ async function main(): Promise<void> {
   const root = await mkdtemp(join(tmpdir(), 'sellgent-r3-live-dense-'));
   const databasePath = join(root, 'memory.sqlite');
   try {
-    const embedding = new OpenAiEmbeddingClient({
+    const embedding = createEmbeddingClient(config.embedding.provider, {
       apiKey: config.embedding.apiKey,
       baseURL: config.embedding.baseURL,
       model: config.embedding.model,
@@ -84,8 +84,8 @@ async function main(): Promise<void> {
     const manifest = JSON.parse(await readFile(join(r0Dir, 'r0-manifest.json'), 'utf8')) as { queries: Array<ProductQuery & { id: string }> };
     const productTask = manifest.queries.find((item) => item.id === 'r0-real-products-index-01');
     assert(productTask, 'R0 Products query is missing from the manifest.');
-    const [queryVector] = await embedding.embed([productTask.query]);
-    const candidates = await store.searchHybrid(request(productTask), { contract: embedding.contract, vector: queryVector! });
+    const queryVector = await embedding.embedQuery(productTask.query);
+    const candidates = await store.searchHybrid(request(productTask), { contract: embedding.contract, vector: queryVector });
     assert(
       candidates.some((candidate) => candidate.unitId === `memory:${productTask.expectedEvidenceIds.memory[0]}`),
       'The live hybrid path lost the Products task evidence.',

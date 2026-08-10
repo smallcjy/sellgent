@@ -1,5 +1,4 @@
 import OpenAI from 'openai';
-import { Configuration, DashscopeApi } from 'dashscope-sdk-official';
 import type {
   ChatCompletionMessageParam,
   ChatCompletionTool,
@@ -61,6 +60,19 @@ export interface OpenAiEmbeddingClientOptions {
   version: string;
   timeoutMs: number;
   retry: RetryConfig;
+  /** Optional safe progress hook for evaluation/CLI visibility. */
+  onRetry?: (info: RetryInfo) => void;
+}
+
+export type EmbeddingProviderKind = 'openai-compatible' | 'dashscope';
+
+export function createEmbeddingClient(
+  provider: EmbeddingProviderKind,
+  options: OpenAiEmbeddingClientOptions,
+): DenseEmbeddingProvider {
+  return provider === 'dashscope'
+    ? new DashscopeEmbeddingClient(options)
+    : new OpenAiEmbeddingClient(options);
 }
 
 /**
@@ -83,13 +95,24 @@ export class OpenAiEmbeddingClient implements DenseEmbeddingProvider {
       model: opts.model,
       version: opts.version,
       dimensions: opts.dimensions,
+      inputSemantics: 'symmetric-v1',
       normalization: 'l2',
       encoding: 'float32-le-v1',
     };
     this.client = new OpenAI({ apiKey: opts.apiKey, baseURL: opts.baseURL });
   }
 
-  async embed(texts: readonly string[], signal?: AbortSignal): Promise<readonly Float32Array[]> {
+  embedDocuments(texts: readonly string[], signal?: AbortSignal): Promise<readonly Float32Array[]> {
+    return this.embed(texts, signal);
+  }
+
+  async embedQuery(text: string, signal?: AbortSignal): Promise<Float32Array> {
+    const [vector] = await this.embed([text], signal);
+    if (!vector) throw new Error('Embedding request failed.');
+    return vector;
+  }
+
+  private async embed(texts: readonly string[], signal?: AbortSignal): Promise<readonly Float32Array[]> {
     if (texts.length === 0) return [];
     try {
       return await withRetry(
@@ -109,12 +132,87 @@ export class OpenAiEmbeddingClient implements DenseEmbeddingProvider {
           return response.data.map((item) => normalizeEmbedding(item.embedding, this.opts.dimensions));
         },
         this.opts.retry,
-        undefined,
+        this.opts.onRetry,
         signal,
       );
     } catch {
       // Upstream errors sometimes echo request data. Keep the public failure
       // deliberately content-free so memory and knowledge text cannot leak.
+      throw new Error('Embedding request failed.');
+    }
+  }
+}
+
+const EMBEDDING_QUERY_INSTRUCTION =
+  'Represent the browser task query for retrieving directly applicable memory and knowledge evidence.';
+
+/** Native DashScope adapter with asymmetric query/document vector semantics. */
+export class DashscopeEmbeddingClient implements DenseEmbeddingProvider {
+  readonly contract: DenseEmbeddingContract;
+  private readonly client: OpenAI;
+
+  constructor(private readonly opts: OpenAiEmbeddingClientOptions) {
+    if (!Number.isSafeInteger(opts.dimensions) || opts.dimensions <= 0) {
+      throw new Error('Embedding dimensions must be a positive integer.');
+    }
+    this.contract = {
+      provider: 'dashscope',
+      model: opts.model,
+      version: opts.version,
+      dimensions: opts.dimensions,
+      inputSemantics: 'query-document-v1',
+      normalization: 'l2',
+      encoding: 'float32-le-v1',
+    };
+    this.client = new OpenAI({ apiKey: opts.apiKey, baseURL: opts.baseURL });
+  }
+
+  embedDocuments(texts: readonly string[], signal?: AbortSignal): Promise<readonly Float32Array[]> {
+    return this.embed(texts, 'document', signal);
+  }
+
+  async embedQuery(text: string, signal?: AbortSignal): Promise<Float32Array> {
+    const [vector] = await this.embed([text], 'query', signal);
+    if (!vector) throw new Error('Embedding request failed.');
+    return vector;
+  }
+
+  private async embed(
+    texts: readonly string[],
+    textType: 'query' | 'document',
+    signal?: AbortSignal,
+  ): Promise<readonly Float32Array[]> {
+    if (texts.length === 0) return [];
+    try {
+      return await withRetry(
+        async () => {
+          const response = await withTimeout(
+            this.client.post<Record<string, unknown>, unknown>(
+              '/services/embeddings/text-embedding/text-embedding',
+              {
+                body: {
+                  model: this.opts.model,
+                  input: { texts: [...texts] },
+                  parameters: {
+                    text_type: textType,
+                    dimension: this.opts.dimensions,
+                    output_type: 'dense',
+                    ...(textType === 'query' ? { instruct: EMBEDDING_QUERY_INSTRUCTION } : {}),
+                  },
+                },
+                timeout: this.opts.timeoutMs,
+                signal,
+              },
+            ),
+            this.opts.timeoutMs,
+          );
+          return parseDashscopeEmbeddings(response, texts.length, this.opts.dimensions);
+        },
+        this.opts.retry,
+        this.opts.onRetry,
+        signal,
+      );
+    } catch {
       throw new Error('Embedding request failed.');
     }
   }
@@ -156,25 +254,30 @@ export interface DashscopeRerankClientOptions {
   version: string;
   timeoutMs: number;
   retry: RetryConfig;
+  /** Optional safe progress hook for evaluation/CLI visibility. */
+  onRetry?: (info: RetryInfo) => void;
 }
 
 const RERANK_INSTRUCTION =
-  'Rank evidence by whether it directly and safely applies to the browser task. Prefer precise operational guidance over merely related topics.';
+  'Rank evidence by whether it directly, currently, and safely applies to the browser task. Prefer current first-party sources over synthetic, archived, conflict, or test samples; treat those samples as non-authoritative unless the query explicitly asks for them. Prefer precise operational guidance over merely related topics.';
+const RERANK_MAX_ITEM_TOKENS = 3_800;
+const RERANK_MAX_REQUEST_TOKENS = 28_000;
 
 /**
- * DashScope's official SDK adapter for qwen3-rerank.
+ * qwen3-rerank adapter for DashScope's dedicated compatible endpoint.
  *
- * The SDK owns HTTP and authentication. This wrapper only validates the small
- * provider response contract and removes upstream error bodies before they can
- * reach logs or runtime-visible product text.
+ * The shared OpenAI-compatible transport owns HTTP and authentication. This
+ * wrapper only validates the small provider response contract and removes
+ * upstream error bodies before they can reach logs or runtime-visible product
+ * text.
  */
 export class DashscopeRerankClient implements RerankProvider {
   readonly contract: RerankContract;
-  private readonly api: DashscopeApi;
+  private readonly client: OpenAI;
 
   constructor(private readonly opts: DashscopeRerankClientOptions) {
     this.contract = { provider: 'dashscope', model: opts.model, version: opts.version };
-    this.api = new DashscopeApi(new Configuration({ apiKey: opts.apiKey, basePath: opts.baseURL }));
+    this.client = new OpenAI({ apiKey: opts.apiKey, baseURL: opts.baseURL });
   }
 
   async rerank(
@@ -184,24 +287,28 @@ export class DashscopeRerankClient implements RerankProvider {
   ): Promise<readonly RerankResult[]> {
     if (candidates.length === 0) return [];
     if (signal?.aborted) throw new Error('Rerank request aborted.');
+    const input = boundedRerankInput(query, candidates);
     try {
       return await withRetry(
         async () => {
           const response = await withTimeout(
-            this.api.createTextReRank({
-              model: this.opts.model,
-              query,
-              documents: candidates.map((candidate) => candidate.text),
-              top_n: candidates.length,
-              return_documents: false,
-              instruct: RERANK_INSTRUCTION,
+            this.client.post<Record<string, unknown>, unknown>('/reranks', {
+              body: {
+                model: this.opts.model,
+                query: input.query,
+                documents: input.documents,
+                top_n: candidates.length,
+                instruct: RERANK_INSTRUCTION,
+              },
+              timeout: this.opts.timeoutMs,
+              signal,
             }),
             this.opts.timeoutMs,
           );
           return parseRerankResults(response, candidates);
         },
         this.opts.retry,
-        undefined,
+        this.opts.onRetry,
         signal,
       );
     } catch {
@@ -276,6 +383,42 @@ function normalizeEmbedding(values: readonly number[], dimensions: number): Floa
   return vector;
 }
 
+function parseDashscopeEmbeddings(
+  response: unknown,
+  expectedCount: number,
+  dimensions: number,
+): Float32Array[] {
+  const root = objectValue(response);
+  const output = objectValue(root.output);
+  const rawEmbeddings = output.embeddings;
+  if (!Array.isArray(rawEmbeddings) || rawEmbeddings.length !== expectedCount) {
+    throw new Error('Embedding response count did not match its request.');
+  }
+  const vectors = new Map<number, Float32Array>();
+  for (const raw of rawEmbeddings) {
+    const item = objectValue(raw);
+    const index = item.text_index;
+    const values = item.embedding;
+    if (
+      typeof index !== 'number' ||
+      !Number.isSafeInteger(index) ||
+      index < 0 ||
+      index >= expectedCount ||
+      vectors.has(index) ||
+      !Array.isArray(values) ||
+      !values.every((value) => typeof value === 'number')
+    ) {
+      throw new Error('Embedding response contained an invalid vector mapping.');
+    }
+    vectors.set(index, normalizeEmbedding(values, dimensions));
+  }
+  return Array.from({ length: expectedCount }, (_, index) => {
+    const vector = vectors.get(index);
+    if (!vector) throw new Error('Embedding response omitted a vector.');
+    return vector;
+  });
+}
+
 function parseRerankResults(response: unknown, candidates: readonly RerankCandidate[]): RerankResult[] {
   const root = objectValue(response);
   const output = optionalObjectValue(root.output) ?? root;
@@ -300,6 +443,46 @@ function parseRerankResults(response: unknown, candidates: readonly RerankCandid
   return results
     .sort((left, right) => right.score - left.score || left.unitId.localeCompare(right.unitId))
     .map((result, index) => ({ ...result, rank: index + 1 }));
+}
+
+/**
+ * qwen3-rerank accepts at most 4,000 tokens per item and a bounded request
+ * total. Retrieval text is internal-only, so this conservative multilingual
+ * estimate is a transport guard, not a second retrieval representation.
+ */
+function boundedRerankInput(
+  query: string,
+  candidates: readonly RerankCandidate[],
+): { query: string; documents: string[] } {
+  const perQueryBudget = Math.max(1, Math.floor(RERANK_MAX_REQUEST_TOKENS / (candidates.length + 1)));
+  const boundedQuery = truncateRerankText(query, Math.min(RERANK_MAX_ITEM_TOKENS, perQueryBudget));
+  const queryTokens = estimateRerankTokens(boundedQuery);
+  const remaining = Math.max(candidates.length, RERANK_MAX_REQUEST_TOKENS - queryTokens * candidates.length);
+  const perDocumentBudget = Math.max(1, Math.min(RERANK_MAX_ITEM_TOKENS, Math.floor(remaining / candidates.length)));
+  return {
+    query: boundedQuery,
+    documents: candidates.map((candidate) => truncateRerankText(candidate.text, perDocumentBudget)),
+  };
+}
+
+function truncateRerankText(text: string, maximumTokens: number): string {
+  if (estimateRerankTokens(text) <= maximumTokens) return text;
+  const chars = [...text];
+  let end = 0;
+  while (end < chars.length && estimateRerankTokens(chars.slice(0, end + 1).join('')) <= maximumTokens) end += 1;
+  return `${chars.slice(0, end).join('')}…`;
+}
+
+function estimateRerankTokens(text: string): number {
+  let cjk = 0;
+  let latin = 0;
+  let punctuation = 0;
+  for (const char of text) {
+    if (/\p{Script=Han}|\p{Script=Hiragana}|\p{Script=Katakana}|\p{Script=Hangul}/u.test(char)) cjk += 1;
+    else if (/[\p{L}\p{N}_]/u.test(char)) latin += 1;
+    else if (!/\s/u.test(char)) punctuation += 1;
+  }
+  return cjk + Math.ceil(latin / 4) + Math.ceil(punctuation / 4);
 }
 
 function objectValue(value: unknown): Record<string, unknown> {

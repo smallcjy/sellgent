@@ -23,7 +23,7 @@ export interface Config {
   };
   /** Optional dense retrieval provider. Absent means local BM25-only retrieval. */
   embedding?: {
-    provider: 'openai-compatible';
+    provider: 'openai-compatible' | 'dashscope';
     apiKey: string;
     baseURL: string;
     model: string;
@@ -209,14 +209,21 @@ function requiredPositiveInteger(name: string): number {
 function loadEmbeddingConfig(): Pick<Config, 'embedding'> {
   if (!boolEnv('EMBEDDING_ENABLED', false)) return {};
   const provider = required('EMBEDDING_PROVIDER');
-  if (provider !== 'openai-compatible') {
-    throw new Error('EMBEDDING_PROVIDER must be openai-compatible.');
+  if (provider !== 'openai-compatible' && provider !== 'dashscope') {
+    throw new Error('EMBEDDING_PROVIDER must be openai-compatible or dashscope.');
+  }
+  const configuredBaseURL = required('EMBEDDING_BASE_URL').replace(/\/$/, '');
+  const baseURL = provider === 'dashscope'
+    ? configuredBaseURL.replace(/\/compatible-mode\/v1$/, '/api/v1')
+    : configuredBaseURL;
+  if (provider === 'dashscope' && !baseURL.endsWith('/api/v1')) {
+    throw new Error('DashScope EMBEDDING_BASE_URL must end with /api/v1 or /compatible-mode/v1.');
   }
   return {
     embedding: {
       provider,
       apiKey: required('EMBEDDING_API_KEY'),
-      baseURL: required('EMBEDDING_BASE_URL'),
+      baseURL,
       model: required('EMBEDDING_MODEL'),
       dimensions: requiredPositiveInteger('EMBEDDING_DIMENSIONS'),
       version: required('EMBEDDING_VERSION'),
@@ -239,17 +246,28 @@ function loadRerankConfig(): Pick<Config, 'rerank'> {
   if (provider !== 'dashscope') {
     throw new Error('RERANK_PROVIDER must be dashscope.');
   }
+  const model = required('RERANK_MODEL');
+  if (model !== 'qwen3-rerank') {
+    throw new Error('RERANK_MODEL must be qwen3-rerank for the configured DashScope compatible endpoint.');
+  }
   const candidateLimit = requiredPositiveInteger('RERANK_CANDIDATE_LIMIT');
   const maxResults = requiredPositiveInteger('RERANK_MAX_RESULTS');
   if (maxResults > candidateLimit) {
     throw new Error('RERANK_MAX_RESULTS cannot exceed RERANK_CANDIDATE_LIMIT.');
   }
+  const configuredBaseURL = required('RERANK_BASE_URL').replace(/\/$/, '');
+  const baseURL = configuredBaseURL.endsWith('/reranks')
+    ? configuredBaseURL.slice(0, -'/reranks'.length)
+    : configuredBaseURL;
+  if (!baseURL.endsWith('/compatible-api/v1')) {
+    throw new Error('RERANK_BASE_URL must end with /compatible-api/v1 or /compatible-api/v1/reranks for qwen3-rerank.');
+  }
   return {
     rerank: {
       provider,
       apiKey: required('RERANK_API_KEY'),
-      baseURL: required('RERANK_BASE_URL'),
-      model: required('RERANK_MODEL'),
+      baseURL,
+      model,
       version: required('RERANK_VERSION'),
       candidateLimit,
       minScore: requiredScore('RERANK_MIN_SCORE'),

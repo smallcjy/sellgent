@@ -29,6 +29,7 @@ const contract: DenseEmbeddingContract = {
   model: 'deterministic-semantic-v1',
   version: '1',
   dimensions: 3,
+  inputSemantics: 'query-document-v1',
   normalization: 'l2',
   encoding: 'float32-le-v1',
 };
@@ -54,14 +55,18 @@ function query(vector: readonly number[], activeContract = contract): DenseQuery
 
 const provider: DenseEmbeddingProvider = {
   contract,
-  async embed(texts) {
+  async embedDocuments(texts) {
     return texts.map((text) => {
-      if (text === 'zephyr semantic query') return new Float32Array([0, 0, 10]);
       if (text.includes('meridian velvet operation')) return new Float32Array([0, 0, 10]);
       if (text.includes('cobalt lexical bridge')) return new Float32Array([10, 0, 0]);
       if (text.includes('cobalt lexical decoy')) return new Float32Array([0, 10, 0]);
       return new Float32Array([0, 10, 0]);
     });
+  },
+  async embedQuery(text) {
+    if (text === 'zephyr semantic query') return new Float32Array([0, 0, 10]);
+    if (text.includes('cobalt lexical')) return new Float32Array([10, 0, 0]);
+    return new Float32Array([0, 10, 0]);
   },
 };
 
@@ -134,6 +139,14 @@ async function main(): Promise<void> {
       'RRF did not preserve the candidate supported by both retrieval channels.',
     );
 
+    const boundedRequest = { ...request('cobalt lexical'), limit: 2 };
+    const boundedLexical = await store.searchSparse(boundedRequest);
+    const boundedDense = await store.searchDense(boundedRequest, query([0, 0, 4]));
+    const preFusionUnion = new Set([...boundedLexical, ...boundedDense].map((candidate) => candidate.unitId));
+    assert(preFusionUnion.size > boundedRequest.limit, 'The trace did not create an oversized pre-fusion union.');
+    const boundedHybrid = await store.searchHybrid(boundedRequest, query([0, 0, 4]));
+    assert(boundedHybrid.length === boundedRequest.limit, 'RRF output exceeded the final candidate limit.');
+
     const noAccount = await store.searchHybrid(request('zephyr semantic query', false), query([0, 0, 4]));
     assert(noAccount.length === 0, 'Dense retrieval leaked an account-scoped strategy without an identified account.');
 
@@ -166,7 +179,10 @@ async function main(): Promise<void> {
 
     const failingProvider: DenseEmbeddingProvider = {
       contract: { ...contract, version: 'provider-failure' },
-      async embed() {
+      async embedDocuments() {
+        throw new Error('simulated provider failure');
+      },
+      async embedQuery() {
         throw new Error('simulated provider failure');
       },
     };
@@ -184,11 +200,14 @@ async function main(): Promise<void> {
       semanticTop: semanticOnly[0]?.unitId,
       memoryServiceHybrid: true,
       rrfTop: fused[0]?.unitId,
+      preFusionUnion: preFusionUnion.size,
+      boundedHybrid: boundedHybrid.length,
       accountUnavailable: noAccount.length,
       repaired: repaired.embedded,
       repairedCorruption: repairedCorruption.embedded,
       restartStable: true,
       providerFailureFallback: fallback.length,
+      inputSemantics: contract.inputSemantics,
     }));
   } finally {
     await rm(root, { recursive: true, force: true });

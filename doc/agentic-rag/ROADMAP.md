@@ -1,6 +1,6 @@
 # Sellgent Agentic RAG Roadmap
 
-最后更新：2026-08-09
+最后更新：2026-08-10
 
 ## 目标
 
@@ -96,14 +96,15 @@
 
 完成条件：真实长文档中的目标规则可以以单个或少量完整 chunk 被召回，不再要求加载整篇文档。
 
-### R3 — Hybrid retrieval 与类型策略 `[in progress]`
+### R3 — Hybrid retrieval 与类型策略 `[done]`
 
 - `[done]` 稀疏检索覆盖名称、SKU、字段、错误码和专有词；dense retrieval 覆盖同义与自然语言表达。
 - `[done]` 用 RRF 合并两种排名，避免直接比较不可校准的 BM25 和 cosine 分数。
 - `[done]` 对融合后的有限候选进行 rerank；保存各阶段排名、分数、淘汰原因和有界诊断。
-- `[pending]` `site_knowledge`/`working_strategy` 返回少量相关记忆；knowledge 返回 chunks；route 只产生待校验候选。
+- `[done]` `site_knowledge`/`working_strategy` 返回少量相关记忆；knowledge 返回 chunks 并从当前原文 materialize；route 最多产生一条待校验候选；template 保持精确名称读取。
 - `[done]` 空结果是一等结果；低相关候选不因 top-k 有空位而被强制注入。
-- `[pending]` 使用配置的 qwen3-rerank 在 R0 正/负样本上校准阈值，并完成 Shopify 只读回归。
+- `[done]` 使用 qwen3.7 role-aware embedding 和 qwen3-rerank 在 64 个 R0 query variant 上校准阈值 0.50：semantic memory recall 97.54%、knowledge hit 85.48%、semantic MRR 99.19%、negative-empty 100%，安全边界零违规。
+- `[done]` Shopify Products 真实浏览器只读回归识别标题、10 个可见管理控件、19 个产品和 17 Active / 1 Draft / 1 Archived；无写操作或确认卡。
 
 完成条件：在同一评估集上，hybrid + rerank 的检索指标优于当前基线，同时 scope/freshness 边界保持为零违规。
 

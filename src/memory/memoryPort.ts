@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import type { LlmClient, RerankProvider, RerankResult } from '../llm/client.js';
 import type { Perception } from '../perception/perception.js';
 import type { FinishedRun, MemoryPort } from '../kernel/loop.js';
-import type { MemoryStore } from './memoryStore.js';
+import type { MemoryEntry, MemoryStore } from './memoryStore.js';
 import type {
   DenseEmbeddingProvider,
   HybridCandidate,
@@ -15,13 +15,13 @@ import type { TemplateStore } from './templateStore.js';
 import { distillCorrection } from './distill.js';
 import { distillRoute } from './distillRoute.js';
 import { distillTemplate } from './distillTemplate.js';
-import { bestRoute } from './goalMatch.js';
 import { checkLandmarks, pickLandmarks } from './landmark.js';
 import {
   renderMemories,
   renderRoute,
   renderTemplate,
   renderKnowledgeCatalogue,
+  renderKnowledgeEvidence,
   renderLoadedKnowledge,
   KNOWLEDGE_BUDGET_SHARE,
 } from './inject.js';
@@ -93,9 +93,57 @@ type RetrievalCandidate = SparseCandidate | HybridCandidate;
 
 interface RerankCacheEntry {
   status: RerankDiagnostic['status'];
-  candidates: RetrievalCandidate[];
-  diagnostics: RerankCandidateDiagnostic[];
+  scores: ReadonlyMap<string, { rank: number; score: number }>;
 }
+
+interface RankedCandidates {
+  status: RerankDiagnostic['status'];
+  scores: ReadonlyMap<string, { rank: number; score: number }>;
+  cacheHit: boolean;
+  rerankDurationMs: number;
+}
+
+interface CandidateDecision {
+  candidate: RetrievalCandidate;
+  decision: 'selected' | 'rejected';
+  reason: RerankCandidateDiagnostic['reason'];
+  rerankRank?: number;
+  rerankScore?: number;
+}
+
+interface TypedRetrieval {
+  site: MemoryEntry[];
+  strategy: MemoryEntry[];
+  knowledge: RetrievalCandidate[];
+  route?: MemoryEntry;
+}
+
+interface CachedRouteCandidate {
+  queryHash: string;
+  scopeKey: string;
+  entry?: MemoryEntry;
+}
+
+const TYPE_ORDER: Record<RetrievalCandidate['kind'], number> = {
+  site_knowledge: 0,
+  working_strategy: 1,
+  knowledge: 2,
+  route: 3,
+};
+
+const TYPE_POOL_WEIGHTS: Record<RetrievalCandidate['kind'], number> = {
+  site_knowledge: 8,
+  working_strategy: 8,
+  knowledge: 12,
+  route: 4,
+};
+
+const TYPE_RESULT_LIMITS: Record<RetrievalCandidate['kind'], number> = {
+  site_knowledge: 2,
+  working_strategy: 2,
+  knowledge: 3,
+  route: 1,
+};
 
 /**
  * Binds the store, the distiller, and the page to the narrow port the kernel
@@ -122,6 +170,8 @@ export class MemoryService implements MemoryPort {
   private denseIndexState: 'idle' | 'building' | 'ready' | 'error' = 'idle';
   /** Bounded per-process cache: query hash + safe scope fingerprint + source hashes. */
   private readonly rerankCache = new Map<string, RerankCacheEntry>();
+  /** The route is revalidated on each page, but its retrieval is cached by scope. */
+  private lastRouteCandidate: CachedRouteCandidate | undefined;
   /** IDs of memories recalled in the current turn. */
   private lastRecalledIds: string[] = [];
   /** ID of the route recalled in the current turn. */
@@ -136,25 +186,20 @@ export class MemoryService implements MemoryPort {
     const origin = originOf(url);
     if (!origin) return '';
 
-    const retrievalRequest: SparseRetrievalRequest = {
-      query: request,
-      scope: this.deps.account
-        ? { origin, account: { status: 'identified', id: this.deps.account } }
-        : { origin, account: { status: 'unavailable' } },
-      kinds: ['site_knowledge', 'working_strategy'],
-      limit: this.deps.reranker && this.deps.rerankPolicy ? this.deps.rerankPolicy.candidateLimit : 8,
+    const scope = retrievalScope(origin, this.deps.account);
+    const retrieved = await this.retrieveTyped(request, scope, ['site_knowledge', 'working_strategy', 'knowledge', 'route'], signal);
+    this.lastRouteCandidate = {
+      queryHash: sha256(request),
+      scopeKey: retrievalScopeKey(scope),
+      ...(retrieved.route ? { entry: retrieved.route } : {}),
     };
-    this.startDenseIndex();
-    const entries = this.deps.store.searchSparse
-      ? (await this.searchMemoryCandidates(retrievalRequest, signal))
-          .flatMap((candidate) => candidate.memory ? [candidate.memory] : [])
-      : await this.deps.store.recall(origin, this.deps.account);
-    const rendered = renderMemories(entries);
+    const rendered = renderMemories([...retrieved.site, ...retrieved.strategy]);
+    const knowledge = await this.materializeKnowledge(retrieved.knowledge);
 
     // Track which memories were recalled so we can mark their outcome later
     this.lastRecalledIds = rendered.ids;
 
-    return rendered.text;
+    return [rendered.text, knowledge].filter(Boolean).join('\n\n');
   }
 
   private startDenseIndex(): void {
@@ -179,154 +224,180 @@ export class MemoryService implements MemoryPort {
       });
   }
 
-  private async searchMemoryCandidates(
-    request: SparseRetrievalRequest,
+  private async retrieveTyped(
+    query: string,
+    scope: SparseRetrievalRequest['scope'],
+    kinds: readonly RetrievalCandidate['kind'][],
     signal?: AbortSignal,
-  ): Promise<RetrievalCandidate[]> {
+  ): Promise<TypedRetrieval> {
+    if (!this.deps.store.searchSparse) return { site: [], strategy: [], knowledge: [] };
     const retrievalStartedAt = Date.now();
-    const sparse = this.deps.store.searchSparse!;
-    const hybrid = this.deps.store.searchHybrid;
-    const provider = this.deps.embedding;
-    let candidates: RetrievalCandidate[];
-    if (this.denseIndexState !== 'ready' || !hybrid || !provider) {
-      candidates = await sparse.call(this.deps.store, request);
-    } else {
-      try {
-        const vectors = await provider.embed([request.query], signal);
-        const vector = vectors[0];
-        if (!vector || vectors.length !== 1) throw new Error('Embedding query response was invalid.');
-        candidates = await hybrid.call(this.deps.store, request, { contract: provider.contract, vector });
-      } catch {
-        this.deps.onDebug?.('dense query unavailable; BM25-only retrieval continues');
-        candidates = await sparse.call(this.deps.store, request);
-      }
-    }
-    return this.rerankMemoryCandidates(request, candidates, Date.now() - retrievalStartedAt, signal);
+    this.startDenseIndex();
+    const poolLimits = typePoolLimits(this.deps.rerankPolicy?.candidateLimit ?? 32, kinds);
+    const dense = await this.queryDenseVector(query, signal);
+    const groups = await Promise.all(
+      kinds.map(async (kind) => {
+        const request: SparseRetrievalRequest = { query, scope, kinds: [kind], limit: poolLimits[kind] ?? 1 };
+        return this.searchCandidates(request, dense);
+      }),
+    );
+    const candidates = groups.flat();
+    const retrievalDurationMs = Date.now() - retrievalStartedAt;
+    const ranked = await this.rerankCandidates(query, scope, candidates, retrievalDurationMs, signal);
+    const decisions = selectTypedCandidates(
+      candidates,
+      ranked.scores,
+      this.deps.rerankPolicy?.minScore,
+      this.deps.rerankPolicy?.maxResults ?? 4,
+      ranked.status === 'reranker_unavailable',
+    );
+    this.recordTypedRerankDiagnostic(query, candidates, decisions, ranked, retrievalDurationMs);
+
+    const selected = decisions.filter((item) => item.decision === 'selected').map((item) => item.candidate);
+    const site = selected.flatMap((candidate) => candidate.kind === 'site_knowledge' && candidate.memory ? [candidate.memory] : []);
+    const strategy = selected.flatMap((candidate) => candidate.kind === 'working_strategy' && candidate.memory ? [candidate.memory] : []);
+    const knowledge = selected.filter((candidate) => candidate.kind === 'knowledge');
+    const route = selected.find((candidate) => candidate.kind === 'route')?.memory;
+    return { site, strategy, knowledge, ...(route ? { route } : {}) };
   }
 
-  private async rerankMemoryCandidates(
+  private async queryDenseVector(query: string, signal?: AbortSignal): Promise<{ contract: DenseEmbeddingProvider['contract']; vector: Float32Array } | undefined> {
+    const provider = this.deps.embedding;
+    if (this.denseIndexState !== 'ready' || !provider || !this.deps.store.searchHybrid) return undefined;
+    try {
+      const vector = await provider.embedQuery(query, signal);
+      if (!vector) throw new Error('Embedding query response was invalid.');
+      return { contract: provider.contract, vector };
+    } catch {
+      this.deps.onDebug?.('dense query unavailable; BM25-only retrieval continues');
+      return undefined;
+    }
+  }
+
+  private async searchCandidates(
     request: SparseRetrievalRequest,
+    dense: { contract: DenseEmbeddingProvider['contract']; vector: Float32Array } | undefined,
+  ): Promise<RetrievalCandidate[]> {
+    const sparse = this.deps.store.searchSparse!;
+    const hybrid = this.deps.store.searchHybrid;
+    if (!dense || !hybrid) return sparse.call(this.deps.store, request);
+    return hybrid.call(this.deps.store, request, dense);
+  }
+
+  private async rerankCandidates(
+    query: string,
+    scope: SparseRetrievalRequest['scope'],
     candidates: RetrievalCandidate[],
     retrievalDurationMs: number,
     signal?: AbortSignal,
-  ): Promise<RetrievalCandidate[]> {
+  ): Promise<RankedCandidates> {
     const reranker = this.deps.reranker;
     const policy = this.deps.rerankPolicy;
-    if (!reranker || !policy) return candidates;
+    if (!reranker || !policy) return { status: 'empty', scores: new Map(), cacheHit: false, rerankDurationMs: 0 };
 
     const policyHash = sha256(JSON.stringify({ contract: reranker.contract, policy }));
-    const queryHash = sha256(request.query);
+    const queryHash = sha256(query);
     const cacheKey = sha256(JSON.stringify({
       queryHash,
-      scope: request.scope,
+      scope,
       policyHash,
       candidates: candidates.map((candidate) => [candidate.unitId, candidate.contentHash, candidate.indexHash]),
     }));
     const cached = this.rerankCache.get(cacheKey);
     if (cached) {
-      this.recordRerankDiagnostic({
-        queryHash,
-        provider: reranker.contract.provider,
-        model: reranker.contract.model,
-        version: reranker.contract.version,
-        policyHash,
-        status: cached.status,
-        ...candidateStageCounts(candidates),
-        candidateCount: candidates.length,
-        rerankedCount: cached.diagnostics.filter((candidate) => candidate.rerankRank !== undefined).length,
-        selectedCount: cached.candidates.length,
-        retrievalDurationMs,
-        rerankDurationMs: 0,
-        durationMs: retrievalDurationMs,
-        cacheHit: true,
-        candidates: cached.diagnostics,
-      });
-      return cached.candidates;
+      return { status: cached.status, scores: cached.scores, cacheHit: true, rerankDurationMs: 0 };
     }
 
     const startedAt = Date.now();
     if (candidates.length === 0) {
-      const entry: RerankCacheEntry = { status: 'empty', candidates: [], diagnostics: [] };
+      const entry: RerankCacheEntry = { status: 'empty', scores: new Map() };
       this.rememberRerank(cacheKey, entry);
-      this.recordRerankDiagnostic({
-        queryHash,
-        provider: reranker.contract.provider,
-        model: reranker.contract.model,
-        version: reranker.contract.version,
-        policyHash,
-        status: 'empty',
-        ...candidateStageCounts(candidates),
-        candidateCount: 0,
-        rerankedCount: 0,
-        selectedCount: 0,
-        retrievalDurationMs,
-        rerankDurationMs: Date.now() - startedAt,
-        durationMs: retrievalDurationMs + Date.now() - startedAt,
-        cacheHit: false,
-        candidates: [],
-      });
-      return [];
+      return { status: entry.status, scores: entry.scores, cacheHit: false, rerankDurationMs: Date.now() - startedAt };
     }
 
     try {
       const ranked = await reranker.rerank(
-        request.query,
+        query,
         candidates.map((candidate) => ({ unitId: candidate.unitId, text: candidate.retrievalText })),
         signal,
       );
-      const selected = selectRerankedCandidates(candidates, ranked, policy);
+      const scores = rankScores(candidates, ranked);
+      const status = [...scores.values()].some((result) => result.score >= policy.minScore) ? 'selected' : 'empty';
       const entry: RerankCacheEntry = {
-        status: selected.candidates.length > 0 ? 'selected' : 'empty',
-        candidates: selected.candidates,
-        diagnostics: selected.diagnostics,
+        status,
+        scores,
       };
       this.rememberRerank(cacheKey, entry);
-      this.recordRerankDiagnostic({
-        queryHash,
-        provider: reranker.contract.provider,
-        model: reranker.contract.model,
-        version: reranker.contract.version,
-        policyHash,
-        status: entry.status,
-        ...candidateStageCounts(candidates),
-        candidateCount: candidates.length,
-        rerankedCount: ranked.length,
-        selectedCount: entry.candidates.length,
-        retrievalDurationMs,
-        rerankDurationMs: Date.now() - startedAt,
-        durationMs: retrievalDurationMs + Date.now() - startedAt,
-        cacheHit: false,
-        candidates: entry.diagnostics,
-      });
-      return entry.candidates;
+      return { status: entry.status, scores: entry.scores, cacheHit: false, rerankDurationMs: Date.now() - startedAt };
     } catch {
-      const diagnostics = candidates.map((candidate) => ({
-        ...candidateDiagnostic(candidate),
-        decision: 'rejected' as const,
-        reason: 'reranker_unavailable' as const,
-      }));
-      const entry: RerankCacheEntry = { status: 'reranker_unavailable', candidates: [], diagnostics };
+      const entry: RerankCacheEntry = { status: 'reranker_unavailable', scores: new Map() };
       this.rememberRerank(cacheKey, entry);
-      this.recordRerankDiagnostic({
-        queryHash,
-        provider: reranker.contract.provider,
-        model: reranker.contract.model,
-        version: reranker.contract.version,
-        policyHash,
-        status: entry.status,
-        ...candidateStageCounts(candidates),
-        candidateCount: candidates.length,
-        rerankedCount: 0,
-        selectedCount: 0,
-        retrievalDurationMs,
-        rerankDurationMs: Date.now() - startedAt,
-        durationMs: retrievalDurationMs + Date.now() - startedAt,
-        cacheHit: false,
-        candidates: diagnostics,
-      });
       this.deps.onDebug?.('rerank unavailable; memory injection skipped');
-      return [];
+      return { status: entry.status, scores: entry.scores, cacheHit: false, rerankDurationMs: Date.now() - startedAt };
     }
+  }
+
+  private recordTypedRerankDiagnostic(
+    query: string,
+    candidates: readonly RetrievalCandidate[],
+    decisions: readonly CandidateDecision[],
+    ranked: RankedCandidates,
+    retrievalDurationMs: number,
+  ): void {
+    const reranker = this.deps.reranker;
+    const policy = this.deps.rerankPolicy;
+    if (!reranker || !policy) return;
+    const diagnostics = decisions.map((item) => ({
+      ...candidateDiagnostic(item.candidate),
+      ...(item.rerankRank !== undefined ? { rerankRank: item.rerankRank } : {}),
+      ...(item.rerankScore !== undefined ? { rerankScore: item.rerankScore } : {}),
+      decision: item.decision,
+      reason: ranked.status === 'reranker_unavailable' ? 'reranker_unavailable' as const : item.reason,
+    }));
+    const effectiveStatus = ranked.status === 'reranker_unavailable'
+      ? ranked.status
+      : decisions.some((item) => item.decision === 'selected') ? 'selected' : 'empty';
+    this.recordRerankDiagnostic({
+      queryHash: sha256(query),
+      provider: reranker.contract.provider,
+      model: reranker.contract.model,
+      version: reranker.contract.version,
+      policyHash: sha256(JSON.stringify({ contract: reranker.contract, policy })),
+      status: effectiveStatus,
+      ...candidateStageCounts(candidates),
+      candidateCount: candidates.length,
+      rerankedCount: ranked.scores.size,
+      selectedCount: decisions.filter((item) => item.decision === 'selected').length,
+      retrievalDurationMs,
+      rerankDurationMs: ranked.rerankDurationMs,
+      durationMs: retrievalDurationMs + ranked.rerankDurationMs,
+      cacheHit: ranked.cacheHit,
+      candidates: diagnostics,
+    });
+  }
+
+  private async materializeKnowledge(candidates: readonly RetrievalCandidate[]): Promise<string> {
+    if (!this.deps.templateStore || candidates.length === 0) return '';
+    const selected = candidates.flatMap((candidate) => candidate.knowledgeChunkId ? [candidate] : []);
+    const evidence = await this.deps.templateStore.readKnowledgeEvidence(selected.map((candidate) => candidate.knowledgeChunkId!));
+    const byId = new Map(evidence.map((chunk) => [chunk.id, chunk]));
+    const valid = selected.flatMap((candidate) => {
+      const chunk = byId.get(candidate.knowledgeChunkId!);
+      return chunk && chunk.contentHash === candidate.contentHash ? [chunk] : [];
+    });
+    if (valid.length === 0) return '';
+    const budget = this.deps.budget ?? 0;
+    if (budget <= 0) return renderKnowledgeEvidence(valid);
+    const cap = Math.floor(budget * KNOWLEDGE_BUDGET_SHARE);
+    const accepted = [] as typeof valid;
+    for (const chunk of valid) {
+      const next = [...accepted, chunk];
+      const tokens = estimateTokens([{ role: 'system', content: renderKnowledgeEvidence(next) }], {
+        charsPerToken: this.deps.charsPerToken ?? 4,
+      });
+      if (tokens <= cap) accepted.push(chunk);
+    }
+    return renderKnowledgeEvidence(accepted);
   }
 
   private rememberRerank(key: string, entry: RerankCacheEntry): void {
@@ -369,13 +440,20 @@ export class MemoryService implements MemoryPort {
     const origin = originOf(url);
     if (!origin) return '';
 
-    const candidates = await this.deps.store.routes(origin, this.deps.account);
-    if (candidates.length === 0) return '';
+    const scope = retrievalScope(origin, this.deps.account);
+    const queryHash = sha256(request);
+    const scopeKey = retrievalScopeKey(scope);
+    let entry = this.lastRouteCandidate?.queryHash === queryHash && this.lastRouteCandidate.scopeKey === scopeKey
+      ? this.lastRouteCandidate.entry
+      : undefined;
+    if (!entry) {
+      const retrieved = await this.retrieveTyped(request, scope, ['route'], signal);
+      entry = retrieved.route;
+      this.lastRouteCandidate = { queryHash, scopeKey, ...(entry ? { entry } : {}) };
+    }
+    if (!entry?.route) return '';
 
-    const match = bestRoute(request, candidates);
-    if (!match) return '';
-
-    const route = match.entry.route!;
+    const route = entry.route;
     // Gate 2 before gate 3: comparing two strings is free, and a different
     // origin is rejected without paying for a snapshot.
     if (originOf(route.capturedAt) !== origin) {
@@ -395,8 +473,8 @@ export class MemoryService implements MemoryPort {
       return '';
     }
 
-    this.deps.onDebug?.(`route "${route.goal}" applied (score ${match.score.toFixed(2)})`);
-    const rendered = renderRoute(match.entry);
+    this.deps.onDebug?.(`route "${route.goal}" applied after typed retrieval and landmark validation`);
+    const rendered = renderRoute(entry);
 
     // Track which route was recalled
     this.lastRecalledRouteId = rendered.id;
@@ -711,16 +789,14 @@ export function originOf(url: string): string {
   }
 }
 
-function selectRerankedCandidates(
+function rankScores(
   candidates: readonly RetrievalCandidate[],
   ranked: readonly RerankResult[],
-  policy: NonNullable<MemoryServiceDeps['rerankPolicy']>,
-): { candidates: RetrievalCandidate[]; diagnostics: RerankCandidateDiagnostic[] } {
+): ReadonlyMap<string, { rank: number; score: number }> {
   const candidateById = new Map(candidates.map((candidate) => [candidate.unitId, candidate]));
   if (ranked.length !== candidates.length || ranked.some((result) => !candidateById.has(result.unitId))) {
     throw new Error('Rerank result did not cover the retrieval candidate set.');
   }
-  const selectedIds = new Set<string>();
   const sorted = [...ranked].sort((left, right) => {
     const score = right.score - left.score;
     if (score !== 0) return score;
@@ -728,27 +804,85 @@ function selectRerankedCandidates(
     const rightCandidate = candidateById.get(right.unitId)!;
     return fusedOrder(leftCandidate) - fusedOrder(rightCandidate) || left.unitId.localeCompare(right.unitId);
   });
-  const diagnostics = sorted.map((result, index) => {
-    const candidate = candidateById.get(result.unitId)!;
-    const eligible = result.score >= policy.minScore;
-    const selected = eligible && selectedIds.size < policy.maxResults;
-    if (selected) selectedIds.add(candidate.unitId);
+  return new Map(sorted.map((result, index) => [result.unitId, { rank: index + 1, score: result.score }]));
+}
+
+function selectTypedCandidates(
+  candidates: readonly RetrievalCandidate[],
+  scores: ReadonlyMap<string, { rank: number; score: number }>,
+  minScore: number | undefined,
+  memoryLimit: number,
+  rerankerUnavailable: boolean,
+): CandidateDecision[] {
+  const selectedByKind: Record<RetrievalCandidate['kind'], number> = {
+    site_knowledge: 0, working_strategy: 0, knowledge: 0, route: 0,
+  };
+  let selectedMemory = 0;
+  const ordered = [...candidates].sort((left, right) => {
+    const leftScore = scores.get(left.unitId);
+    const rightScore = scores.get(right.unitId);
+    if (leftScore && rightScore && leftScore.score !== rightScore.score) return rightScore.score - leftScore.score;
+    if (leftScore && !rightScore) return -1;
+    if (!leftScore && rightScore) return 1;
+    const type = TYPE_ORDER[left.kind] - TYPE_ORDER[right.kind];
+    return type !== 0 ? type : fusedOrder(left) - fusedOrder(right) || left.unitId.localeCompare(right.unitId);
+  });
+  return ordered.map((candidate) => {
+    const ranked = scores.get(candidate.unitId);
+    const rejectedByScore = minScore !== undefined && ranked !== undefined && ranked.score < minScore;
+    const authoritativeSource = candidate.kind !== 'knowledge' || !candidate.source?.startsWith('synthetic://');
+    const memory = candidate.kind === 'site_knowledge' || candidate.kind === 'working_strategy';
+    const withinKind = selectedByKind[candidate.kind] < TYPE_RESULT_LIMITS[candidate.kind];
+    const withinMemory = !memory || selectedMemory < memoryLimit;
+    const selected = !rerankerUnavailable && !rejectedByScore && authoritativeSource && withinKind && withinMemory;
+    if (selected) {
+      selectedByKind[candidate.kind]++;
+      if (memory) selectedMemory++;
+    }
     return {
-      ...candidateDiagnostic(candidate),
-      rerankRank: index + 1,
-      rerankScore: result.score,
-      decision: selected ? 'selected' as const : 'rejected' as const,
+      candidate,
+      decision: selected ? 'selected' : 'rejected',
       reason: selected
-        ? 'selected' as const
-        : eligible
-          ? 'selection_limit' as const
-          : 'below_relevance_threshold' as const,
+        ? 'selected'
+        : rerankerUnavailable
+          ? 'reranker_unavailable'
+          : rejectedByScore
+            ? 'below_relevance_threshold'
+            : 'selection_limit',
+      ...(ranked ? { rerankRank: ranked.rank, rerankScore: ranked.score } : {}),
     };
   });
-  return {
-    candidates: sorted.flatMap((result) => selectedIds.has(result.unitId) ? [candidateById.get(result.unitId)!] : []),
-    diagnostics,
-  };
+}
+
+function typePoolLimits(
+  total: number,
+  kinds: readonly RetrievalCandidate['kind'][],
+): Partial<Record<RetrievalCandidate['kind'], number>> {
+  const unique = [...new Set(kinds)];
+  const weightTotal = unique.reduce((sum, kind) => sum + TYPE_POOL_WEIGHTS[kind], 0);
+  if (weightTotal === 0 || total <= 0) return {};
+  const limits = Object.fromEntries(unique.map((kind) => [kind, Math.floor(total * TYPE_POOL_WEIGHTS[kind] / weightTotal)])) as Partial<Record<RetrievalCandidate['kind'], number>>;
+  let assigned = unique.reduce((sum, kind) => sum + (limits[kind] ?? 0), 0);
+  for (const kind of unique.sort((left, right) => {
+    const leftRemainder = total * TYPE_POOL_WEIGHTS[left] % weightTotal;
+    const rightRemainder = total * TYPE_POOL_WEIGHTS[right] % weightTotal;
+    return rightRemainder - leftRemainder || TYPE_ORDER[left] - TYPE_ORDER[right];
+  })) {
+    if (assigned >= total) break;
+    limits[kind] = (limits[kind] ?? 0) + 1;
+    assigned++;
+  }
+  return limits;
+}
+
+function retrievalScope(origin: string, account: string | undefined): SparseRetrievalRequest['scope'] {
+  return account
+    ? { origin, account: { status: 'identified', id: account } }
+    : { origin, account: { status: 'unavailable' } };
+}
+
+function retrievalScopeKey(scope: SparseRetrievalRequest['scope']): string {
+  return sha256(JSON.stringify(scope));
 }
 
 function candidateDiagnostic(candidate: RetrievalCandidate): Omit<RerankCandidateDiagnostic, 'decision' | 'reason' | 'rerankRank' | 'rerankScore'> {
