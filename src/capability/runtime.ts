@@ -2,6 +2,7 @@ import type { Channel, ChannelOutcome, WindowedTextPlan } from '../channel/chann
 import type { ApprovalCredential } from '../gate/credential.js';
 import {
   pageProgramEvidence,
+  renderCapabilityProgram,
   type CapabilityOperation,
   type InstalledPageCapability,
   type JsonValue,
@@ -71,8 +72,15 @@ export class CapabilityRuntime {
     if (!invocation[INVOCATION] || invocation.operation.effect !== 'read' || !invocation.operation.program) {
       return { kind: 'refused', message: 'This capability operation is not a runnable read.' };
     }
+    const program = invocation.operation.inputToken
+      ? renderCapabilityProgram(
+        invocation.capability,
+        invocation.operation.program,
+        { [invocation.operation.inputToken]: invocation.input },
+      )
+      : invocation.capability.program(invocation.operation.program);
     return this.channel.readCapabilityProgram(
-      invocation.capability.program(invocation.operation.program),
+      program,
       signal,
     );
   }

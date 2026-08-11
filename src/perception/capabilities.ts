@@ -29,6 +29,8 @@ export interface CapabilityOperation {
   readonly effect: CapabilityEffect;
   /** A read operation is exactly one fixed page program. */
   readonly program?: string;
+  /** Optional single JSON-literal placeholder supplied from validated tool arguments. */
+  readonly inputToken?: string;
   readonly programs: readonly string[];
   readonly windowedText?: WindowedTextRuntime;
   readonly progress: string;
@@ -128,6 +130,14 @@ function requiredString(value: unknown, field: string): string {
     throw new Error(`Capability frontmatter requires a non-empty ${field}.`);
   }
   return value.trim();
+}
+
+function programInputToken(value: unknown, field: string): string {
+  const token = requiredString(value, field);
+  if (!/^__SELLGENT_[A-Z0-9_]+__$/.test(token)) {
+    throw new Error(`Capability frontmatter ${field} must be a reserved __SELLGENT_*__ placeholder.`);
+  }
+  return token;
 }
 
 function requiredStrings(value: unknown, field: string): readonly string[] {
@@ -272,6 +282,9 @@ function parseFrontmatter(content: string): { frontmatter: CapabilityFrontmatter
         return requiredString(runtime.program, `operations[${index}].runtime.program`);
       })()
       : undefined;
+    const inputToken = effect === 'read' && isRecord(runtime) && runtime.inputToken !== undefined
+      ? programInputToken(runtime.inputToken, `operations[${index}].runtime.inputToken`)
+      : undefined;
     const writeRuntime = effect === 'composite-write'
       ? windowedTextRuntime(runtime, `operations[${index}].runtime`)
       : undefined;
@@ -283,6 +296,7 @@ function parseFrontmatter(content: string): { frontmatter: CapabilityFrontmatter
       tool: toolDefinition,
       effect,
       ...(readProgram ? { program: readProgram } : {}),
+      ...(inputToken ? { inputToken } : {}),
       ...(writeRuntime ? { windowedText: writeRuntime } : {}),
       programs,
       progress: requiredString(rawOperation.progress, `operations[${index}].progress`),
@@ -292,6 +306,9 @@ function parseFrontmatter(content: string): { frontmatter: CapabilityFrontmatter
   const probeOperation = requiredString(probe.operation, 'activation.probe.operation');
   if (!names.has(probeOperation)) {
     throw new Error(`Capability activation probe refers to unknown operation: ${probeOperation}.`);
+  }
+  if (operations.find((operation) => operation.name === probeOperation)?.inputToken) {
+    throw new Error('Capability activation probe cannot require tool arguments.');
   }
   const rawVerifications = raw.verification ?? [];
   if (!Array.isArray(rawVerifications)) {
@@ -404,6 +421,16 @@ function loadCapability(dir: string, document: string): InstalledPageCapability 
         );
       }
       programs.set(program, source.trim());
+    }
+  }
+  for (const operation of frontmatter.operations) {
+    if (!operation.program || !operation.inputToken) continue;
+    const source = programs.get(operation.program)!;
+    if (source.split(operation.inputToken).length !== 2) {
+      throw new CapabilityArtifactError(
+        'invalid-program',
+        `Capability program ${operation.program} must contain exactly one ${operation.inputToken} placeholder.`,
+      );
     }
   }
   const fingerprint = digest([
