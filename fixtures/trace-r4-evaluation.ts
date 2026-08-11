@@ -241,7 +241,7 @@ async function main(): Promise<void> {
       const trace = diagnostic();
       assert(trace, `Missing diagnostic for ${scenario.name}.`);
       const routeWithheld = scenario.name !== 'route_guard' || (await service.recallRoute(scenario.query)) === '';
-      const summary = summarize(trace, result.status, scenario, llm.calls, routeWithheld, Date.now() - startedAt);
+      const summary = summarize(trace, result.pack.status, scenario, llm.calls, routeWithheld, Date.now() - startedAt);
       results.push(summary);
       console.error(`[r4-eval] ${JSON.stringify(summary)}`);
     }

@@ -32,6 +32,7 @@ import {
   type ScrollEffect,
 } from '../perception/scrollEffect.js';
 import { debugLog } from '../logging/debug.js';
+import { renderEvidencePack, type EvidencePack } from '../memory/memoryPort.js';
 
 /**
  * The kernel loop: observe → decide → act → observe → judge.
@@ -162,10 +163,8 @@ export interface MemoryPort {
     task: string,
     signal?: AbortSignal,
   ): Promise<{
-    text: string;
+    pack: EvidencePack;
     knowledgeNames: string[];
-    rounds: 1 | 2;
-    status: 'reliable_evidence' | 'conflict' | 'no_reliable_evidence';
   }>;
   /**
    * A route for this request, if one is stored and code confirms the live page
@@ -685,7 +684,7 @@ export class Kernel {
             }
             session.addToolResult(
               call.id,
-              retrieved.text || 'No reliable evidence was found for this request.',
+              renderEvidencePack(retrieved.pack),
             );
             continue;
           }

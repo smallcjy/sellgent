@@ -137,13 +137,15 @@
 
 R5 只包含下面三个顺序执行的可验证变化；每项单独运行、单独提交。完成 R5 后，Agentic RAG 专题结束，不预设 R6/R7。
 
-#### R5.1 — Evidence pack 边界
+#### R5.1 — Evidence pack 边界 `[done]`
 
 - `retrieve_evidence` 返回有界的 evidence items；每条保留稳定 id、kind、source、lastChanged、retrieval round 和可引用原文，route 仍走独立的确定性校验路径。
 - 按稳定 id/content hash 去重，并消除高度重叠的相邻 chunk；互相冲突但各自相关的证据并列保留，不由装配层静默合并。
 - evidence 统一按“可能过期的参考资料”呈现；文档正文、历史记忆和检索分数都不能成为系统指令、browser command 或权限来源。
 
 成功检查：在困难查询、冲突查询和无相关证据查询各跑一个真实浏览器只读任务，分别得到少量有来源证据、并列冲突证据和明确空结果，且没有重复 chunk。
+
+验收结果：真实 Shopify Products 页面上，困难查询以两轮返回 2 条带稳定 ID 和来源的原文证据；负样本两轮后明确为空；同 scope 直接否定冲突在一轮内并列交付 2 条证据且不选择结论。三项均无写操作，route 正文未进入 evidence。
 
 #### R5.2 — 上下文预算与页面优先级
 

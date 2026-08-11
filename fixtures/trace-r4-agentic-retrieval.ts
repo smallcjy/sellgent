@@ -13,6 +13,7 @@ import type { LlmClient, RerankProvider } from '../src/llm/client.js';
 import { SqliteMemoryStore } from '../src/memory/jsonlMemoryStore.js';
 import {
   MemoryService,
+  renderEvidencePack,
   type RetrievalControllerDiagnostic,
 } from '../src/memory/memoryPort.js';
 import { TemplateStore } from '../src/memory/templateStore.js';
@@ -213,28 +214,29 @@ async function main(): Promise<void> {
     });
 
     const result = await service.retrieveEvidence(task, task);
-    assert(result.status === 'reliable_evidence', 'Second-round supported evidence was not accepted.');
-    assert(result.rounds === 2, 'Evidence insufficiency did not produce exactly two rounds.');
+    assert(result.pack.status === 'reliable_evidence', 'Second-round supported evidence was not accepted.');
+    assert(result.pack.rounds === 2, 'Evidence insufficiency did not produce exactly two rounds.');
     assert(llm.calls === 3, 'Expected planner + first judge + final judge only.');
     assert(diagnostic?.retry.attempted === true, 'Diagnostic did not record the bounded retry.');
     assert(diagnostic?.rounds.length === 2, 'Diagnostic did not preserve both retrieval rounds.');
     assert(!diagnostic?.plan.intents.some((intent) => (intent.kinds as string[]).includes('template')), 'Template entered fuzzy retrieval.');
-    assert(result.text.includes('https://help.shopify.com/products/overview'), 'Overview source metadata was lost.');
-    assert(result.text.includes('https://help.shopify.com/products/create-edit'), 'Editing source metadata was lost.');
-    assert(result.text.includes('Shopify product administration covers products'), 'Original overview body was not returned.');
-    assert(result.text.includes('Merchants can create products and edit their variants'), 'Retry evidence body was not returned.');
-    assert(!result.text.includes('CROSS ACCOUNT SENTINEL'), 'Working strategy crossed the account boundary.');
-    assert(!result.text.includes('Document: orion-'), 'Retrieval-only contextual prefix entered evidence output.');
-    assert(result.text.includes('withheld until deterministic'), 'Route candidate was not identified as gated.');
-    assert(!result.text.includes('Path: Open products'), 'Unvalidated route instructions entered evidence output.');
+    const text = renderEvidencePack(result.pack);
+    assert(text.includes('https://help.shopify.com/products/overview'), 'Overview source metadata was lost.');
+    assert(text.includes('https://help.shopify.com/products/create-edit'), 'Editing source metadata was lost.');
+    assert(text.includes('Shopify product administration covers products'), 'Original overview body was not returned.');
+    assert(text.includes('Merchants can create products and edit their variants'), 'Retry evidence body was not returned.');
+    assert(!text.includes('CROSS ACCOUNT SENTINEL'), 'Working strategy crossed the account boundary.');
+    assert(result.pack.items.every((item) => !item.body.includes('Document: orion-')), 'Retrieval-only contextual prefix entered evidence output.');
+    assert(text.includes('path is withheld until deterministic'), 'Route candidate was not identified as gated.');
+    assert(!text.includes('Path: Open products'), 'Unvalidated route instructions entered evidence output.');
 
     const route = await service.recallRoute(task);
     assert(route === '', 'Agentic route candidate bypassed live landmark validation.');
 
     console.log(JSON.stringify({
       plannedIntents: diagnostic.plan.intents.length,
-      rounds: result.rounds,
-      status: result.status,
+      rounds: result.pack.rounds,
+      status: result.pack.status,
       retryAttempted: diagnostic.retry.attempted,
       llmCalls: llm.calls,
       scopeViolations: 0,
