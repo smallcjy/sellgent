@@ -1,7 +1,6 @@
 import type { MemoryEntry } from './memoryStore.js';
 import type { Template, KnowledgeDoc, KnowledgeEvidenceChunk } from './templateStore.js';
 import { TemplateStore, knowledgeRefs } from './templateStore.js';
-import { estimateTokens } from '../agent/tokenEstimate.js';
 
 /**
  * Render recalled memories as prompt context.
@@ -113,8 +112,6 @@ export function renderMemories(entries: readonly MemoryEntry[]): { text: string;
  * it — which is what tells us progressive disclosure has become worth building.
  * Until the cap is actually hit, it has not.
  */
-export const KNOWLEDGE_BUDGET_SHARE = 0.1;
-
 export interface RenderTemplateOptions {
   /** Memory base directory, containing `knowledge/`. */
   baseDir: string;
@@ -150,13 +147,10 @@ export type RenderTemplateResult =
  * half the user actually wrote. So the instruction stays where the user put it,
  * and the knowledge goes underneath.
  *
- * Two conditions refuse the invocation outright rather than degrading:
- * a reference that does not resolve, and documents that together exceed the
- * budget share. Both are decidable here, before the browser has moved, so the
- * cost of refusing is a re-typed command. The cost of continuing is a model
- * that invents a discount ladder and applies it to a real account under the
- * user's belief that their rules are loaded — a failure that looks like a
- * successful run right up until someone checks the prices.
+ * A missing reference refuses the invocation before the browser moves. Size is
+ * decided later by the unified request packer against the real remaining turn
+ * budget; this renderer cannot know the page observation, tool schemas, or
+ * current history and therefore must not enforce a guessed percentage share.
  */
 export async function renderTemplate(
   template: Template,
@@ -189,24 +183,6 @@ export async function renderTemplate(
   }
 
   const knowledgeSection = docs.length > 0 ? renderKnowledge(docs) : '';
-
-  if (knowledgeSection) {
-    const cap = Math.floor(opts.budget * KNOWLEDGE_BUDGET_SHARE);
-    const used = estimateTokens([{ role: 'system', content: knowledgeSection }], {
-      charsPerToken: opts.charsPerToken,
-    });
-    if (used > cap) {
-      const names = docs.map((d) => d.name).join(', ');
-      return {
-        ok: false,
-        reason:
-          `The knowledge referenced by "${template.meta.name}" is too large: ` +
-          `${used} tokens against a ${cap}-token cap (${Math.round(KNOWLEDGE_BUDGET_SHARE * 100)}% of the ${opts.budget}-token context budget).\n` +
-          `Referenced: ${names}\n` +
-          `Shorten the documents, or split the template so each one references less.`,
-      };
-    }
-  }
 
   const text = [
     `## Task template: ${template.meta.name}`,

@@ -83,9 +83,8 @@ async function main(): Promise<void> {
     const recalled = await service.recallForCurrentPage('orion product price review');
     assert(recalled.includes('product pricing area'), 'Expected site knowledge was not injected.');
     assert(recalled.includes('inspect the current price'), 'Expected working strategy was not injected.');
-    assert(recalled.includes('Source: https://example.test/orion-pricing'), 'Knowledge evidence did not preserve source metadata.');
-    assert(recalled.includes('Apply the Orion price-review rule'), 'Knowledge evidence body was not injected.');
-    assert(!recalled.includes('Document: orion-pricing-reference'), 'Retrieval-only knowledge context entered the model evidence.');
+    assert(!recalled.includes('Source: https://example.test/orion-pricing'), 'Proactive recall injected knowledge metadata.');
+    assert(!recalled.includes('Apply the Orion price-review rule'), 'Proactive recall bypassed retrieve_evidence knowledge discovery.');
 
     const route = await service.recallRoute('orion product price review');
     assert(route === '', 'A synthetic route bypassed landmark validation.');
@@ -98,7 +97,7 @@ async function main(): Promise<void> {
     });
     assert(unscoped.length === 0, 'Account-scoped strategy or route crossed an unavailable-account boundary.');
 
-    console.log(JSON.stringify({ memoryEvidence: true, knowledgeEvidence: true, routeLandmarkWithheld: true, scopeIsolated: true }));
+    console.log(JSON.stringify({ memoryEvidence: true, proactiveKnowledgeWithheld: true, routeLandmarkWithheld: true, scopeIsolated: true }));
   } finally {
     await rm(root, { recursive: true, force: true });
   }

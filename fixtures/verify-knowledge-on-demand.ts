@@ -76,7 +76,7 @@ async function main(): Promise<void> {
   });
 
   checks.push({
-    name: 'Catalogue is small enough to repeat every round',
+    name: 'The metadata-only catalogue renderer contains no bodies',
     pass: catalogue.length < 1200,
     detail: `${catalogue.length} chars`,
   });
@@ -119,12 +119,10 @@ async function main(): Promise<void> {
     pass: (await store.readKnowledge('半成品')) === undefined,
   });
 
-  // ── Cumulative cap ────────────────────────────────────────────────────────
-  //
-  // Exercised through MemoryService, which is what owns the running total.
+  // ── Exact reads defer size to the unified request packer ──────────────────
 
   const { MemoryService } = await import('../src/memory/memoryPort.js');
-  const budget = 24000; // cap = 2400 tokens
+  const budget = 24000;
 
   await writeFile(
     join(dir, 'knowledge', '大文档甲.md'),
@@ -150,16 +148,16 @@ async function main(): Promise<void> {
 
   const first = await service.loadKnowledge('大文档甲', []);
   checks.push({
-    name: 'First large document fits under the cap',
+    name: 'An exact large document can be read for unified packing',
     pass: first.ok === true,
     detail: first.ok === false ? first.reason : undefined,
   });
 
   const second = await service.loadKnowledge('大文档乙', ['大文档甲']);
   checks.push({
-    name: 'Second one is refused on the cumulative total',
-    pass: second.ok === false,
-    detail: second.ok === false ? second.reason.slice(0, 90) : 'was allowed',
+    name: 'A storage read does not enforce a guessed percentage cap',
+    pass: second.ok === true,
+    detail: second.ok === false ? second.reason.slice(0, 90) : undefined,
   });
 
   const reread = await service.loadKnowledge('大文档甲', ['大文档甲']);
@@ -169,22 +167,21 @@ async function main(): Promise<void> {
     detail: reread.ok === false ? reread.reason.slice(0, 90) : undefined,
   });
 
-  // What the model actually did on the first real run: copied the whole
-  // catalogue line into the name.
+  // Knowledge is now exact-only; fuzzy discovery belongs to retrieve_evidence.
   const wholeLine = await service.loadKnowledge(
     '定价知识 — from 公司定价手册 v3 / 2026-07 财务确认, last changed 2026-08-01',
     [],
   );
   checks.push({
-    name: 'A whole catalogue line still resolves to the document',
-    pass: wholeLine.ok === true && wholeLine.text.includes('加价率 45%'),
+    name: 'A catalogue-like line does not weaken exact-name reads',
+    pass: wholeLine.ok === false,
     detail: wholeLine.ok === false ? wholeLine.reason.slice(0, 90) : undefined,
   });
 
   const unknown = await service.loadKnowledge('没这份', []);
   checks.push({
-    name: 'Unknown name refuses and names what is available',
-    pass: unknown.ok === false && unknown.reason.includes('定价知识'),
+    name: 'Unknown name refuses without injecting the catalogue',
+    pass: unknown.ok === false && !unknown.reason.includes('定价知识') && unknown.reason.includes('retrieve_evidence'),
     detail: unknown.ok === false ? unknown.reason.slice(0, 90) : undefined,
   });
 

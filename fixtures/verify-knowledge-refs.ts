@@ -153,10 +153,9 @@ async function main(): Promise<void> {
     detail: missing.ok === false ? missing.reason : undefined,
   });
 
-  // ── 3. Oversize document → refuse, with the numbers ───────────────────────
+  // ── 3. Size is decided by the unified request packer ──────────────────────
 
   const budget = 24000;
-  // 10% of 24000 tokens ≈ 2400 tokens ≈ 7200 chars before padding. Go well past.
   await writeFile(
     join(dir, 'knowledge', '大文档.md'),
     `---\nsource: oversize\n---\n\n${'长'.repeat(40000)}`,
@@ -170,13 +169,13 @@ async function main(): Promise<void> {
   );
 
   checks.push({
-    name: 'Oversize document refuses the invocation',
-    pass: oversize.ok === false,
+    name: 'Template rendering does not enforce a fixed percentage share',
+    pass: oversize.ok === true,
   });
 
   checks.push({
-    name: 'The refusal reports actual tokens against the cap',
-    pass: oversize.ok === false && /\d+ tokens/.test(oversize.reason),
+    name: 'The complete referenced document reaches the request packer',
+    pass: oversize.ok === true && oversize.text.includes('长'.repeat(100)),
     detail: oversize.ok === false ? oversize.reason : undefined,
   });
 

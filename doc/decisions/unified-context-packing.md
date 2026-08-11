@@ -1,0 +1,13 @@
+- Every model request is assembled once from history, runtime context, capability prompts, and tool schemas.
+- The request budget is the configured context window minus the output reserve; estimates retain the existing conservative padding.
+- System safety rules, the current user instruction, base tool protocol, and latest live page observation are mandatory.
+- An explicit template is atomic; if it does not fit, the turn stops before another model or browser action.
+- Validated route and standing preferences consume only the remaining budget and have no fixed percentage share.
+- Evidence is packed by complete item; a conflict group is atomic and can never lose only one side.
+- Tool-call/result protocol pairs remain expressible even when an old result is replaced by an omission marker.
+- Older turns and superseded page observations are the first transcript content removed.
+- The complete knowledge catalogue is never injected; semantic discovery uses `retrieve_evidence`.
+- `knowledge` remains an exact-name read only when the user or an explicit template provides the name.
+- Diagnostics contain category token counts and drop reasons, never page, memory, route, or evidence bodies.
+- Kernel receives model-ready context contracts and does not learn SQLite, BM25, embedding, or reranker details.
+- This supersedes the catalogue-per-round and fixed 10% choices in `knowledge-on-demand.md`.

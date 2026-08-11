@@ -147,13 +147,15 @@ R5 只包含下面三个顺序执行的可验证变化；每项单独运行、�
 
 验收结果：真实 Shopify Products 页面上，困难查询以两轮返回 2 条带稳定 ID 和来源的原文证据；负样本两轮后明确为空；同 scope 直接否定冲突在一轮内并列交付 2 条证据且不选择结论。三项均无写操作，route 正文未进入 evidence。
 
-#### R5.2 — 上下文预算与页面优先级
+#### R5.2 — 上下文预算与页面优先级 `[done]`
 
 - 在构造 LLM view 时先为当前用户指令和最新页面 observation 保留空间，再从剩余预算装入 route、standing preference 和 retrieved knowledge；所有运行时注入合计后仍不得超过 turn budget。
 - 不再把完整 knowledge catalogue 每轮注入；语义检索成为普通发现入口，用户或 template 按精确名称引用文档的路径继续保留。
 - 不预设新的固定比例；先在 R0 目标规模测量 route、memory、knowledge、observation 的实际 token 分布，再选择满足页面优先级的最小上限。
 
 成功检查：在 3,000 条 memory、300 份 knowledge 和长页面 observation 下运行真实浏览器任务，发给模型的上下文不超预算，最新页面事实仍完整可见，简单任务不因 catalogue 或额外检索增加回合。
+
+验收结果：R0 目标语料为 3,000 条 memory / 300 份 knowledge；20,000 token trace 中完整请求为 16,715 token，保留最新 Shopify 标题与控件 observation、淘汰 6 个旧回合、catalogue 调用/注入为 0，简单任务 1 轮结束且未调用 `retrieve_evidence`。真实 Shopify Products 只读回归的最终请求为 22,214 / 168,000 token，其中最新 observation 为 14,068、tool schemas 为 1,661；标题“产品”和可见管理控件回答正确，`latestObservationPreserved=true`、`knowledgeCatalogueInjected=false`，未调用 `retrieve_evidence`/`knowledge`，写操作为 0。Evidence 按完整 item 缩减，超预算显式 template 会在发给模型前拒绝。
 
 #### R5.3 — 最小归因、阶段延迟与最终验证
 

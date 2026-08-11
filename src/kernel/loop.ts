@@ -1,6 +1,10 @@
 import type { ChatCompletionMessageParam } from 'openai/resources/chat/completions';
 import type { LlmClient } from '../llm/client.js';
-import type { Session } from '../agent/history.js';
+import {
+  ContextBudgetError,
+  type Session,
+  type ToolResultPacking,
+} from '../agent/history.js';
 import type { SessionStore } from '../session/sessionStore.js';
 import type { Channel, ChannelOutcome } from '../channel/channel.js';
 import type { Perception } from '../perception/perception.js';
@@ -32,7 +36,11 @@ import {
   type ScrollEffect,
 } from '../perception/scrollEffect.js';
 import { debugLog } from '../logging/debug.js';
-import { renderEvidencePack, type EvidencePack } from '../memory/memoryPort.js';
+import {
+  renderEvidencePack,
+  renderEvidencePackVariants,
+  type EvidencePack,
+} from '../memory/memoryPort.js';
 
 /**
  * The kernel loop: observe → decide → act → observe → judge.
@@ -191,13 +199,6 @@ export interface MemoryPort {
     signal?: AbortSignal,
   ): Promise<{ ok: true; text: string } | { ok: false; reason: string }>;
   /**
-   * The catalogue of knowledge documents: names and sources, no bodies.
-   *
-   * Rendered into every round so the model knows what it could read. Returns ''
-   * when the user keeps no documents.
-   */
-  knowledgeCatalogue?(): Promise<string>;
-  /**
    * Read one knowledge document by name, for the `knowledge` tool.
    *
    * Returns the rendered document, or a reason it could not be read: no such
@@ -292,18 +293,6 @@ export class Kernel {
       templateNotes = resolved.text;
     }
 
-    // Fetched once per turn: the catalogue changes when the user edits their
-    // documents, not while a task runs.
-    let knowledgeCatalogue = '';
-    if (this.deps.memory?.knowledgeCatalogue) {
-      try {
-        knowledgeCatalogue = await this.deps.memory.knowledgeCatalogue();
-      } catch {
-        // A catalogue that cannot be read costs the model a capability it
-        // never had before this feature. The task still runs.
-      }
-    }
-
     let rounds = 0;
     // Recalled once per turn and reused every round. Recall costs a page read,
     // so it is not repeated; the notes themselves have to be re-inserted each
@@ -314,6 +303,7 @@ export class Kernel {
     // model is not handed directions again on the round after it followed them.
     let routeNotes = '';
     let routeApplied = false;
+    const packedToolResults = new Map<string, ToolResultPacking>();
 
     // The trajectory, kept so a successful run can be offered as a route.
     // Purposes rather than argv: the route is prose about where things are, and
@@ -324,31 +314,6 @@ export class Kernel {
       while (rounds < this.deps.maxRounds) {
         if (signal?.aborted) return this.stop(session, 'aborted', rounds, instruction, undefined, trajectory);
         rounds++;
-
-        const { view } = session.viewForLlm({
-          budget: this.deps.budget,
-          minKeepTurns: this.deps.minKeepTurns,
-          charsPerToken: this.deps.charsPerToken,
-        });
-
-        // The template goes in from round one, unlike everything below it. It
-        // was resolved before the turn began and depends on nothing about the
-        // page, so withholding it until round two would hide the field mappings
-        // during the very navigation they describe.
-        if (templateNotes) {
-          const at = view[0]?.role === 'system' ? 1 : 0;
-          view.splice(at, 0, { role: 'system' as const, content: templateNotes });
-        }
-
-        // The catalogue, likewise from round one and every round after. It is
-        // names and sources only, so it stays small enough to repeat; what it
-        // buys is that the model can discover a document it needs at any point
-        // in the turn, including the first teaching run where no template
-        // exists yet to reference one.
-        if (knowledgeCatalogue) {
-          const at = view[0]?.role === 'system' ? 1 : 0;
-          view.splice(at, 0, { role: 'system' as const, content: knowledgeCatalogue });
-        }
 
         // Recall once the browser is actually somewhere. Before that there is no
         // origin to key on — the first round is usually the navigation that
@@ -392,27 +357,10 @@ export class Kernel {
             }
           }
 
-          const extra = [routeNotes, memoryNotes].filter(Boolean);
-          if (extra.length > 0) {
-            const at = view[0]?.role === 'system' ? 1 : 0;
-            view.splice(
-              at,
-              0,
-              ...extra.map((content) => ({ role: 'system' as const, content })),
-            );
-          }
         }
 
         const disclosure = await this.capabilityManager.resolve(signal);
         const capabilities = disclosure.active.capabilities;
-        if (capabilities.length > 0) {
-          const at = view[0]?.role === 'system' ? 1 : 0;
-          view.splice(
-            at,
-            0,
-            ...capabilities.map(({ prompt }) => ({ role: 'system' as const, content: prompt })),
-          );
-        }
         const tools = toolsForCapabilities(capabilities);
         const capabilityIds = capabilities.map(({ id }) => id).join(', ');
         const capabilityRefs = capabilities.map(
@@ -430,7 +378,31 @@ export class Kernel {
           + `LLM tools: ${tools.map((tool) => tool.function.name).join(', ')}`,
         );
 
-        const response = await this.deps.llm.chat(view, tools, {
+        let packed;
+        try {
+          packed = session.packForLlm(
+            {
+              budget: this.deps.budget,
+              minKeepTurns: this.deps.minKeepTurns,
+              charsPerToken: this.deps.charsPerToken,
+            },
+            {
+              tools,
+              ...(templateNotes ? { template: templateNotes } : {}),
+              ...(routeNotes ? { route: routeNotes } : {}),
+              ...(memoryNotes ? { standingPreference: memoryNotes } : {}),
+              capabilityPrompts: capabilities.map(({ prompt }) => prompt),
+              toolResults: packedToolResults,
+            },
+          );
+        } catch (error) {
+          if (!(error instanceof ContextBudgetError)) throw error;
+          this.deps.ui.onNotice(error.message, 'warning');
+          return this.stop(session, 'blocked', rounds, instruction, error.message, trajectory);
+        }
+        debugLog(`[context-budget] ${JSON.stringify(packed.diagnostics)}`);
+
+        const response = await this.deps.llm.chat(packed.messages, packed.tools, {
           ...(signal ? { signal } : {}),
           onTextDelta: (d) => this.deps.ui.onTextDelta(d),
         });
@@ -620,7 +592,7 @@ export class Kernel {
             if (!name) {
               session.addToolResult(
                 call.id,
-                'Pass the document name as {"name": "..."}, exactly as it appears in the catalogue.',
+                'Pass the exact document name supplied by the user or template as {"name": "..."}.',
               );
               continue;
             }
@@ -682,6 +654,11 @@ export class Kernel {
             for (const name of retrieved.knowledgeNames) {
               if (!trajectory.knowledgeUsed.includes(name)) trajectory.knowledgeUsed.push(name);
             }
+            packedToolResults.set(call.id, {
+              category: 'evidence',
+              variants: renderEvidencePackVariants(retrieved.pack),
+              required: retrieved.pack.status === 'conflict',
+            });
             session.addToolResult(
               call.id,
               renderEvidencePack(retrieved.pack),

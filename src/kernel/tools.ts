@@ -213,10 +213,10 @@ const ALL_TOOLS: ChatCompletionTool[] = [
     function: {
       name: KNOWLEDGE_TOOL_NAME,
       description:
-        "Read one of the user's knowledge documents by name. The names available are listed " +
-        'for you each round; this returns the full text of one. Use it when the task turns on ' +
-        'a rule the user has written down — pricing, category conventions — rather than ' +
-        'guessing at it. Reading changes nothing and needs no approval.',
+        "Read one of the user's knowledge documents by exact name. Use this only when the " +
+        'user or an explicitly invoked template supplied that name. For semantic discovery ' +
+        'when no exact name is known, use retrieve_evidence instead. Reading changes nothing ' +
+        'and needs no approval.',
       parameters: {
         type: 'object',
         properties: {

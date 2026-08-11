@@ -1,4 +1,7 @@
-import type { ChatCompletionMessageParam } from 'openai/resources/chat/completions';
+import type {
+  ChatCompletionMessageParam,
+  ChatCompletionTool,
+} from 'openai/resources/chat/completions';
 
 /**
  * token 估算与回合切分 —— 纯函数，服务于「按 token 预算裁剪发往 LLM 的视图」。
@@ -25,15 +28,15 @@ export interface EstimateOptions {
  * 单条消息的字符量：content 文本 + tool_calls 的参数 JSON。
  * 覆盖 tool_calls：写批场景 assistant 的 tool_calls 参数不小，漏算会显著低估。
  */
+function paddedTokens(chars: number, opts: EstimateOptions): number {
+  const perToken = opts.charsPerToken > 0 ? opts.charsPerToken : DEFAULT_CHARS_PER_TOKEN;
+  return Math.ceil((chars / perToken) * SAFETY_PADDING);
+}
+
 function messageChars(m: ChatCompletionMessageParam): number {
-  let chars =
-    typeof m.content === 'string'
-      ? m.content.length
-      : JSON.stringify(m.content ?? '').length;
-  if ('tool_calls' in m && m.tool_calls) {
-    chars += JSON.stringify(m.tool_calls).length;
-  }
-  return chars;
+  // Serialize the complete protocol object rather than content alone. Role,
+  // tool_call_id, names, and tool-call arguments all consume input tokens.
+  return JSON.stringify(m).length;
 }
 
 /**
@@ -44,9 +47,25 @@ export function estimateTokens(
   messages: ChatCompletionMessageParam[],
   opts: EstimateOptions = { charsPerToken: DEFAULT_CHARS_PER_TOKEN },
 ): number {
-  const perToken = opts.charsPerToken > 0 ? opts.charsPerToken : DEFAULT_CHARS_PER_TOKEN;
   const chars = messages.reduce((sum, m) => sum + messageChars(m), 0);
-  return Math.ceil((chars / perToken) * SAFETY_PADDING);
+  return paddedTokens(chars, opts);
+}
+
+/** Conservative cost of the tool definitions sent beside the messages. */
+export function estimateToolTokens(
+  tools: readonly ChatCompletionTool[],
+  opts: EstimateOptions = { charsPerToken: DEFAULT_CHARS_PER_TOKEN },
+): number {
+  return paddedTokens(JSON.stringify(tools).length, opts);
+}
+
+/** The one budget number that matters: everything in the model request. */
+export function estimateRequestTokens(
+  messages: ChatCompletionMessageParam[],
+  tools: readonly ChatCompletionTool[],
+  opts: EstimateOptions = { charsPerToken: DEFAULT_CHARS_PER_TOKEN },
+): number {
+  return estimateTokens(messages, opts) + estimateToolTokens(tools, opts);
 }
 
 /**

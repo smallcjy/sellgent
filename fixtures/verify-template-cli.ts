@@ -86,7 +86,7 @@ async function main(): Promise<void> {
       description: 'High-performance wireless mouse',
     };
 
-    const result = await renderTemplate(template, data, {
+    const result = await renderTemplate(template, JSON.stringify(data), {
       baseDir: dir,
       budget: 24000,
       charsPerToken: 4,
