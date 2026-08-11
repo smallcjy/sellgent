@@ -133,7 +133,7 @@
 | `/memory` 中解释每条结果为何召回 | 不是；内部诊断足够验证检索链路 | 否；现阶段需要可追踪，不需要新增用户界面 | 否；保留既有可见、可删即可 | 否 | 删除；若真实用户提出解释需求再做 |
 | 六种检索组合的完整 ablation 和独立 R7 收口期 | 不是运行能力，是研究型报告方式 | 否；R3 已建立 hybrid + rerank 基线 | 否；应验证任务结果，而不是维护方法展览 | 否；不能仅靠更多对照体现技术 | 删除独立阶段；每个变化直接与 R3 基线比较 |
 
-### R5 — Evidence delivery 与专题收口 `[pending]`
+### R5 — Evidence delivery 与专题收口 `[done]`
 
 R5 只包含下面三个顺序执行的可验证变化；每项单独运行、单独提交。完成 R5 后，Agentic RAG 专题结束，不预设 R6/R7。
 
@@ -157,7 +157,7 @@ R5 只包含下面三个顺序执行的可验证变化；每项单独运行、�
 
 验收结果：R0 目标语料为 3,000 条 memory / 300 份 knowledge；20,000 token trace 中完整请求为 16,715 token，保留最新 Shopify 标题与控件 observation、淘汰 6 个旧回合、catalogue 调用/注入为 0，简单任务 1 轮结束且未调用 `retrieve_evidence`。真实 Shopify Products 只读回归的最终请求为 22,214 / 168,000 token，其中最新 observation 为 14,068、tool schemas 为 1,661；标题“产品”和可见管理控件回答正确，`latestObservationPreserved=true`、`knowledgeCatalogueInjected=false`，未调用 `retrieve_evidence`/`knowledge`，写操作为 0。Evidence 按完整 item 缩减，超预算显式 template 会在发给模型前拒绝。
 
-#### R5.3 — 最小归因、阶段延迟与最终验证
+#### R5.3 — 最小归因、阶段延迟与最终验证 `[done]`
 
 - 在不记录正文的前提下串起 query、candidate、reranked、returned、injected、retrieval round、abstention 和 fallback；只有模型明确引用 evidence id 时才记录 `used`，不能从任务成功反推使用。
 - 为同一 retrieval run 建立父级 wall-clock span，并按 round 记录 planner、query embedding、scoped sparse/dense retrieval、RRF、rerank、knowledge materialization、evidence judge 和 route validation 的开始、结束、耗时、状态、provider retry/cache hit；浏览器 open/snapshot、主 Agent 最终回答和 Controller 内部耗时分开，避免把页面或生成等待误算成检索延迟。
@@ -168,6 +168,8 @@ R5 只包含下面三个顺序执行的可验证变化；每项单独运行、�
 - 验证 embedding/rerank 不可用、索引损坏、文档删除、账号切换和 route 过期时仍遵守既有降级与 scope 边界。
 
 成功检查：受影响真实任务集能把失败定位到 recall、ranking、assembly、sufficiency 或 utilization 中的一层，并把端到端等待定位到上述一个或多个计时阶段；34/117 秒差异能由实际 round、调用次数和 critical path 解释，未归因时间有明确数值；相对 R3 基线，困难任务改善、简单任务无无意义额外调用、跨账号和过期 route 违规仍为零。
+
+验收结果：metadata-only `retrievalRunId` 已串联 candidate → reranked → returned → injected → used，预算淘汰项保持 returned-only，只有模型明确引用 evidence ID 才记 used；任务成败不再批量回写 recalled memory。简单和困难强制检索各运行 3 次：Controller 分别为 39,631（27,996–78,206）ms 与 84,013（68,948–90,092）ms，provider retry 均为 0；耗时主要来自 planner/judge，SQLite sparse/dense、RRF 和 rerank 不是主瓶颈。困难查询 2/3 得到可靠官方原文，1/3 因 planner 错选 site_knowledge 而在两轮后明确为空；正常页面标题/控件简单任务仍是一轮、零 retrieval。六类故障均降级为 BM25、无记忆或明确空结果，浏览器任务不被阻塞，scope/route 违规为 0。最终报告已记录该改善、退化与仍未证明的 planner 稳定性边界。
 
 R5 完成条件：上述三个成功检查、`npm run typecheck` 和受影响真实任务集全部通过，最终报告同时给出 evidence 生命周期归因、token 分布和阶段延迟分解。到这里系统已经具备规模化索引、hybrid + rerank、有界 agentic retry、带来源的证据交付、上下文保护和可归因评估；后续只由真实失败触发新阶段。
 

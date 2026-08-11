@@ -33,6 +33,8 @@ export interface ChatOptions {
 
 /** LLM 客户端接口 —— 便于循环以打桩实现做集成测，不消耗真实 token。 */
 export interface LlmClient {
+  /** Monotonic metadata counter used to attribute retry overhead without logging prompts. */
+  readonly retryCount?: number;
   chat(
     messages: ChatCompletionMessageParam[],
     tools: ChatCompletionTool[],
@@ -84,6 +86,8 @@ export function createEmbeddingClient(
  */
 export class OpenAiEmbeddingClient implements DenseEmbeddingProvider {
   readonly contract: DenseEmbeddingContract;
+  /** Monotonic metadata counter; retrieval records only the per-call delta. */
+  retryCount = 0;
   private readonly client: OpenAI;
 
   constructor(private readonly opts: OpenAiEmbeddingClientOptions) {
@@ -132,7 +136,10 @@ export class OpenAiEmbeddingClient implements DenseEmbeddingProvider {
           return response.data.map((item) => normalizeEmbedding(item.embedding, this.opts.dimensions));
         },
         this.opts.retry,
-        this.opts.onRetry,
+        (info) => {
+          this.retryCount++;
+          this.opts.onRetry?.(info);
+        },
         signal,
       );
     } catch {
@@ -149,6 +156,8 @@ const EMBEDDING_QUERY_INSTRUCTION =
 /** Native DashScope adapter with asymmetric query/document vector semantics. */
 export class DashscopeEmbeddingClient implements DenseEmbeddingProvider {
   readonly contract: DenseEmbeddingContract;
+  /** Monotonic metadata counter; retrieval records only the per-call delta. */
+  retryCount = 0;
   private readonly client: OpenAI;
 
   constructor(private readonly opts: OpenAiEmbeddingClientOptions) {
@@ -209,7 +218,10 @@ export class DashscopeEmbeddingClient implements DenseEmbeddingProvider {
           return parseDashscopeEmbeddings(response, texts.length, this.opts.dimensions);
         },
         this.opts.retry,
-        this.opts.onRetry,
+        (info) => {
+          this.retryCount++;
+          this.opts.onRetry?.(info);
+        },
         signal,
       );
     } catch {
@@ -273,6 +285,8 @@ const RERANK_MAX_REQUEST_TOKENS = 28_000;
  */
 export class DashscopeRerankClient implements RerankProvider {
   readonly contract: RerankContract;
+  /** Monotonic metadata counter; retrieval records only the per-call delta. */
+  retryCount = 0;
   private readonly client: OpenAI;
 
   constructor(private readonly opts: DashscopeRerankClientOptions) {
@@ -308,7 +322,10 @@ export class DashscopeRerankClient implements RerankProvider {
           return parseRerankResults(response, candidates);
         },
         this.opts.retry,
-        this.opts.onRetry,
+        (info) => {
+          this.retryCount++;
+          this.opts.onRetry?.(info);
+        },
         signal,
       );
     } catch {
@@ -326,6 +343,8 @@ export class DashscopeRerankClient implements RerankProvider {
  * 重试只包裹 LLM 请求，绝不包裹工具执行。
  */
 export class OpenAiClient implements LlmClient {
+  /** Monotonic metadata counter; callers record only a per-operation delta. */
+  retryCount = 0;
   private client: OpenAI;
 
   constructor(private readonly opts: OpenAiClientOptions) {
@@ -363,7 +382,10 @@ export class OpenAiClient implements LlmClient {
         return response;
       },
       this.opts.retry,
-      opts?.onRetry,
+      (info) => {
+        this.retryCount++;
+        opts?.onRetry?.(info);
+      },
       opts?.signal, // 取消不重试：withRetry 每次 attempt 前查 aborted
     );
   }

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { ChatCompletionMessageParam } from 'openai/resources/chat/completions';
 import type { LlmClient } from '../llm/client.js';
 import {
@@ -221,21 +222,12 @@ export interface MemoryPort {
   offerRoute?(run: FinishedRun, signal?: AbortSignal): Promise<void>;
   /** Offer a correction for keeping. Implementations decide; failures are theirs to swallow. */
   observeCorrection(correction: string, proposed: string): void;
-  /**
-   * Mark the outcome of memories that were recalled this turn.
-   *
-   * Called when a turn ends, with the IDs of memories that were injected and
-   * whether the turn succeeded or failed. This tracks which memories help and
-   * which hurt.
-   */
-  markMemoryOutcomes?(memoryIds: string[], success: boolean): Promise<void>;
-  /**
-   * IDs of the memories (corrections, strategies, route) that were recalled and
-   * injected so far this turn. Called just before `markMemoryOutcomes` so the
-   * loop does not have to track injection state itself — the memory service
-   * already knows what it handed back.
-   */
-  getRecalledMemoryIds?(): string[];
+  /** Advance only evidence that actually crossed the final request boundary. */
+  recordEvidenceLifecycle?(
+    retrievalRunId: string,
+    phase: 'injected' | 'used',
+    evidenceIds: readonly string[],
+  ): void;
 }
 
 export class Kernel {
@@ -304,6 +296,10 @@ export class Kernel {
     let routeNotes = '';
     let routeApplied = false;
     const packedToolResults = new Map<string, ToolResultPacking>();
+    const retrievalPacks = new Map<string, EvidencePack>();
+    const injectedEvidence = new Map<string, Set<string>>();
+    const usedEvidence = new Map<string, Set<string>>();
+    const turnRunId = randomUUID();
 
     // The trajectory, kept so a successful run can be offered as a route.
     // Purposes rather than argv: the route is prose about where things are, and
@@ -401,11 +397,35 @@ export class Kernel {
           return this.stop(session, 'blocked', rounds, instruction, error.message, trajectory);
         }
         debugLog(`[context-budget] ${JSON.stringify(packed.diagnostics)}`);
+        markInjectedEvidence(
+          this.deps.memory,
+          retrievalPacks,
+          packed.messages,
+          injectedEvidence,
+        );
 
+        const agentStarted = Date.now();
+        const agentRetriesBefore = llmRetryCount(this.deps.llm);
         const response = await this.deps.llm.chat(packed.messages, packed.tools, {
           ...(signal ? { signal } : {}),
           onTextDelta: (d) => this.deps.ui.onTextDelta(d),
         });
+        debugRuntimeTiming({
+          turnRunId,
+          stage: 'main_agent',
+          round: rounds,
+          durationMs: Date.now() - agentStarted,
+          status: 'ok',
+          providerRetries: llmRetryCount(this.deps.llm) - agentRetriesBefore,
+        });
+        markUsedEvidence(
+          this.deps.memory,
+          retrievalPacks,
+          response.text,
+          response.toolCalls.map((call) => call.rawArguments),
+          injectedEvidence,
+          usedEvidence,
+        );
         session.addAssistant(response.raw);
 
         // No tool call means the model answered in prose. Treat that as the
@@ -467,12 +487,21 @@ export class Kernel {
           if (allReads) {
             const settled = await Promise.all(
               reads.map(async ({ call, command, purpose }) => {
+                const browserStarted = Date.now();
                 this.deps.ui.onProgress(purpose, command);
                 const outcome = await this.deps.channel.read(command, signal);
                 await withColumnLabels(command, outcome, this.deps.perception, signal);
                 const ok =
                   outcome.kind === 'ran' && (outcome.verdict == null || outcome.verdict.ok);
                 this.deps.ui.onProgressDone?.(ok);
+                debugRuntimeTiming({
+                  turnRunId,
+                  stage: 'browser',
+                  round: rounds,
+                  durationMs: Date.now() - browserStarted,
+                  status: ok ? 'ok' : 'error',
+                  parallel: true,
+                });
                 return { call, command, purpose, outcome };
               }),
             );
@@ -643,13 +672,29 @@ export class Kernel {
 
             this.deps.ui.onProgress('Retrieve relevant evidence', [RETRIEVE_EVIDENCE_TOOL_NAME]);
             let retrieved: Awaited<ReturnType<NonNullable<MemoryPort['retrieveEvidence']>>>;
+            const controllerStarted = Date.now();
             try {
               retrieved = await this.deps.memory.retrieveEvidence(query, instruction, signal);
             } catch {
+              debugRuntimeTiming({
+                turnRunId,
+                stage: 'controller',
+                round: rounds,
+                durationMs: Date.now() - controllerStarted,
+                status: 'error',
+              });
               this.deps.ui.onProgressDone?.(false);
               session.addToolResult(call.id, 'Semantic evidence retrieval is temporarily unavailable.');
               continue;
             }
+            debugRuntimeTiming({
+              turnRunId,
+              retrievalRunId: retrieved.pack.retrievalRunId,
+              stage: 'controller',
+              round: rounds,
+              durationMs: Date.now() - controllerStarted,
+              status: retrieved.pack.status,
+            });
             this.deps.ui.onProgressDone?.(true);
             for (const name of retrieved.knowledgeNames) {
               if (!trajectory.knowledgeUsed.includes(name)) trajectory.knowledgeUsed.push(name);
@@ -659,6 +704,7 @@ export class Kernel {
               variants: renderEvidencePackVariants(retrieved.pack),
               required: retrieved.pack.status === 'conflict',
             });
+            retrievalPacks.set(call.id, retrieved.pack);
             session.addToolResult(
               call.id,
               renderEvidencePack(retrieved.pack),
@@ -850,6 +896,7 @@ export class Kernel {
             ? await readAnchor(this.deps.perception, anchor, signal)
             : undefined;
 
+          const browserStarted = Date.now();
           let outcome = await this.deps.channel.read(parsed.command, signal);
 
           let scrollEffect: ScrollEffect | undefined;
@@ -899,6 +946,14 @@ export class Kernel {
           // Signal completion so the progress line can update its glyph.
           const ok = outcome.kind === 'ran' && (outcome.verdict == null || outcome.verdict.ok);
           this.deps.ui.onProgressDone?.(ok);
+          debugRuntimeTiming({
+            turnRunId,
+            stage: 'browser',
+            round: rounds,
+            durationMs: Date.now() - browserStarted,
+            status: ok ? 'ok' : 'error',
+            parallel: false,
+          });
 
           await this.record(parsed, outcome, instruction, trajectory.knowledgeUsed);
 
@@ -1156,19 +1211,6 @@ export class Kernel {
     summary?: string,
     trajectory?: Trajectory,
   ): Promise<TurnResult> {
-    // Mark memory outcomes before persisting the session
-    if (this.deps.memory?.markMemoryOutcomes && trajectory) {
-      const success = stopReason === 'done';
-      const memoryIds = this.collectRecalledMemoryIds(trajectory);
-      if (memoryIds.length > 0) {
-        try {
-          await this.deps.memory.markMemoryOutcomes(memoryIds, success);
-        } catch {
-          // Failing to mark outcomes is our problem, not the user's
-        }
-      }
-    }
-
     const pending = session.pendingAppend();
     if (pending.length > 0) {
       try {
@@ -1180,19 +1222,92 @@ export class Kernel {
     return { stopReason, rounds, ...(summary ? { summary } : {}) };
   }
 
-  /**
-   * Collect all memory IDs that were recalled this turn.
-   *
-   * Delegates to the memory service, which tracks what it injected. Falls back
-   * to an empty list when the service does not implement tracking (older
-   * implementations or test doubles).
-   */
-  private collectRecalledMemoryIds(_trajectory: Trajectory): string[] {
-    if (!this.deps.memory?.getRecalledMemoryIds) {
-      return [];
-    }
-    return this.deps.memory.getRecalledMemoryIds();
+}
+
+function markInjectedEvidence(
+  memory: MemoryPort | undefined,
+  packs: ReadonlyMap<string, EvidencePack>,
+  messages: readonly ChatCompletionMessageParam[],
+  seen: Map<string, Set<string>>,
+): void {
+  if (!memory?.recordEvidenceLifecycle) return;
+  const toolResults = new Map<string, string>();
+  for (const message of messages) {
+    if (message.role !== 'tool' || !('tool_call_id' in message)) continue;
+    toolResults.set(message.tool_call_id, messageContentText(message.content));
   }
+  for (const [callId, pack] of packs) {
+    const body = toolResults.get(callId);
+    if (!body) continue;
+    const already = seen.get(pack.retrievalRunId) ?? new Set<string>();
+    const newlyInjected = pack.items.flatMap((item) => (
+      body.includes(item.evidenceId)
+        ? item.sourceEvidenceIds.filter((id) => !already.has(id))
+        : []
+    ));
+    if (newlyInjected.length === 0) continue;
+    memory.recordEvidenceLifecycle(pack.retrievalRunId, 'injected', newlyInjected);
+    for (const id of newlyInjected) already.add(id);
+    seen.set(pack.retrievalRunId, already);
+  }
+}
+
+function markUsedEvidence(
+  memory: MemoryPort | undefined,
+  packs: ReadonlyMap<string, EvidencePack>,
+  responseText: string | null,
+  toolArguments: readonly string[],
+  injected: ReadonlyMap<string, Set<string>>,
+  seen: Map<string, Set<string>>,
+): void {
+  if (!memory?.recordEvidenceLifecycle) return;
+  const explicitReferences = [responseText ?? '', ...toolArguments].join('\n');
+  for (const pack of packs.values()) {
+    const injectedIds = injected.get(pack.retrievalRunId);
+    if (!injectedIds) continue;
+    const already = seen.get(pack.retrievalRunId) ?? new Set<string>();
+    const newlyUsed = pack.items.flatMap((item) => (
+      explicitReferences.includes(item.evidenceId)
+        ? item.sourceEvidenceIds.filter((id) => injectedIds.has(id) && !already.has(id))
+        : []
+    ));
+    if (newlyUsed.length === 0) continue;
+    memory.recordEvidenceLifecycle(pack.retrievalRunId, 'used', newlyUsed);
+    for (const id of newlyUsed) already.add(id);
+    seen.set(pack.retrievalRunId, already);
+  }
+}
+
+function messageContentText(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content.flatMap((part) => (
+    part && typeof part === 'object' && 'text' in part && typeof part.text === 'string'
+      ? [part.text]
+      : []
+  )).join('\n');
+}
+
+function debugRuntimeTiming(event: {
+  turnRunId: string;
+  retrievalRunId?: string;
+  stage: 'browser' | 'controller' | 'main_agent';
+  round: number;
+  durationMs: number;
+  status: string;
+  parallel?: boolean;
+  providerRetries?: number;
+}): void {
+  debugLog(`[runtime-timing] ${JSON.stringify({
+    at: new Date().toISOString(),
+    ...event,
+  })}`);
+}
+
+function llmRetryCount(llm: LlmClient): number {
+  return typeof llm.retryCount === 'number' && Number.isFinite(llm.retryCount)
+    ? llm.retryCount
+    : 0;
 }
 
 /**

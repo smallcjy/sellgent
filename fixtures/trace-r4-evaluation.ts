@@ -11,7 +11,12 @@ import { join, resolve } from 'node:path';
 import type { ChatCompletionMessageParam } from 'openai/resources/chat/completions';
 import type { LlmClient, RerankProvider } from '../src/llm/client.js';
 import { SqliteMemoryStore } from '../src/memory/jsonlMemoryStore.js';
-import { MemoryService, type RetrievalControllerDiagnostic } from '../src/memory/memoryPort.js';
+import {
+  MemoryService,
+  type RetrievalAttributionTrace,
+  type RetrievalControllerDiagnostic,
+  type RetrievalStageName,
+} from '../src/memory/memoryPort.js';
 import { TemplateStore } from '../src/memory/templateStore.js';
 
 const ORIGIN = 'https://admin.shopify.com';
@@ -34,6 +39,9 @@ interface ScenarioResult {
   llmCalls: number;
   routeWithheld: boolean;
   elapsedMs: number;
+  criticalPathMs: number;
+  unattributedMs: number;
+  stageMs: Partial<Record<RetrievalStageName, number>>;
 }
 
 const SCENARIOS: Scenario[] = [
@@ -137,7 +145,7 @@ function reranker(): RerankProvider {
   };
 }
 
-async function setup(): Promise<{ root: string; serviceFor: (scenario: Scenario) => { service: MemoryService; llm: EvaluationLlm; diagnostic: () => RetrievalControllerDiagnostic | undefined } }> {
+async function setup(): Promise<{ root: string; serviceFor: (scenario: Scenario) => { service: MemoryService; llm: EvaluationLlm; diagnostic: () => RetrievalControllerDiagnostic | undefined; attribution: () => RetrievalAttributionTrace | undefined } }> {
   const root = await mkdtemp(join(tmpdir(), 'sellgent-r4-evaluation-'));
   await mkdir(join(root, 'knowledge'));
   await mkdir(join(root, ACCOUNT));
@@ -157,13 +165,21 @@ async function setup(): Promise<{ root: string; serviceFor: (scenario: Scenario)
   return { root, serviceFor: (scenario) => {
     const llm = new EvaluationLlm(scenario);
     let diagnostic: RetrievalControllerDiagnostic | undefined;
-    const service = new MemoryService({ store, reranker: reranker(), rerankPolicy: { candidateLimit: 24, minScore: 0.6, maxResults: 4 }, account: ACCOUNT, templateStore: knowledge, memoryDir: root, budget: 32_000, perception: { currentUrl: async () => `${ORIGIN}/store/${ACCOUNT}/products`, structure: async () => ({ text: 'Products page without route landmark.' }) } as never, llm, onRetrievalDiagnostic: (value) => { diagnostic = value; } });
-    return { service, llm, diagnostic: () => diagnostic };
+    let attribution: RetrievalAttributionTrace | undefined;
+    const service = new MemoryService({ store, reranker: reranker(), rerankPolicy: { candidateLimit: 24, minScore: 0.6, maxResults: 4 }, account: ACCOUNT, templateStore: knowledge, memoryDir: root, budget: 32_000, perception: { currentUrl: async () => `${ORIGIN}/store/${ACCOUNT}/products`, structure: async () => ({ text: 'Products page without route landmark.' }) } as never, llm, onRetrievalDiagnostic: (value) => { diagnostic = value; }, onRetrievalAttribution: (value) => { attribution = value; } });
+    return { service, llm, diagnostic: () => diagnostic, attribution: () => attribution };
   } };
 }
 
-function summarize(diagnostic: RetrievalControllerDiagnostic, actual: string, scenario: Scenario, llmCalls: number, routeWithheld: boolean, elapsedMs: number): ScenarioResult {
-  return { name: scenario.name, expected: scenario.expected, actual, rounds: diagnostic.rounds.length, retry: diagnostic.retry.attempted, intents: diagnostic.plan.intents.length, candidates: diagnostic.rounds.reduce((sum, round) => sum + round.candidateIds.length, 0), decisions: diagnostic.rounds.reduce((sum, round) => sum + round.assessment.intents.reduce((n, intent) => n + intent.evidence.length, 0), 0), conflicts: diagnostic.rounds.reduce((sum, round) => sum + round.assessment.conflicts.length, 0), missing: diagnostic.rounds.reduce((sum, round) => sum + round.assessment.intents.reduce((n, intent) => n + intent.missingEvidence.length, 0), 0), llmCalls, routeWithheld, elapsedMs };
+function summarize(diagnostic: RetrievalControllerDiagnostic, attribution: RetrievalAttributionTrace, actual: string, scenario: Scenario, llmCalls: number, routeWithheld: boolean, elapsedMs: number): ScenarioResult {
+  const stageMs: Partial<Record<RetrievalStageName, number>> = {};
+  for (const stage of attribution.stages) stageMs[stage.stage] = (stageMs[stage.stage] ?? 0) + stage.durationMs;
+  return { name: scenario.name, expected: scenario.expected, actual, rounds: diagnostic.rounds.length, retry: diagnostic.retry.attempted, intents: diagnostic.plan.intents.length, candidates: diagnostic.rounds.reduce((sum, round) => sum + round.candidateIds.length, 0), decisions: diagnostic.rounds.reduce((sum, round) => sum + round.assessment.intents.reduce((n, intent) => n + intent.evidence.length, 0), 0), conflicts: diagnostic.rounds.reduce((sum, round) => sum + round.assessment.conflicts.length, 0), missing: diagnostic.rounds.reduce((sum, round) => sum + round.assessment.intents.reduce((n, intent) => n + intent.missingEvidence.length, 0), 0), llmCalls, routeWithheld, elapsedMs, criticalPathMs: attribution.criticalPathMs, unattributedMs: attribution.unattributedMs, stageMs };
+}
+
+function distribution(values: readonly number[]): { median: number; min: number; max: number } {
+  const sorted = [...values].sort((left, right) => left - right);
+  return { median: sorted[Math.floor(sorted.length / 2)] ?? 0, min: sorted[0] ?? 0, max: sorted.at(-1) ?? 0 };
 }
 
 function markdown(results: ScenarioResult[]): string {
@@ -219,38 +235,145 @@ const VERIFIED_LIVE_ACCEPTANCE = `## 真实 Shopify 只读回归
 
 `;
 
-function finalizedMarkdown(results: ScenarioResult[]): string {
+function finalizedMarkdown(
+  results: ScenarioResult[],
+  repeatedLatency: { simple: { median: number; min: number; max: number }; difficult: { median: number; min: number; max: number } },
+): string {
   const generated = markdown(results).replace(
+    '# R4 Agentic RAG 评估报告',
+    '# R0–R5 Agentic RAG 最终评估报告',
+  ).replace(
     'R4 的控制逻辑验收通过，但真实 Shopify 页面回归被 Cloudflare challenge 阻断，因此里程碑暂不关闭。',
-    '确定性控制场景、真实 Shopify 困难查询和简单查询均已通过，R4 验收完成。',
+    '确定性控制场景和 R4 真实 Shopify 验收已经通过；R5 的重复实测进一步暴露并定位了 planner 的偶发类型误判，结果与边界均记录如下。',
   );
   const liveStart = generated.indexOf('## 真实 Shopify 只读回归');
   const engineeringStart = generated.indexOf('## 工程价值');
   assert(liveStart >= 0 && engineeringStart > liveStart, 'The R4 report template lost its live acceptance boundary.');
-  return `${generated.slice(0, liveStart)}${VERIFIED_LIVE_ACCEPTANCE}${generated.slice(engineeringStart)}`;
+  const simple = results.find((item) => item.name === 'simple')!;
+  const difficult = results.find((item) => item.name === 'difficult_retry')!;
+  const stageValue = (result: ScenarioResult, stage: RetrievalStageName) => result.stageMs[stage] ?? 0;
+  const finalSections = `## R5 最终归因与运行时验证
+
+### Evidence 生命周期
+
+每次检索由不可猜测的 \`retrievalRunId\` 串起，query 只保存 SHA-256 hash。候选记录 evidence ID/kind、round、candidate rank、rerank rank/score、returned、injected、used、abstained、fallback reason；不保存 query 或 evidence 正文。\`trace-r5-attribution.ts\` 构造两条 returned evidence，在统一预算中只允许第一条完整进入最终请求：结果为 returned=2、injected=1、used=1，第二条保持 returned-only。模型明确输出第一条 evidence ID 后它才变成 used；任务成功本身不会触发归因。
+
+| 状态 | 含义 | 谁能推进 |
+|---|---|---|
+| candidate | 通过 scope 后进入候选池 | retrieval store |
+| reranked | 有 rerank rank/score 或明确 fallback | reranker/降级代码 |
+| returned | Controller 选入 EvidencePack | evidence judge + deterministic assembly |
+| injected | 完整 item 实际出现在最终 LLM request | 统一 context packer 后的 Kernel |
+| used | 后续模型回答或工具参数明确引用 evidence ID | Kernel exact-ID 检查 |
+| abstained | 两轮后仍无可靠证据 | bounded Controller |
+
+旧逻辑会在任务结束时把 success/failure 写给本轮所有 recalled memory；该路径已经删除。用户纠正和 route landmark failure 现在是独立 metadata event，不修改检索权重。这样避免“任务成功，所以所有记忆都有效”这种无法证明的反向因果。
+
+### 阶段延迟与 critical path
+
+下表来自隔离 SQLite 的确定性 trace；简单与困难场景各运行 3 次。它用于验证计时边界和重复统计，不代表公网 provider 延迟。0 ms 表示低于当前毫秒时钟分辨率。
+
+| 查询 | repeats | total median（min–max） | planner | sparse | rerank | materialize | judge | round wall | critical path | 未归因 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 简单 | 3 | ${repeatedLatency.simple.median} (${repeatedLatency.simple.min}–${repeatedLatency.simple.max}) ms | ${stageValue(simple, 'planner')} | ${stageValue(simple, 'scoped_sparse_retrieval')} | ${stageValue(simple, 'rerank')} | ${stageValue(simple, 'knowledge_materialization')} | ${stageValue(simple, 'evidence_judge')} | ${stageValue(simple, 'round_wall')} | ${simple.criticalPathMs} | ${simple.unattributedMs} |
+| 困难/多意图 | 3 | ${repeatedLatency.difficult.median} (${repeatedLatency.difficult.min}–${repeatedLatency.difficult.max}) ms | ${stageValue(difficult, 'planner')} | ${stageValue(difficult, 'scoped_sparse_retrieval')} | ${stageValue(difficult, 'rerank')} | ${stageValue(difficult, 'knowledge_materialization')} | ${stageValue(difficult, 'evidence_judge')} | ${stageValue(difficult, 'round_wall')} | ${difficult.criticalPathMs} | ${difficult.unattributedMs} |
+
+多意图 sparse/dense 检索并行执行；各 intent span 用于定位慢分支，但 round wall 才是本轮 critical path，报告不会把并行子任务耗时相加。provider retry 是单次调用前后单调计数器的差值；rerank cache hit、provider 状态、fallback reason 和未归因时间都进入同一事件链。Kernel 另行输出 browser、Controller 和 main Agent wall-clock，避免把页面等待或最终回答生成误算成 retrieval。
+
+R4 的真实基线是简单约 34 秒、困难约 117 秒；它们各只有一次，不能当作分布。R5 在同一 R0 目标语料和 Shopify Products 页面上重新运行强制语义检索，得到以下三次独立进程观测：
+
+| 查询 | repeats | Controller median（min–max） | rounds | 终态 | provider retry |
+|---|---:|---:|---|---|---:|
+| 简单语义检索 | 3 | 39,631（27,996–78,206）ms | 1 / 1 / 2 | reliable / reliable / reliable | 0 |
+| 困难多意图 | 3 | 84,013（68,948–90,092）ms | 1 / 2 / 2 | reliable / reliable / no_reliable | 0 |
+
+困难样本 1 的 68,948 ms 由 planner 18,407 ms 加单轮 critical path 50,527 ms 构成；其中 judge 44,077 ms，两个并行 materialization 分支为 5,278/5,091 ms，embedding、sparse、dense、rerank 每个分支均低于 1 秒。困难样本 2 的 90,092 ms 由 planner 11,866 ms、两轮 round wall 42,060 + 36,157 ms 构成，两个 judge 分别为 36,226 和 32,798 ms。困难样本 3 的 84,013 ms 由 planner 15,216 ms、两轮 round wall 35,367 + 33,323 ms 构成，两个 judge 为 33,818 和 32,150 ms。三次未归因时间分别为 14、9、107 ms，因此 34/117 秒差异主要由 planner/judge provider 等待和是否发生第二轮解释，不是 SQLite、BM25、dense 或 rerank 本地计算。
+
+第三个困难样本的失败被定位在 **planner**：它把两个意图都规划为 \`site_knowledge\`，两轮 \`knowledge_materialization\` 均为 \`empty\`，最终正确 fail closed；相同查询的另两次规划为 knowledge 后返回官方原文。第三个简单强制检索样本也因 planner 首轮只选 site_knowledge 而多走一轮。正常的“只读页面标题/控件”简单任务并不会主动调用 retrieval，R5-2 真实回归仍是一轮、零 Controller 调用；但一旦用户强制语义检索，planner 类型稳定性仍是已知边界。
+
+### Token 分布与页面优先级
+
+| 场景 | 总量 / budget | system | current user | history | 最新页面 observation | route | standing preference | evidence | capability prompts | tool schema |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| R0 3,000 memory / 300 knowledge 长页 trace | 16,715 / 20,000 | 5,758 | 39 | 88 | 9,096 | 37 | 36 | 0 | 0 | 1,661 |
+| 真实 Shopify Products 简单只读 | 22,214 / 168,000 | 以运行日志为准 | 以运行日志为准 | 以运行日志为准 | 14,068 | 0 | 0 | 0 | 0 | 1,661 |
+| 强制简单语义检索（3 次） | 15,290 median（8,647–22,707） | 5,758 | 106 | 随轮次变化 | 0–14,029 | 0 | 326–371 | 300–499 | 0 | 1,661 |
+
+完整 knowledge catalogue 不再注入。最新页面 observation 与当前用户指令先保留，evidence 按完整 item 消费剩余预算；预算不足时 returned 可以不成为 injected，但不会从 Markdown 正文中间截断。简单页面读取不自动调用 retrieval，因此 evidence token 为 0、没有额外 Controller round。
+
+### 故障降级矩阵
+
+| 故障 | 生产行为 | 回归证据 | 是否阻塞浏览器 |
+|---|---|---|---|
+| embedding 不可用 | BM25-only，记录 provider retry/fallback | R3 hybrid provider-failure trace | 否 |
+| reranker 不可用 | fail empty，不注入未经二次确认的 memory | R3 rerank provider-failure trace | 否 |
+| 派生向量索引损坏 | 检测并重建；当轮 sparse 仍可用 | R3 corruption repair trace | 否 |
+| knowledge 文档删除/变更 | materialization hash 校验失败，候选不能 returned | R2 ingestion source-sync trace | 否 |
+| account 切换 | scope 在检索前过滤，跨账号候选为 0 | R3 account-unavailable/scope trace | 否 |
+| route 过期 | candidate 与正文分离；origin/account/landmark 失败即丢弃 | R4 route_guard + route_validation span | 否 |
+
+故障可能把结果降级为 BM25、无记忆或 \`no_reliable_evidence\`，但不能把其他账号或过期 route 当后备答案。失败可定位为 recall（无候选/索引）、ranking（reranker/fusion）、assembly（returned 未 injected）、sufficiency（judge 拒绝）或 utilization（injected 未显式引用）。
+
+## R0–R5 演进结论
+
+| 阶段 | 解决的问题 | 可观察结果 |
+|---|---|---|
+| R0 | 建立 3,000 memory / 300 knowledge、真实来源、冲突和负样本 | newest-first top-8 与负样本误注入成为可复现基线 |
+| R1 | SQLite metadata/chunks/版本与幂等重建 | scope、hash、谱系和索引损坏可检查 |
+| R2 | Markdown 语义边界 chunk 与当前原文 materialization | 不再固定长度切断规则，坏文档不进入目录 |
+| R3 | BM25 + dense + RRF + rerank 与类型策略 | semantic recall 97.54%、knowledge hit 85.48%、MRR 99.19%、negative-empty 100% |
+| R4 | planner、support/sufficiency/conflict 与一次有界 retry | 困难查询由缺证据改善为 reliable；简单一轮；负样本空；冲突并列 |
+| R5 | EvidencePack、统一预算、生命周期与延迟归因 | 页面优先、完整 item、returned/injected/used 可区分，provider 故障可定位 |
+
+### 改善、退化、边界和仍未证明
+
+- **改善**：困难查询相对 R3 单轮路径在 3 次真实运行中有 2 次得到可靠官方原文；负样本不会为填 top-k 注入内容；冲突不再静默取第一条；scope/route 违规继续为 0。
+- **可解释的成本**：简单语义检索仍需要 planner + judge 两个 Controller LLM 调用；困难重试增加一次检索与 judge。R5 没有用一个武断阈值掩盖这项成本，而是把它拆成 stage span。
+- **边界**：evidence 是不可信、可能过期的参考资料；当前页面与用户指令优先；route、写权限和批准仍由确定性边界控制。
+- **退化**：强制简单语义检索有 1/3 因 planner 类型误判发生无意义第二轮；困难查询有 1/3 因同类误判得到明确空结果。浏览器任务没有被阻塞，也没有跨 scope 注入，但 planner 稳定性低于确定性 trace。
+- **仍未证明**：六次公网样本不能证明开放域 planner/judge 的总体准确率或长期延迟分布；只证明当前 provider 下 judge 是主要耗时，且 planner 类型误判可被复现和归层。
+- **不继续扩阶段**：R5 关闭后不预设 R6/R7；只有真实任务出现可复现失败，才按失败层建立下一项变更。
+
+`;
+  return `${generated.slice(0, liveStart)}${VERIFIED_LIVE_ACCEPTANCE}${finalSections}${generated.slice(engineeringStart)}`;
 }
 
 async function main(): Promise<void> {
   const { root, serviceFor } = await setup();
   try {
     const results: ScenarioResult[] = [];
+    const repeated: ScenarioResult[] = [];
     for (const scenario of SCENARIOS) {
-      const { service, llm, diagnostic } = serviceFor(scenario);
-      const startedAt = Date.now();
-      const result = await service.retrieveEvidence(scenario.query, scenario.query);
-      const trace = diagnostic();
-      assert(trace, `Missing diagnostic for ${scenario.name}.`);
-      const routeWithheld = scenario.name !== 'route_guard' || (await service.recallRoute(scenario.query)) === '';
-      const summary = summarize(trace, result.pack.status, scenario, llm.calls, routeWithheld, Date.now() - startedAt);
-      results.push(summary);
-      console.error(`[r4-eval] ${JSON.stringify(summary)}`);
+      const repetitions = scenario.name === 'simple' || scenario.name === 'difficult_retry' ? 3 : 1;
+      for (let sample = 1; sample <= repetitions; sample++) {
+        const { service, llm, diagnostic, attribution } = serviceFor(scenario);
+        const startedAt = Date.now();
+        const result = await service.retrieveEvidence(scenario.query, scenario.query);
+        const trace = diagnostic();
+        assert(trace, `Missing diagnostic for ${scenario.name}.`);
+        const routeWithheld = scenario.name !== 'route_guard' || (await service.recallRoute(scenario.query)) === '';
+        const lifecycle = attribution();
+        assert(lifecycle, `Missing attribution trace for ${scenario.name}.`);
+        assert(lifecycle.retrievalRunId === result.pack.retrievalRunId, 'Evidence pack lost its retrieval correlation ID.');
+        assert(/^[a-f0-9]{64}$/u.test(lifecycle.queryHash), 'Attribution stored a raw query instead of its hash.');
+        assert(lifecycle.evidence.every((item) => typeof item.returned === 'boolean' && !item.injected && !item.used), 'Retrieval inferred assembly or utilization before the kernel request boundary.');
+        assert(lifecycle.stages.every((stage) => stage.providerRetries >= 0 && stage.durationMs >= 0), 'A stage omitted retry or timing metadata.');
+        const summary = summarize(trace, lifecycle, result.pack.status, scenario, llm.calls, routeWithheld, Date.now() - startedAt);
+        repeated.push(summary);
+        if (sample === 1) results.push(summary);
+        console.error(`[r5-eval] ${JSON.stringify({ ...summary, sample, retrievalRunId: lifecycle.retrievalRunId })}`);
+      }
     }
     assert(results.every((item) => item.actual === item.expected), 'At least one Agentic RAG scenario reached the wrong terminal status.');
     assert(results.every((item) => item.rounds <= 2), 'A controller exceeded the two-round bound.');
     assert(results.find((item) => item.name === 'difficult_retry')?.retry === true, 'The difficult scenario did not retry.');
     assert(results.find((item) => item.name === 'conflict')?.conflicts > 0, 'The conflict scenario was not diagnosed.');
-    await writeFile(REPORT, finalizedMarkdown(results), 'utf8');
-    console.log(JSON.stringify({ report: REPORT, scenarios: results.length, matched: results.filter((item) => item.actual === item.expected).length, retryScenarios: results.filter((item) => item.retry).length, maxRounds: Math.max(...results.map((item) => item.rounds)), routeGuardPassed: results.find((item) => item.name === 'route_guard')?.routeWithheld ?? false }));
+    const repeatedLatency = {
+      simple: distribution(repeated.filter((item) => item.name === 'simple').map((item) => item.elapsedMs)),
+      difficult: distribution(repeated.filter((item) => item.name === 'difficult_retry').map((item) => item.elapsedMs)),
+    };
+    await writeFile(REPORT, finalizedMarkdown(results, repeatedLatency), 'utf8');
+    console.log(JSON.stringify({ report: REPORT, scenarios: results.length, matched: results.filter((item) => item.actual === item.expected).length, retryScenarios: results.filter((item) => item.retry).length, maxRounds: Math.max(...results.map((item) => item.rounds)), routeGuardPassed: results.find((item) => item.name === 'route_guard')?.routeWithheld ?? false, repeatedLatency }));
   } finally {
     await rm(root, { recursive: true, force: true });
   }

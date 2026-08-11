@@ -1,9 +1,11 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { LlmClient, RerankProvider, RerankResult } from '../llm/client.js';
 import type { Perception } from '../perception/perception.js';
 import type { FinishedRun, MemoryPort } from '../kernel/loop.js';
+import { debugLog } from '../logging/debug.js';
 import type { MemoryEntry, MemoryStore } from './memoryStore.js';
 import type {
+  DenseCandidate,
   DenseEmbeddingProvider,
   HybridCandidate,
   RerankCandidateDiagnostic,
@@ -59,6 +61,8 @@ export interface MemoryServiceDeps {
   onDebug?: (message: string) => void;
   /** Complete bounded-controller trace for real-run fixtures and evaluation. */
   onRetrievalDiagnostic?: (diagnostic: RetrievalControllerDiagnostic) => void;
+  /** Metadata-only lifecycle snapshots. Re-emitted when assembly/utilization advances. */
+  onRetrievalAttribution?: (trace: RetrievalAttributionTrace) => void;
   /**
    * Asks the user a short question. Required for route memory: a route is only
    * kept when they say so. Absent means routes are never offered — the run is
@@ -82,6 +86,10 @@ interface HybridSearchableStore {
     request: SparseRetrievalRequest,
     dense?: { contract: DenseEmbeddingProvider['contract']; vector: Float32Array },
   ): Promise<HybridCandidate[]>;
+  searchDense?(
+    request: SparseRetrievalRequest,
+    dense: { contract: DenseEmbeddingProvider['contract']; vector: Float32Array },
+  ): Promise<DenseCandidate[]>;
 }
 
 interface RerankDiagnosableStore {
@@ -115,6 +123,12 @@ interface TypedRetrieval {
   strategy: MemoryEntry[];
   knowledge: RetrievalCandidate[];
   route?: MemoryEntry;
+}
+
+interface AttributionContext {
+  trace: RetrievalAttributionTrace;
+  round: 1 | 2;
+  intentId: string;
 }
 
 type ControllerKind = RetrievalCandidate['kind'];
@@ -198,6 +212,59 @@ export interface RetrievalControllerDiagnostic {
   finalStatus: RetrievalOutcomeStatus;
 }
 
+export type RetrievalStageName =
+  | 'planner'
+  | 'query_embedding'
+  | 'scoped_sparse_retrieval'
+  | 'scoped_dense_retrieval'
+  | 'rrf'
+  | 'rerank'
+  | 'knowledge_materialization'
+  | 'evidence_judge'
+  | 'route_validation'
+  | 'round_wall';
+
+export interface RetrievalStageSpan {
+  stage: RetrievalStageName;
+  round?: 1 | 2;
+  intentId?: string;
+  startedAt: string;
+  durationMs: number;
+  status: 'ok' | 'empty' | 'fallback' | 'error' | 'cache_hit';
+  providerRetries: number;
+  cacheHit: boolean;
+  fallbackReason?: string;
+}
+
+export interface RetrievalEvidenceAttribution {
+  evidenceId: string;
+  kind: ControllerKind;
+  retrievalRound: 1 | 2;
+  candidateRank?: number;
+  rerankRank?: number;
+  rerankScore?: number;
+  returned: boolean;
+  injected: boolean;
+  used: boolean;
+  abstained: boolean;
+  fallbackReason?: string;
+}
+
+export interface RetrievalAttributionTrace {
+  retrievalRunId: string;
+  queryHash: string;
+  startedAt: string;
+  durationMs: number;
+  criticalPathMs: number;
+  unattributedMs: number;
+  rounds: 1 | 2;
+  status: RetrievalOutcomeStatus | 'running';
+  abstained: boolean;
+  fallbackReason?: string;
+  stages: RetrievalStageSpan[];
+  evidence: RetrievalEvidenceAttribution[];
+}
+
 /**
  * A model-ready reference item. Its body is always materialized from the
  * current source; retrieval scaffolding, route paths, and storage handles do
@@ -237,6 +304,7 @@ export interface EvidenceConflictGroup {
 
 /** The only retrieval delivery contract visible to the kernel. */
 export interface EvidencePack {
+  retrievalRunId: string;
   status: RetrievalOutcomeStatus;
   rounds: 1 | 2;
   items: EvidenceItem[];
@@ -252,6 +320,7 @@ export interface RetrievalControllerResult {
 interface CachedRouteCandidate {
   queryHash: string;
   scopeKey: string;
+  retrievalRunId?: string;
   entry?: MemoryEntry;
 }
 
@@ -346,12 +415,8 @@ export class MemoryService implements MemoryPort {
   private readonly rerankCache = new Map<string, RerankCacheEntry>();
   /** The route is revalidated on each page, but its retrieval is cached by scope. */
   private lastRouteCandidate: CachedRouteCandidate | undefined;
-  /** IDs of memories recalled in the current turn. */
-  private lastRecalledIds: string[] = [];
-  /** ID of the route recalled in the current turn. */
-  private lastRecalledRouteId: string | undefined;
-  /** Name of the template invoked in the current turn. */
-  private lastInvokedTemplate: string | undefined;
+  /** Bounded live attribution traces; bodies and raw queries never enter them. */
+  private readonly attribution = new Map<string, RetrievalAttributionTrace>();
 
   constructor(private readonly deps: MemoryServiceDeps) {}
 
@@ -369,9 +434,6 @@ export class MemoryService implements MemoryPort {
     };
     const rendered = renderMemories([...retrieved.site, ...retrieved.strategy]);
 
-    // Track which memories were recalled so we can mark their outcome later
-    this.trackRecalled(rendered.ids);
-
     return rendered.text;
   }
 
@@ -381,19 +443,38 @@ export class MemoryService implements MemoryPort {
     task: string,
     signal?: AbortSignal,
   ): Promise<RetrievalControllerResult> {
+    const trace = this.beginAttribution(query);
     const url = await this.deps.perception.currentUrl(signal);
     const origin = originOf(url);
     if (!origin) {
+      this.finishAttribution(trace, 'no_reliable_evidence', 1, 'origin_unavailable');
       return {
-        pack: emptyEvidencePack(),
+        pack: emptyEvidencePack(trace.retrievalRunId),
         knowledgeNames: [],
       };
     }
 
     const scope = retrievalScope(origin, this.deps.account);
-    const plan = await this.planRetrieval(query, signal);
-    const firstEvidence = await this.retrieveControllerRound(plan, scope, 1, signal);
-    const firstAssessment = await this.assessEvidence(query, plan, firstEvidence, true, signal);
+    const plannerStarted = Date.now();
+    const plannerRetriesBefore = providerRetryCount(this.deps.llm);
+    const planned = await this.planRetrieval(query, signal);
+    const plan = planned.plan;
+    this.addStage(trace, 'planner', plannerStarted, planned.fallbackReason ? 'fallback' : 'ok', {
+      providerRetries: providerRetryCount(this.deps.llm) - plannerRetriesBefore,
+      ...(planned.fallbackReason ? { fallbackReason: planned.fallbackReason } : {}),
+    });
+    const firstRoundStarted = Date.now();
+    const firstEvidence = await this.retrieveControllerRound(plan, scope, 1, signal, trace);
+    const firstJudgeStarted = Date.now();
+    const firstJudgeRetriesBefore = providerRetryCount(this.deps.llm);
+    const firstJudged = await this.assessEvidence(query, plan, firstEvidence, true, signal);
+    const firstAssessment = firstJudged.assessment;
+    this.addStage(trace, 'evidence_judge', firstJudgeStarted, firstJudged.fallbackReason ? 'fallback' : 'ok', {
+      round: 1,
+      providerRetries: providerRetryCount(this.deps.llm) - firstJudgeRetriesBefore,
+      ...(firstJudged.fallbackReason ? { fallbackReason: firstJudged.fallbackReason } : {}),
+    });
+    this.addStage(trace, 'round_wall', firstRoundStarted, 'ok', { round: 1 });
     const diagnostics: ControllerRoundDiagnostic[] = [{
       round: 1,
       queries: diagnosticQueries(plan),
@@ -420,9 +501,19 @@ export class MemoryService implements MemoryPort {
     if (retryPlan && materiallyDifferentPlan(plan, retryPlan)) {
       retryAttempted = true;
       rounds = MAX_CONTROLLER_ROUNDS;
-      const secondEvidence = await this.retrieveControllerRound(retryPlan, scope, 2, signal);
+      const secondRoundStarted = Date.now();
+      const secondEvidence = await this.retrieveControllerRound(retryPlan, scope, 2, signal, trace);
       finalEvidence = mergeControllerEvidence([...firstEvidence, ...secondEvidence]);
-      finalAssessment = await this.assessEvidence(query, plan, finalEvidence, false, signal);
+      const secondJudgeStarted = Date.now();
+      const secondJudgeRetriesBefore = providerRetryCount(this.deps.llm);
+      const secondJudged = await this.assessEvidence(query, plan, finalEvidence, false, signal);
+      finalAssessment = secondJudged.assessment;
+      this.addStage(trace, 'evidence_judge', secondJudgeStarted, secondJudged.fallbackReason ? 'fallback' : 'ok', {
+        round: 2,
+        providerRetries: providerRetryCount(this.deps.llm) - secondJudgeRetriesBefore,
+        ...(secondJudged.fallbackReason ? { fallbackReason: secondJudged.fallbackReason } : {}),
+      });
+      this.addStage(trace, 'round_wall', secondRoundStarted, 'ok', { round: 2 });
       diagnostics.push({
         round: 2,
         queries: diagnosticQueries(retryPlan),
@@ -436,19 +527,17 @@ export class MemoryService implements MemoryPort {
     const status = outcomeStatus(finalAssessment);
     const selectedIds = selectedEvidenceIds(finalAssessment, status);
     const selected = finalEvidence.filter((item) => selectedIds.has(item.evidenceId));
-    const pack = buildEvidencePack(selected, finalAssessment.conflicts, status, rounds);
+    const pack = buildEvidencePack(trace.retrievalRunId, selected, finalAssessment.conflicts, status, rounds);
     const route = selected.find((item) => item.kind === 'route')?.memory;
     const searchedRoute = diagnostics.some((round) => round.queries.some((item) => item.kinds.includes('route')));
     if (searchedRoute) {
       this.lastRouteCandidate = {
         queryHash: sha256(task),
         scopeKey: retrievalScopeKey(scope),
+        retrievalRunId: trace.retrievalRunId,
         ...(route ? { entry: route } : {}),
       };
     }
-    this.trackRecalled(selected.flatMap((item) => (
-      item.memory && item.kind !== 'route' ? [item.memory.id] : []
-    )));
     const knowledgeNames = uniqueStrings(selected.flatMap((item) => (
       item.kind === 'knowledge' ? [evidenceName(item)] : []
     )));
@@ -459,15 +548,26 @@ export class MemoryService implements MemoryPort {
       retry: { attempted: retryAttempted, reason: retryReason || 'no materially different retry was proposed' },
       finalStatus: status,
     };
+    this.markReturned(trace, pack);
+    this.finishAttribution(
+      trace,
+      status,
+      rounds,
+      status === 'no_reliable_evidence'
+        ? 'evidence_insufficient_after_bounded_retrieval'
+        : undefined,
+    );
     this.deps.onRetrievalDiagnostic?.(diagnostic);
-    this.deps.onDebug?.(renderControllerDebug(diagnostic));
     return {
       pack,
       knowledgeNames,
     };
   }
 
-  private async planRetrieval(query: string, signal?: AbortSignal): Promise<RetrievalPlan> {
+  private async planRetrieval(
+    query: string,
+    signal?: AbortSignal,
+  ): Promise<{ plan: RetrievalPlan; fallbackReason?: string }> {
     try {
       const response = await this.deps.llm.chat(
         [
@@ -477,9 +577,12 @@ export class MemoryService implements MemoryPort {
         [],
         { ...(signal ? { signal } : {}) },
       );
-      return parseRetrievalPlan(response.text ?? '', query) ?? identityPlan(query);
+      const parsed = parseRetrievalPlan(response.text ?? '', query);
+      return parsed
+        ? { plan: parsed }
+        : { plan: identityPlan(query), fallbackReason: 'planner_output_invalid_identity_fallback' };
     } catch {
-      return identityPlan(query);
+      return { plan: identityPlan(query), fallbackReason: 'planner_unavailable_identity_fallback' };
     }
   }
 
@@ -488,12 +591,30 @@ export class MemoryService implements MemoryPort {
     scope: SparseRetrievalRequest['scope'],
     round: 1 | 2,
     signal?: AbortSignal,
+    trace?: RetrievalAttributionTrace,
   ): Promise<ControllerEvidence[]> {
     const totalBudget = this.deps.rerankPolicy?.candidateLimit ?? 32;
     const perIntentBudget = Math.max(1, Math.floor(totalBudget / Math.max(1, plan.intents.length)));
     const groups = await Promise.all(plan.intents.map(async (intent) => {
-      const retrieved = await this.retrieveTyped(intent.query, scope, intent.kinds, signal, perIntentBudget);
+      const attribution = trace ? { trace, round, intentId: intent.intentId } : undefined;
+      const retrieved = await this.retrieveTyped(intent.query, scope, intent.kinds, signal, perIntentBudget, attribution, true);
+      const materializationStarted = Date.now();
       const knowledge = await this.materializeKnowledgeChunks(retrieved.knowledge);
+      if (trace) {
+        this.addStage(
+          trace,
+          'knowledge_materialization',
+          materializationStarted,
+          retrieved.knowledge.length > 0 && knowledge.length === 0 ? 'fallback' : knowledge.length > 0 ? 'ok' : 'empty',
+          {
+            round,
+            intentId: intent.intentId,
+            ...(retrieved.knowledge.length > knowledge.length
+              ? { fallbackReason: 'knowledge_source_missing_or_content_hash_changed' }
+              : {}),
+          },
+        );
+      }
       const memoryItems = [...retrieved.site, ...retrieved.strategy].map((entry) => memoryEvidence(entry, intent.intentId, round));
       const knowledgeItems = knowledge.map((chunk) => knowledgeEvidence(chunk, intent.intentId, round));
       const routeItems = retrieved.route ? [routeEvidence(retrieved.route, intent.intentId, round)] : [];
@@ -508,7 +629,7 @@ export class MemoryService implements MemoryPort {
     evidence: ControllerEvidence[],
     allowRetry: boolean,
     signal?: AbortSignal,
-  ): Promise<EvidenceAssessment> {
+  ): Promise<{ assessment: EvidenceAssessment; fallbackReason?: string }> {
     try {
       const response = await this.deps.llm.chat(
         [
@@ -526,12 +647,18 @@ export class MemoryService implements MemoryPort {
         [],
         { ...(signal ? { signal } : {}) },
       );
-      return addExplicitNegationConflicts(
-        parseEvidenceAssessment(response.text ?? '', originalNeed, plan, evidence, allowRetry),
-        evidence,
-      );
+      const parsed = parseEvidenceAssessment(response.text ?? '', originalNeed, plan, evidence, allowRetry);
+      return parsed
+        ? { assessment: addExplicitNegationConflicts(parsed, evidence) }
+        : {
+            assessment: addExplicitNegationConflicts(unavailableAssessment(plan, evidence), evidence),
+            fallbackReason: 'judge_output_invalid_fail_closed',
+          };
     } catch {
-      return addExplicitNegationConflicts(unavailableAssessment(plan, evidence), evidence);
+      return {
+        assessment: addExplicitNegationConflicts(unavailableAssessment(plan, evidence), evidence),
+        fallbackReason: 'judge_unavailable_fail_closed',
+      };
     }
   }
 
@@ -563,29 +690,32 @@ export class MemoryService implements MemoryPort {
     kinds: readonly RetrievalCandidate['kind'][],
     signal?: AbortSignal,
     candidateLimit = this.deps.rerankPolicy?.candidateLimit ?? 32,
+    attribution?: AttributionContext,
+    judgeWillValidate = false,
   ): Promise<TypedRetrieval> {
     if (!this.deps.store.searchSparse) return { site: [], strategy: [], knowledge: [] };
     const retrievalStartedAt = Date.now();
     this.startDenseIndex();
     const poolLimits = typePoolLimits(candidateLimit, kinds);
-    const dense = await this.queryDenseVector(query, signal);
+    const dense = await this.queryDenseVector(query, signal, attribution);
     const groups = await Promise.all(
       kinds.map(async (kind) => {
         const request: SparseRetrievalRequest = { query, scope, kinds: [kind], limit: poolLimits[kind] ?? 1 };
-        return this.searchCandidates(request, dense);
+        return this.searchCandidates(request, dense, attribution);
       }),
     );
     const candidates = groups.flat();
     const retrievalDurationMs = Date.now() - retrievalStartedAt;
-    const ranked = await this.rerankCandidates(query, scope, candidates, retrievalDurationMs, signal);
+    const ranked = await this.rerankCandidates(query, scope, candidates, retrievalDurationMs, signal, attribution, judgeWillValidate);
     const decisions = selectTypedCandidates(
       candidates,
       ranked.scores,
-      this.deps.rerankPolicy?.minScore,
+      judgeWillValidate ? undefined : this.deps.rerankPolicy?.minScore,
       this.deps.rerankPolicy?.maxResults ?? 4,
       ranked.status === 'reranker_unavailable',
     );
     this.recordTypedRerankDiagnostic(query, candidates, decisions, ranked, retrievalDurationMs);
+    if (attribution) this.recordCandidates(attribution, candidates, decisions, ranked);
 
     const selected = decisions.filter((item) => item.decision === 'selected').map((item) => item.candidate);
     const site = selected.flatMap((candidate) => candidate.kind === 'site_knowledge' && candidate.memory ? [candidate.memory] : []);
@@ -595,14 +725,42 @@ export class MemoryService implements MemoryPort {
     return { site, strategy, knowledge, ...(route ? { route } : {}) };
   }
 
-  private async queryDenseVector(query: string, signal?: AbortSignal): Promise<{ contract: DenseEmbeddingProvider['contract']; vector: Float32Array } | undefined> {
+  private async queryDenseVector(
+    query: string,
+    signal?: AbortSignal,
+    attribution?: AttributionContext,
+  ): Promise<{ contract: DenseEmbeddingProvider['contract']; vector: Float32Array } | undefined> {
     const provider = this.deps.embedding;
-    if (this.denseIndexState !== 'ready' || !provider || !this.deps.store.searchHybrid) return undefined;
+    if (this.denseIndexState !== 'ready' || !provider || !this.deps.store.searchHybrid) {
+      if (attribution && provider) {
+        this.addStage(attribution.trace, 'query_embedding', Date.now(), 'fallback', {
+          round: attribution.round,
+          intentId: attribution.intentId,
+          fallbackReason: this.denseIndexState === 'error'
+            ? 'dense_index_unavailable_bm25_fallback'
+            : 'dense_index_not_ready_bm25_fallback',
+        });
+      }
+      return undefined;
+    }
+    const startedAt = Date.now();
+    const retriesBefore = providerRetryCount(provider);
     try {
       const vector = await provider.embedQuery(query, signal);
       if (!vector) throw new Error('Embedding query response was invalid.');
+      this.addStage(attribution?.trace, 'query_embedding', startedAt, 'ok', {
+        round: attribution?.round,
+        intentId: attribution?.intentId,
+        providerRetries: Math.max(0, providerRetryCount(provider) - retriesBefore),
+      });
       return { contract: provider.contract, vector };
     } catch {
+      this.addStage(attribution?.trace, 'query_embedding', startedAt, 'fallback', {
+        round: attribution?.round,
+        intentId: attribution?.intentId,
+        providerRetries: Math.max(0, providerRetryCount(provider) - retriesBefore),
+        fallbackReason: 'embedding_unavailable_bm25_fallback',
+      });
       this.deps.onDebug?.('dense query unavailable; BM25-only retrieval continues');
       return undefined;
     }
@@ -611,11 +769,53 @@ export class MemoryService implements MemoryPort {
   private async searchCandidates(
     request: SparseRetrievalRequest,
     dense: { contract: DenseEmbeddingProvider['contract']; vector: Float32Array } | undefined,
+    attribution?: AttributionContext,
   ): Promise<RetrievalCandidate[]> {
     const sparse = this.deps.store.searchSparse!;
     const hybrid = this.deps.store.searchHybrid;
-    if (!dense || !hybrid) return sparse.call(this.deps.store, request);
-    return hybrid.call(this.deps.store, request, dense);
+    if (!dense || !hybrid) {
+      const startedAt = Date.now();
+      const result = await sparse.call(this.deps.store, request);
+      this.addStage(attribution?.trace, 'scoped_sparse_retrieval', startedAt, result.length > 0 ? 'ok' : 'empty', {
+        round: attribution?.round,
+        intentId: attribution?.intentId,
+      });
+      return result;
+    }
+    const denseSearch = this.deps.store.searchDense;
+    if (!denseSearch) {
+      const startedAt = Date.now();
+      const result = await hybrid.call(this.deps.store, request, dense);
+      this.addStage(attribution?.trace, 'scoped_sparse_retrieval', startedAt, result.length > 0 ? 'ok' : 'empty', {
+        round: attribution?.round,
+        intentId: attribution?.intentId,
+        fallbackReason: 'combined_hybrid_store_timing',
+      });
+      return result;
+    }
+    const sparseStarted = Date.now();
+    const sparsePromise = sparse.call(this.deps.store, request).then((result) => {
+      this.addStage(attribution?.trace, 'scoped_sparse_retrieval', sparseStarted, result.length > 0 ? 'ok' : 'empty', {
+        round: attribution?.round, intentId: attribution?.intentId,
+      });
+      return result;
+    });
+    const denseStarted = Date.now();
+    const densePromise = denseSearch.call(this.deps.store, request, dense).then((result) => {
+      this.addStage(attribution?.trace, 'scoped_dense_retrieval', denseStarted, result.length > 0 ? 'ok' : 'fallback', {
+        round: attribution?.round,
+        intentId: attribution?.intentId,
+        ...(result.length === 0 ? { fallbackReason: 'dense_empty_or_invalid_index_bm25_continues' } : {}),
+      });
+      return result;
+    });
+    const [lexical, semantic] = await Promise.all([sparsePromise, densePromise]);
+    const rrfStarted = Date.now();
+    const fused = fuseProfiledCandidates(lexical, semantic).slice(0, request.limit);
+    this.addStage(attribution?.trace, 'rrf', rrfStarted, fused.length > 0 ? 'ok' : 'empty', {
+      round: attribution?.round, intentId: attribution?.intentId,
+    });
+    return fused;
   }
 
   private async rerankCandidates(
@@ -624,10 +824,19 @@ export class MemoryService implements MemoryPort {
     candidates: RetrievalCandidate[],
     retrievalDurationMs: number,
     signal?: AbortSignal,
+    attribution?: AttributionContext,
+    rankingOnly = false,
   ): Promise<RankedCandidates> {
     const reranker = this.deps.reranker;
     const policy = this.deps.rerankPolicy;
-    if (!reranker || !policy) return { status: 'empty', scores: new Map(), cacheHit: false, rerankDurationMs: 0 };
+    if (!reranker || !policy) {
+      this.addStage(attribution?.trace, 'rerank', Date.now(), 'fallback', {
+        round: attribution?.round,
+        intentId: attribution?.intentId,
+        fallbackReason: 'reranker_not_configured_bm25_order',
+      });
+      return { status: 'empty', scores: new Map(), cacheHit: false, rerankDurationMs: 0 };
+    }
 
     const policyHash = sha256(JSON.stringify({ contract: reranker.contract, policy }));
     const queryHash = sha256(query);
@@ -635,17 +844,25 @@ export class MemoryService implements MemoryPort {
       queryHash,
       scope,
       policyHash,
+      rankingOnly,
       candidates: candidates.map((candidate) => [candidate.unitId, candidate.contentHash, candidate.indexHash]),
     }));
     const cached = this.rerankCache.get(cacheKey);
     if (cached) {
+      this.addStage(attribution?.trace, 'rerank', Date.now(), 'cache_hit', {
+        round: attribution?.round, intentId: attribution?.intentId, cacheHit: true,
+      });
       return { status: cached.status, scores: cached.scores, cacheHit: true, rerankDurationMs: 0 };
     }
 
     const startedAt = Date.now();
+    const retriesBefore = providerRetryCount(reranker);
     if (candidates.length === 0) {
       const entry: RerankCacheEntry = { status: 'empty', scores: new Map() };
       this.rememberRerank(cacheKey, entry);
+      this.addStage(attribution?.trace, 'rerank', startedAt, 'empty', {
+        round: attribution?.round, intentId: attribution?.intentId,
+      });
       return { status: entry.status, scores: entry.scores, cacheHit: false, rerankDurationMs: Date.now() - startedAt };
     }
 
@@ -656,16 +873,33 @@ export class MemoryService implements MemoryPort {
         signal,
       );
       const scores = rankScores(candidates, ranked);
-      const status = [...scores.values()].some((result) => result.score >= policy.minScore) ? 'selected' : 'empty';
+      // qwen relevance scores are relative within one request and explicitly
+      // not calibrated across requests. A Controller judge can therefore use
+      // rerank as ordering and make the support/abstention decision itself;
+      // proactive memory recall keeps the calibrated absolute floor.
+      const status = rankingOnly || [...scores.values()].some((result) => result.score >= policy.minScore)
+        ? 'selected'
+        : 'empty';
       const entry: RerankCacheEntry = {
         status,
         scores,
       };
       this.rememberRerank(cacheKey, entry);
+      this.addStage(attribution?.trace, 'rerank', startedAt, status === 'selected' ? 'ok' : 'empty', {
+        round: attribution?.round,
+        intentId: attribution?.intentId,
+        providerRetries: Math.max(0, providerRetryCount(reranker) - retriesBefore),
+      });
       return { status: entry.status, scores: entry.scores, cacheHit: false, rerankDurationMs: Date.now() - startedAt };
     } catch {
       const entry: RerankCacheEntry = { status: 'reranker_unavailable', scores: new Map() };
       this.rememberRerank(cacheKey, entry);
+      this.addStage(attribution?.trace, 'rerank', startedAt, 'fallback', {
+        round: attribution?.round,
+        intentId: attribution?.intentId,
+        providerRetries: Math.max(0, providerRetryCount(reranker) - retriesBefore),
+        fallbackReason: 'reranker_unavailable_no_memory_injection',
+      });
       this.deps.onDebug?.('rerank unavailable; memory injection skipped');
       return { status: entry.status, scores: entry.scores, cacheHit: false, rerankDurationMs: Date.now() - startedAt };
     }
@@ -710,6 +944,134 @@ export class MemoryService implements MemoryPort {
     });
   }
 
+  private beginAttribution(query: string): RetrievalAttributionTrace {
+    const trace: RetrievalAttributionTrace = {
+      retrievalRunId: randomUUID(),
+      queryHash: sha256(query),
+      startedAt: new Date().toISOString(),
+      durationMs: 0,
+      criticalPathMs: 0,
+      unattributedMs: 0,
+      rounds: 1,
+      status: 'running',
+      abstained: false,
+      stages: [],
+      evidence: [],
+    };
+    this.attribution.set(trace.retrievalRunId, trace);
+    while (this.attribution.size > 64) this.attribution.delete(this.attribution.keys().next().value!);
+    this.emitAttribution(trace);
+    return trace;
+  }
+
+  private addStage(
+    trace: RetrievalAttributionTrace | undefined,
+    stage: RetrievalStageName,
+    startedAt: number,
+    status: RetrievalStageSpan['status'],
+    details: Partial<Pick<RetrievalStageSpan, 'round' | 'intentId' | 'providerRetries' | 'cacheHit' | 'fallbackReason'>> = {},
+  ): void {
+    if (!trace) return;
+    trace.stages.push({
+      stage,
+      startedAt: new Date(startedAt).toISOString(),
+      durationMs: Math.max(0, Date.now() - startedAt),
+      status,
+      providerRetries: details.providerRetries ?? 0,
+      cacheHit: details.cacheHit ?? false,
+      ...(details.round !== undefined ? { round: details.round } : {}),
+      ...(details.intentId ? { intentId: details.intentId } : {}),
+      ...(details.fallbackReason ? { fallbackReason: details.fallbackReason } : {}),
+    });
+  }
+
+  private recordCandidates(
+    context: AttributionContext,
+    candidates: readonly RetrievalCandidate[],
+    decisions: readonly CandidateDecision[],
+    ranked: RankedCandidates,
+  ): void {
+    const decisionsById = new Map(decisions.map((item) => [item.candidate.unitId, item]));
+    for (const candidate of candidates) {
+      const decision = decisionsById.get(candidate.unitId);
+      const reranked = ranked.scores.get(candidate.unitId);
+      const evidenceId = evidenceIdForCandidate(candidate);
+      const existing = context.trace.evidence.find((item) => (
+        item.evidenceId === evidenceId && item.retrievalRound === context.round
+      ));
+      const value: RetrievalEvidenceAttribution = {
+        evidenceId,
+        kind: candidate.kind,
+        retrievalRound: context.round,
+        candidateRank: fusedOrder(candidate),
+        ...(reranked ? { rerankRank: reranked.rank, rerankScore: reranked.score } : {}),
+        returned: existing?.returned ?? false,
+        injected: existing?.injected ?? false,
+        used: existing?.used ?? false,
+        abstained: existing?.abstained ?? false,
+        ...(decision?.reason === 'reranker_unavailable'
+          ? { fallbackReason: 'reranker_unavailable_no_memory_injection' }
+          : {}),
+      };
+      if (existing) Object.assign(existing, value);
+      else context.trace.evidence.push(value);
+    }
+  }
+
+  private markReturned(trace: RetrievalAttributionTrace, pack: EvidencePack): void {
+    const returned = new Set([
+      ...pack.items.flatMap((item) => item.sourceEvidenceIds),
+      ...(pack.routeCandidate ? [pack.routeCandidate.evidenceId] : []),
+    ]);
+    for (const item of trace.evidence) item.returned = returned.has(item.evidenceId);
+  }
+
+  private finishAttribution(
+    trace: RetrievalAttributionTrace,
+    status: RetrievalOutcomeStatus,
+    rounds: 1 | 2,
+    fallbackReason?: string,
+  ): void {
+    trace.status = status;
+    trace.rounds = rounds;
+    trace.abstained = status === 'no_reliable_evidence';
+    if (fallbackReason) trace.fallbackReason = fallbackReason;
+    for (const item of trace.evidence) item.abstained = trace.abstained && !item.returned;
+    this.refreshAttributionTiming(trace);
+    this.emitAttribution(trace);
+  }
+
+  private refreshAttributionTiming(trace: RetrievalAttributionTrace): void {
+    trace.durationMs = Math.max(0, Date.now() - Date.parse(trace.startedAt));
+    trace.criticalPathMs = trace.stages
+      .filter((stage) => stage.stage === 'planner' || stage.stage === 'round_wall' || stage.stage === 'route_validation')
+      .reduce((sum, stage) => sum + stage.durationMs, 0);
+    trace.unattributedMs = Math.max(0, trace.durationMs - trace.criticalPathMs);
+  }
+
+  /** Kernel advances only evidence that actually crossed assembly/utilization. */
+  recordEvidenceLifecycle(
+    retrievalRunId: string,
+    phase: 'injected' | 'used',
+    evidenceIds: readonly string[],
+  ): void {
+    const trace = this.attribution.get(retrievalRunId);
+    if (!trace || evidenceIds.length === 0) return;
+    const ids = new Set(evidenceIds);
+    for (const item of trace.evidence) {
+      if (!ids.has(item.evidenceId)) continue;
+      if (phase === 'injected') item.injected = true;
+      if (phase === 'used' && item.injected) item.used = true;
+    }
+    this.emitAttribution(trace);
+  }
+
+  private emitAttribution(trace: RetrievalAttributionTrace): void {
+    const snapshot = structuredClone(trace);
+    this.deps.onRetrievalAttribution?.(snapshot);
+    debugLog(`[retrieval-attribution] ${JSON.stringify(snapshot)}`);
+  }
+
   private async materializeKnowledgeChunks(
     candidates: readonly RetrievalCandidate[],
   ): Promise<KnowledgeEvidenceChunk[]> {
@@ -723,10 +1085,6 @@ export class MemoryService implements MemoryPort {
     });
     if (valid.length === 0) return [];
     return valid;
-  }
-
-  private trackRecalled(ids: readonly string[]): void {
-    this.lastRecalledIds = uniqueStrings([...this.lastRecalledIds, ...ids]);
   }
 
   private rememberRerank(key: string, entry: RerankCacheEntry): void {
@@ -772,46 +1130,75 @@ export class MemoryService implements MemoryPort {
     const scope = retrievalScope(origin, this.deps.account);
     const queryHash = sha256(request);
     const scopeKey = retrievalScopeKey(scope);
-    let entry = this.lastRouteCandidate?.queryHash === queryHash && this.lastRouteCandidate.scopeKey === scopeKey
-      ? this.lastRouteCandidate.entry
+    const cached = this.lastRouteCandidate?.queryHash === queryHash && this.lastRouteCandidate.scopeKey === scopeKey
+      ? this.lastRouteCandidate
       : undefined;
+    let entry = cached?.entry;
+    let retrievalRunId = cached?.retrievalRunId;
     if (!entry) {
       const retrieved = await this.retrieveTyped(request, scope, ['route'], signal);
       entry = retrieved.route;
       this.lastRouteCandidate = { queryHash, scopeKey, ...(entry ? { entry } : {}) };
+      retrievalRunId = undefined;
     }
-    if (!entry?.route) return '';
+    const validationStarted = Date.now();
+    const trace = retrievalRunId ? this.attribution.get(retrievalRunId) : undefined;
+    const recordValidation = (
+      status: RetrievalStageSpan['status'],
+      fallbackReason?: string,
+    ): void => {
+      this.addStage(trace, 'route_validation', validationStarted, status, {
+        ...(fallbackReason ? { fallbackReason } : {}),
+      });
+      if (trace) {
+        this.refreshAttributionTiming(trace);
+        this.emitAttribution(trace);
+      }
+    };
+    if (!entry?.route) {
+      recordValidation('empty', 'route_candidate_absent');
+      return '';
+    }
 
     const route = entry.route;
     // Gate 2 before gate 3: comparing two strings is free, and a different
     // origin is rejected without paying for a snapshot.
     if (originOf(route.capturedAt) !== origin) {
-      this.deps.onDebug?.(`route "${route.goal}" skipped: captured on another origin`);
+      recordValidation('fallback', 'route_origin_mismatch');
       return '';
     }
 
     // Re-checking the same url every round costs a snapshot and can only give
     // the same answer. Retrying is still right — the page changes under us as
     // the agent navigates — but only once per page.
-    if (this.lastRejectedAt === url) return '';
+    if (this.lastRejectedAt === url) {
+      recordValidation('fallback', 'route_landmark_previously_rejected');
+      return '';
+    }
 
     const structure = await this.deps.perception.structure(signal);
     if (!checkLandmarks(structure.text, route.landmarks)) {
       this.lastRejectedAt = url;
-      this.deps.onDebug?.(`route "${route.goal}" not applied: landmarks do not resolve here`);
+      recordValidation('fallback', 'route_landmark_expired');
+      this.deps.onDebug?.(`memory event ${JSON.stringify({
+        eventId: randomUUID(),
+        event: 'route_landmark_failure',
+        ...(retrievalRunId ? { retrievalRunId } : {}),
+        at: new Date().toISOString(),
+      })}`);
       return '';
     }
 
-    this.deps.onDebug?.(`route "${route.goal}" applied after typed retrieval and landmark validation`);
-    const rendered = renderRoute(entry);
-
-    // Track which route was recalled
-    this.lastRecalledRouteId = rendered.id;
-
-    return rendered.text;
+    recordValidation('ok');
+    return renderRoute(entry).text;
   }
 
   observeCorrection(correction: string, proposed: string): void {
+    this.deps.onDebug?.(`memory event ${JSON.stringify({
+      eventId: randomUUID(),
+      event: 'user_correction',
+      at: new Date().toISOString(),
+    })}`);
     const task = this.learn(correction, proposed).catch(() => {
       // Failing to learn is never allowed to surface as a task failure. The
       // user corrected the agent and the agent acted on it; whether we also
@@ -918,9 +1305,6 @@ export class MemoryService implements MemoryPort {
 
     if (!rendered.ok) return rendered;
 
-    // Track which template was invoked
-    this.lastInvokedTemplate = templateName;
-
     const loaded =
       rendered.knowledge.length > 0 ? ` (knowledge: ${rendered.knowledge.join(', ')})` : '';
     this.deps.onDebug?.(`template "${templateName}" loaded${loaded}`);
@@ -980,42 +1364,6 @@ export class MemoryService implements MemoryPort {
     const inFlight = this.pending;
     this.pending = [];
     await Promise.allSettled(inFlight);
-  }
-
-  /**
-   * Mark the outcome of memories that were recalled this turn.
-   *
-   * Called by the loop when a turn ends, with whether it succeeded or failed.
-   * Increments success or failure counts for the memories that were injected,
-   * so low-success memories can be filtered out of future recalls.
-   */
-  async markMemoryOutcomes(memoryIds: string[], success: boolean): Promise<void> {
-    for (const id of memoryIds) {
-      await this.deps.store.markOutcome(id, success);
-    }
-
-    // Clear tracked state for the next turn
-    this.lastRecalledIds = [];
-    this.lastRecalledRouteId = undefined;
-    this.lastInvokedTemplate = undefined;
-  }
-
-  /**
-   * Collect all memory IDs that were recalled this turn.
-   *
-   * Called by the loop to gather what should be marked when the turn ends.
-   * Includes corrections/strategies, the route if one was applied, and the
-   * template if one was invoked.
-   */
-  getRecalledMemoryIds(): string[] {
-    const ids = [...this.lastRecalledIds];
-    if (this.lastRecalledRouteId) {
-      ids.push(this.lastRecalledRouteId);
-    }
-    // Templates are stored separately (not in MemoryStore), so they're not
-    // marked via this path. If template success/failure tracking is needed,
-    // it will go through TemplateStore.
-    return ids;
   }
 
   private async learn(correction: string, proposed: string): Promise<void> {
@@ -1169,6 +1517,59 @@ function candidateDiagnostic(candidate: RetrievalCandidate): Omit<RerankCandidat
   };
 }
 
+function evidenceIdForCandidate(candidate: RetrievalCandidate): string {
+  if (candidate.kind === 'knowledge' && candidate.knowledgeChunkId) {
+    return `knowledge:${candidate.knowledgeChunkId}`;
+  }
+  if (candidate.kind === 'route' && candidate.memory) return `route:${candidate.memory.id}`;
+  if (candidate.memory) return `memory:${candidate.memory.id}`;
+  return candidate.unitId;
+}
+
+function providerRetryCount(provider: object): number {
+  const value = (provider as { retryCount?: unknown }).retryCount;
+  return typeof value === 'number' && Number.isFinite(value) ? value : 0;
+}
+
+const PROFILED_RRF_K = 60;
+
+function fuseProfiledCandidates(
+  lexical: readonly SparseCandidate[],
+  dense: readonly DenseCandidate[],
+): HybridCandidate[] {
+  const fused = new Map<string, HybridCandidate>();
+  for (const candidate of lexical) {
+    fused.set(candidate.unitId, {
+      ...candidate,
+      fusedRank: 0,
+      rrfScore: 1 / (PROFILED_RRF_K + candidate.lexicalRank),
+    });
+  }
+  for (const candidate of dense) {
+    const prior = fused.get(candidate.unitId);
+    if (prior) {
+      prior.denseRank = candidate.denseRank;
+      prior.denseScore = candidate.denseScore;
+      prior.rrfScore += 1 / (PROFILED_RRF_K + candidate.denseRank);
+    } else {
+      fused.set(candidate.unitId, {
+        ...candidate,
+        fusedRank: 0,
+        rrfScore: 1 / (PROFILED_RRF_K + candidate.denseRank),
+      });
+    }
+  }
+  return [...fused.values()]
+    .sort((left, right) => {
+      const score = right.rrfScore - left.rrfScore;
+      if (score !== 0) return score;
+      const best = Math.min(left.lexicalRank ?? Infinity, left.denseRank ?? Infinity)
+        - Math.min(right.lexicalRank ?? Infinity, right.denseRank ?? Infinity);
+      return best !== 0 ? best : left.unitId.localeCompare(right.unitId);
+    })
+    .map((candidate, index) => ({ ...candidate, fusedRank: index + 1 }));
+}
+
 function fusedOrder(candidate: RetrievalCandidate): number {
   return 'fusedRank' in candidate ? candidate.fusedRank : candidate.lexicalRank;
 }
@@ -1311,8 +1712,9 @@ function renderControllerDebug(diagnostic: RetrievalControllerDiagnostic): strin
   return `retrieval controller ${JSON.stringify(diagnostic)}`;
 }
 
-function emptyEvidencePack(): EvidencePack {
+function emptyEvidencePack(retrievalRunId: string): EvidencePack {
   return {
+    retrievalRunId,
     status: 'no_reliable_evidence',
     rounds: 1,
     items: [],
@@ -1321,6 +1723,7 @@ function emptyEvidencePack(): EvidencePack {
 }
 
 function buildEvidencePack(
+  retrievalRunId: string,
   selected: readonly ControllerEvidence[],
   conflicts: readonly EvidenceConflict[],
   status: RetrievalOutcomeStatus,
@@ -1336,6 +1739,7 @@ function buildEvidencePack(
   );
   const route = selected.find((item) => item.kind === 'route');
   return {
+    retrievalRunId,
     status,
     rounds,
     items,
