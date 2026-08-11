@@ -153,16 +153,19 @@ R5 只包含下面三个顺序执行的可验证变化；每项单独运行、�
 
 成功检查：在 3,000 条 memory、300 份 knowledge 和长页面 observation 下运行真实浏览器任务，发给模型的上下文不超预算，最新页面事实仍完整可见，简单任务不因 catalogue 或额外检索增加回合。
 
-#### R5.3 — 最小归因与最终验证
+#### R5.3 — 最小归因、阶段延迟与最终验证
 
 - 在不记录正文的前提下串起 query、candidate、reranked、returned、injected、retrieval round、abstention 和 fallback；只有模型明确引用 evidence id 时才记录 `used`，不能从任务成功反推使用。
+- 为同一 retrieval run 建立父级 wall-clock span，并按 round 记录 planner、query embedding、scoped sparse/dense retrieval、RRF、rerank、knowledge materialization、evidence judge 和 route validation 的开始、结束、耗时、状态、provider retry/cache hit；浏览器 open/snapshot、主 Agent 最终回答和 Controller 内部耗时分开，避免把页面或生成等待误算成检索延迟。
+- 多意图并行检索同时保存每个 intent 的耗时与本轮 wall time；报告以 critical path 解释总耗时，不能把并行子任务耗时直接相加。所有阶段只记录 run id、query hash、evidence id、round、计数和耗时，不记录 query、记忆或文档正文。
+- 以 R4 真实基线“简单查询约 34 秒、困难查询约 117 秒”为待解释观测；同一简单/困难只读查询至少各重复 3 次，报告 median 与 min/max，区分稳定瓶颈和单次 provider/network 抖动，在测量前不设臆测的绝对延迟阈值。
 - 不再把同一次任务成败归因给所有注入记忆；用户纠正和 route landmark failure 作为事件记录，但不自动修改排序权重。
-- 只比较 R3 单轮基线与 R4/R5 最终路径：困难查询看检索与任务结果是否改善，简单查询看 rounds、token 和延迟是否退化；不重跑无产品决策价值的全组合 ablation。
+- 只比较 R3 单轮基线与 R4/R5 最终路径：困难查询看检索与任务结果是否改善，并说明第二轮新增的调用与耗时；简单查询看 rounds、token、LLM/provider 调用和阶段延迟是否退化；不重跑无产品决策价值的全组合 ablation。
 - 验证 embedding/rerank 不可用、索引损坏、文档删除、账号切换和 route 过期时仍遵守既有降级与 scope 边界。
 
-成功检查：受影响真实任务集能把失败定位到 recall、ranking、assembly、sufficiency 或 utilization 中的一层；相对 R3 基线，困难任务改善、简单任务无无意义额外调用、跨账号和过期 route 违规仍为零。
+成功检查：受影响真实任务集能把失败定位到 recall、ranking、assembly、sufficiency 或 utilization 中的一层，并把端到端等待定位到上述一个或多个计时阶段；34/117 秒差异能由实际 round、调用次数和 critical path 解释，未归因时间有明确数值；相对 R3 基线，困难任务改善、简单任务无无意义额外调用、跨账号和过期 route 违规仍为零。
 
-R5 完成条件：上述三个成功检查、`npm run typecheck` 和受影响真实任务集全部通过。到这里系统已经具备规模化索引、hybrid + rerank、有界 agentic retry、带来源的证据交付、上下文保护和可归因评估；后续只由真实失败触发新阶段。
+R5 完成条件：上述三个成功检查、`npm run typecheck` 和受影响真实任务集全部通过，最终报告同时给出 evidence 生命周期归因、token 分布和阶段延迟分解。到这里系统已经具备规模化索引、hybrid + rerank、有界 agentic retry、带来源的证据交付、上下文保护和可归因评估；后续只由真实失败触发新阶段。
 
 ## 初期明确不做
 
