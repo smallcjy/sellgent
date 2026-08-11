@@ -1,6 +1,10 @@
 # R0–R5 Agentic RAG 最终评估报告
 
-生成时间：2026-08-11T08:34:47.806Z
+- 专题状态：`[closed]`
+- 关闭时间：2026-08-11
+- 范围：R0 规模化基线至 R5 evidence 交付、统一预算与归因闭环；后续不预设 R6/R7。
+
+生成时间：2026-08-11T08:49:39.853Z
 评估入口：npx tsx fixtures/trace-r4-evaluation.ts
 
 ## 结论
@@ -17,10 +21,10 @@
 
 | 场景 | 期望终态 | 实际终态 | 检索轮数 | 是否重试 | 意图数 | LLM 调用 | 候选数 | 冲突数 | 本地耗时 |
 |---|---|---|---:|---|---:|---:|---:|---:|---:|
-| simple | reliable_evidence | reliable_evidence | 1 | 否 | 1 | 2 | 3 | 0 | 17 ms |
-| difficult_retry | reliable_evidence | reliable_evidence | 2 | 是 | 2 | 3 | 7 | 0 | 16 ms |
+| simple | reliable_evidence | reliable_evidence | 1 | 否 | 1 | 2 | 3 | 0 | 18 ms |
+| difficult_retry | reliable_evidence | reliable_evidence | 2 | 是 | 2 | 3 | 7 | 0 | 15 ms |
 | conflict | conflict | conflict | 1 | 否 | 1 | 2 | 3 | 1 | 6 ms |
-| negative | no_reliable_evidence | no_reliable_evidence | 2 | 是 | 1 | 3 | 4 | 0 | 10 ms |
+| negative | no_reliable_evidence | no_reliable_evidence | 2 | 是 | 1 | 3 | 4 | 0 | 9 ms |
 | route_guard | no_reliable_evidence | no_reliable_evidence | 2 | 是 | 1 | 3 | 2 | 0 | 5 ms |
 
 ## 指标如何理解
@@ -110,8 +114,8 @@ R4-3 在这个强单轮底座之上验证了新的控制能力：简单且证据
 
 | 查询 | repeats | total median（min–max） | planner | sparse | rerank | materialize | judge | round wall | critical path | 未归因 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| 简单 | 3 | 7 (6–17) ms | 1 | 6 | 0 | 6 | 1 | 16 | 17 | 0 |
-| 困难/多意图 | 3 | 15 (14–16) ms | 1 | 3 | 0 | 15 | 0 | 15 | 16 | 0 |
+| 简单 | 3 | 6 (5–18) ms | 1 | 7 | 1 | 5 | 1 | 17 | 18 | 0 |
+| 困难/多意图 | 3 | 14 (14–15) ms | 0 | 4 | 0 | 16 | 1 | 15 | 15 | 0 |
 
 多意图 sparse/dense 检索并行执行；各 intent span 用于定位慢分支，但 round wall 才是本轮 critical path，报告不会把并行子任务耗时相加。provider retry 是单次调用前后单调计数器的差值；rerank cache hit、provider 状态、fallback reason 和未归因时间都进入同一事件链。Kernel 另行输出 browser、Controller 和 main Agent wall-clock，避免把页面等待或最终回答生成误算成 retrieval。
 

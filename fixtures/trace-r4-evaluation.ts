@@ -21,7 +21,7 @@ import { TemplateStore } from '../src/memory/templateStore.js';
 
 const ORIGIN = 'https://admin.shopify.com';
 const ACCOUNT = 'agent-dev-001';
-const REPORT = resolve(process.cwd(), 'doc/agentic-rag/R4-Agentic-RAG-评估报告.md');
+const REPORT = resolve(process.cwd(), 'doc/agentic-rag/R0-R5-Agentic-RAG-最终评估报告.md');
 
 type ScenarioName = 'simple' | 'difficult_retry' | 'conflict' | 'negative' | 'route_guard';
 interface Scenario { name: ScenarioName; query: string; expected: 'reliable_evidence' | 'conflict' | 'no_reliable_evidence'; }
@@ -241,7 +241,7 @@ function finalizedMarkdown(
 ): string {
   const generated = markdown(results).replace(
     '# R4 Agentic RAG 评估报告',
-    '# R0–R5 Agentic RAG 最终评估报告',
+    '# R0–R5 Agentic RAG 最终评估报告\n\n- 专题状态：`[closed]`\n- 关闭时间：2026-08-11\n- 范围：R0 规模化基线至 R5 evidence 交付、统一预算与归因闭环；后续不预设 R6/R7。',
   ).replace(
     'R4 的控制逻辑验收通过，但真实 Shopify 页面回归被 Cloudflare challenge 阻断，因此里程碑暂不关闭。',
     '确定性控制场景和 R4 真实 Shopify 验收已经通过；R5 的重复实测进一步暴露并定位了 planner 的偶发类型误判，结果与边界均记录如下。',

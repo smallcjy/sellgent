@@ -1,6 +1,15 @@
-# Sellgent Agentic RAG Roadmap
+# Sellgent Agentic RAG Roadmap（已关闭）
 
 最后更新：2026-08-11
+
+> 专题状态：`[closed]`。R0–R5 已全部完成并通过各阶段成功检查；本路线图不再追加 R6/R7。后续只有真实任务出现可复现失败时，才按失败所在层建立独立变化，而不是重启版本路线。
+
+## 文档导航
+
+- 本文：阶段范围、验收状态和收口决策。
+- [工程理论](engineering-theory.md)：Agentic RAG、混合检索、证据判断与上下文预算的工程背景。
+- [R3 检索指标调优](R3-retrieval-metrics-optimization.md)：从低召回基线到 hybrid + rerank 的完整调优记录。
+- [R0–R5 最终评估报告](R0-R5-Agentic-RAG-最终评估报告.md)：最终指标、真实任务、故障降级、token 分布、evidence 生命周期和延迟归因。
 
 ## 目标
 
@@ -8,25 +17,27 @@
 
 这个专题改进的是“找到什么信息供 agent 决策”，不改变浏览器执行、确认和审计边界。记忆始终只能缩短决策路径，不能获得执行权限。
 
-## 进度规则
+## 状态约定
 
 - `[done]`：成功检查已经在真实浏览器任务中运行，结果和变更前基线完成比较。
 - `[active]`：当前唯一正在推进的可验证变化。
 - `[pending]`：尚未开始。
+- `[closed]`：专题已经验收收口，不再按预设版本继续扩展。
 - 每次只推进一个可验证变化；结果记录在提交信息里，不在本文件追加开发日志。
 - 指标未测量前不设臆测阈值；第一次基线运行负责给出当前数值，后续变化必须证明未退化。
 
-## 当前基线
+## 启动基线与收口结果
 
-- `[done]` `site_knowledge` 按 origin 召回，`working_strategy` 按 origin + account 召回。
-- `[done]` 普通记忆按最近时间取最多 8 条，并按任务结果累计 success/failure。
-- `[done]` route 以任务 goal 的词面重合选出一条候选，再经过 origin、account 和页面 landmark 检查。
-- `[done]` knowledge 以 Markdown 文件保存；模型看到完整文档目录后按名称读取整篇文档。
-- `[done]` template 可显式引用 knowledge；引用路径受 turn knowledge token budget 限制。
-- `[pending]` 与当前任务相关的语义排序。
-- `[pending]` knowledge 分块、增量索引、稀疏检索、向量检索和 rerank。
-- `[pending]` 检索充分性判断、查询改写、查询拆分和二次检索。
-- `[pending]` candidate → retrieved → injected → used 的分阶段归因。
+下表把专题开始前的行为与 R5 收口后的产品路径分开，避免把历史基线误读成当前实现。
+
+| 专题启动时 | R5 收口后 |
+|---|---|
+| 普通记忆最近优先取 8 条，并把任务成败写给所有召回项 | scoped BM25 + dense + RRF + rerank；只有显式 evidence ID 引用才记录 used，不再从任务成败反推 |
+| route 主要依赖 goal 词面重合 | agentic retrieval 最多提出一条候选，origin/account/URL/live landmarks 仍由确定性代码校验 |
+| knowledge 以完整目录暴露，再按名称读取整篇 | Markdown 语义分块、增量索引、当前原文 materialization；完整 catalogue 不再逐轮注入 |
+| 没有语义排序、充分性判断或二次检索 | hybrid + rerank 后由 Controller 判断 relevance/support/conflict/sufficiency，证据不足时最多重试一次 |
+| 只能看到最终召回结果 | 同一 retrieval ID 串联 candidate → reranked → returned → injected → used，并记录 token 与 critical-path 延迟 |
+| template 精确读取 knowledge | 保持精确名称路径，不进入 fuzzy retrieval |
 
 ## 不可退让的边界
 
@@ -120,18 +131,18 @@
 
 完成条件：agentic retry 在困难查询子集上改善检索或真实任务结果，并且简单查询的延迟与 LLM 调用没有无意义增长。
 
-## R5 以后的必要性判断
+## 收口决策
 
 “能体现 Agentic RAG 技术”不是单独立项的理由。只有当一项工作同时改善真实浏览器任务，并且解决当前实现已经出现的问题时，才进入近期路线。
 
-| 工作 | Agentic RAG 系统是否需要 | 现阶段是否需要 | Sellgent 当前是否需要 | 是否构成 Agentic RAG 技术闭环 | 结论 |
-|---|---|---|---|---|---|
-| R4 剩余的充分性判断、查询改写和一次重试 | 是；这是 retrieval 从固定调用变成 agentic loop 的分界 | 是；当前工具仍只有单轮 R3 检索 | 是；困难任务需要在猜测前补证据 | 是；这是最核心的 agentic 部分 | 先完成 R4，不扩成多 agent 或通用 controller |
-| 有来源、可去重、有总预算的 evidence pack | 是；检索结果必须能安全进入决策上下文 | 是；当前 memory/catalogue 在会话裁剪后插入，页面观察可能被挤占 | 是；Sellgent 必须始终以当前页面为第一事实来源 | 是；完成 retrieval → grounded decision 的交付边界 | 保留为最后一个实现阶段 R5 |
-| candidate → selected → injected 的最小归因 | 是；否则无法区分召回、排序和注入问题 | 是；R4/R5 的增益无法只靠最终成败解释 | 是；PRODUCT.md 把 evaluation 列为自建核心能力 | 是，但它是验证闭环，不是新的检索能力 | 并入 R5 的成功检查，不单设大阶段 |
-| 根据任务成败自动调权、反馈学习和时间衰减 | 不是基础能力；没有真实反馈数据时容易放大误归因 | 否；当前没有证据证明静态排序因此失败 | 否；会增加不可解释行为，对浏览器执行没有直接收益 | 否；Agentic RAG 不以在线学习为定义 | 从近期路线删除，出现可复现失败后再立项 |
-| `/memory` 中解释每条结果为何召回 | 不是；内部诊断足够验证检索链路 | 否；现阶段需要可追踪，不需要新增用户界面 | 否；保留既有可见、可删即可 | 否 | 删除；若真实用户提出解释需求再做 |
-| 六种检索组合的完整 ablation 和独立 R7 收口期 | 不是运行能力，是研究型报告方式 | 否；R3 已建立 hybrid + rerank 基线 | 否；应验证任务结果，而不是维护方法展览 | 否；不能仅靠更多对照体现技术 | 删除独立阶段；每个变化直接与 R3 基线比较 |
+| 工作 | 收口决定 |
+|---|---|
+| 充分性判断、查询改写和一次重试 | 已在 R4 完成；不扩成多 agent 或通用 controller |
+| 有来源、可去重、有总预算的 EvidencePack | 已在 R5.1/R5.2 完成，页面仍是第一事实来源 |
+| candidate → returned → injected → used 归因 | 已在 R5.3 完成，与延迟归因共用同一事件链 |
+| 根据任务成败自动调权、反馈学习和时间衰减 | 不做；缺少真实反馈时会放大误归因 |
+| `/memory` 用户界面解释每条召回 | 不做；当前内部诊断已满足工程归因 |
+| 完整六模式 ablation、GraphRAG、独立 R6/R7 | 不做；只有真实失败证明产品需要时才重新评估 |
 
 ### R5 — Evidence delivery 与专题收口 `[done]`
 
@@ -171,7 +182,15 @@ R5 只包含下面三个顺序执行的可验证变化；每项单独运行、�
 
 验收结果：metadata-only `retrievalRunId` 已串联 candidate → reranked → returned → injected → used，预算淘汰项保持 returned-only，只有模型明确引用 evidence ID 才记 used；任务成败不再批量回写 recalled memory。简单和困难强制检索各运行 3 次：Controller 分别为 39,631（27,996–78,206）ms 与 84,013（68,948–90,092）ms，provider retry 均为 0；耗时主要来自 planner/judge，SQLite sparse/dense、RRF 和 rerank 不是主瓶颈。困难查询 2/3 得到可靠官方原文，1/3 因 planner 错选 site_knowledge 而在两轮后明确为空；正常页面标题/控件简单任务仍是一轮、零 retrieval。六类故障均降级为 BM25、无记忆或明确空结果，浏览器任务不被阻塞，scope/route 违规为 0。最终报告已记录该改善、退化与仍未证明的 planner 稳定性边界。
 
-R5 完成条件：上述三个成功检查、`npm run typecheck` 和受影响真实任务集全部通过，最终报告同时给出 evidence 生命周期归因、token 分布和阶段延迟分解。到这里系统已经具备规模化索引、hybrid + rerank、有界 agentic retry、带来源的证据交付、上下文保护和可归因评估；后续只由真实失败触发新阶段。
+R5 完成条件已满足：上述三个成功检查、`npm run typecheck` 和受影响真实任务集全部通过；[最终报告](R0-R5-Agentic-RAG-最终评估报告.md)同时给出 evidence 生命周期归因、token 分布和阶段延迟分解。系统已经具备规模化索引、hybrid + rerank、有界 agentic retry、带来源的证据交付、上下文保护和可归因评估。
+
+## 专题关闭结论
+
+- R0–R5 全部为 `[done]`，R5.1、R5.2、R5.3 分别完成独立提交。
+- Shopify Products 的困难、负样本、冲突和长页面只读检查均已执行；写操作、跨账号召回和过期 route 注入保持为 0。
+- 最终报告明确保留改善、退化和仍未证明的结论，包括 planner 偶发类型误判与公网 judge 延迟。
+- 本专题于 2026-08-11 关闭。路线图冻结为历史验收入口，不再新增预设阶段。
+- 后续工作以真实任务失败为触发器，按 recall、ranking、assembly、sufficiency、utilization 或 provider/runtime 层建立一个可验证变化。
 
 ## 初期明确不做
 
