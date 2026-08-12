@@ -37,7 +37,6 @@ import {
   type ScrollEffect,
 } from '../perception/scrollEffect.js';
 import { debugLog } from '../../runtime/logging/debug.js';
-import { renderEvidencePack } from '../memory/retrieval/evidencePack.js';
 import type { MemoryPort } from '../memory/port.js';
 import {
   capabilityPurpose,
@@ -49,6 +48,7 @@ import {
   parseRetrieveEvidenceCall,
 } from './toolProtocol.js';
 import { EvidenceLifecycle } from './evidenceLifecycle.js';
+import { KnowledgeToolExecutor } from './knowledgeExecution.js';
 
 /**
  * The kernel loop: observe → decide → act → observe → judge.
@@ -204,6 +204,11 @@ export class Kernel {
       routeApplied: false,
     };
     const evidence = new EvidenceLifecycle(this.deps.memory);
+    const knowledgeTools = new KnowledgeToolExecutor({
+      memory: this.deps.memory,
+      ui: this.deps.ui,
+      recordTiming: debugRuntimeTiming,
+    });
     // Purposes rather than argv: the route is prose about where things are,
     // and `fill @e3 5499` says nothing a later session could use.
     const trajectory: Trajectory = { steps: [], writes: 0, knowledgeUsed: [] };
@@ -507,28 +512,13 @@ export class Kernel {
               continue;
             }
 
-            if (!this.deps.memory?.loadKnowledge) {
-              session.addToolResult(call.id, 'No knowledge documents are available.');
-              continue;
+            const result = await knowledgeTools.load(name);
+            for (const knowledgeName of result.knowledgeNames) {
+              if (!trajectory.knowledgeUsed.includes(knowledgeName)) {
+                trajectory.knowledgeUsed.push(knowledgeName);
+              }
             }
-
-            this.deps.ui.onProgress(`Read the ${name} document`, ['knowledge', name]);
-            const loaded = await this.deps.memory.loadKnowledge(name);
-            this.deps.ui.onProgressDone?.(loaded.ok);
-
-            if (!loaded.ok) {
-              // The refusal goes back as the tool result rather than ending the
-              // turn: a document the model guessed wrong about is recoverable —
-              // it can pick another or carry on without one. Unlike a template
-              // reference, nothing here was promised to the user.
-              session.addToolResult(call.id, loaded.reason);
-              continue;
-            }
-
-            if (!trajectory.knowledgeUsed.includes(name)) {
-              trajectory.knowledgeUsed.push(name);
-            }
-            session.addToolResult(call.id, loaded.text);
+            session.addToolResult(call.id, result.content);
             continue;
           }
 
@@ -542,45 +532,18 @@ export class Kernel {
               continue;
             }
 
-            if (!this.deps.memory?.retrieveEvidence) {
-              session.addToolResult(call.id, 'Semantic evidence retrieval is not available.');
-              continue;
-            }
-
-            this.deps.ui.onProgress('Retrieve relevant evidence', [RETRIEVE_EVIDENCE_TOOL_NAME]);
-            let retrieved: Awaited<ReturnType<NonNullable<MemoryPort['retrieveEvidence']>>>;
-            const controllerStarted = Date.now();
-            try {
-              retrieved = await this.deps.memory.retrieveEvidence(query, instruction, signal);
-            } catch {
-              debugRuntimeTiming({
-                turnRunId: runId,
-                stage: 'controller',
-                round,
-                durationMs: Date.now() - controllerStarted,
-                status: 'error',
-              });
-              this.deps.ui.onProgressDone?.(false);
-              session.addToolResult(call.id, 'Semantic evidence retrieval is temporarily unavailable.');
-              continue;
-            }
-            debugRuntimeTiming({
-              turnRunId: runId,
-              retrievalRunId: retrieved.pack.retrievalRunId,
-              stage: 'controller',
+            const result = await knowledgeTools.retrieve(
+              query,
+              instruction,
+              runId,
               round,
-              durationMs: Date.now() - controllerStarted,
-              status: retrieved.pack.status,
-            });
-            this.deps.ui.onProgressDone?.(true);
-            for (const name of retrieved.knowledgeNames) {
+              signal,
+            );
+            for (const name of result.knowledgeNames) {
               if (!trajectory.knowledgeUsed.includes(name)) trajectory.knowledgeUsed.push(name);
             }
-            evidence.register(call.id, retrieved.pack);
-            session.addToolResult(
-              call.id,
-              renderEvidencePack(retrieved.pack),
-            );
+            if (result.pack) evidence.register(call.id, result.pack);
+            session.addToolResult(call.id, result.content);
             continue;
           }
 
