@@ -5,14 +5,14 @@
  * sends dead refs to the model. Same class of risk as the verb classifier in
  * verbs.samples.ts, so this gets the same treatment: a samples file.
  *
- * Each sample: [argv, expectedKey | null].
- *   - null = this command does NOT produce a collapsible observation.
+ * Each sample: [argv, expectedKey | undefined].
+ *   - undefined = this command does NOT produce a collapsible observation.
  *   - string = the identity key; observations with the same key supersede each other.
  */
 
-import { observationKey } from './history.js';
+import { observationKey } from './session.js';
 
-const SAMPLES: ReadonlyArray<[argv: readonly string[], expected: string | null]> = [
+const SAMPLES: ReadonlyArray<[argv: readonly string[], expected: string | undefined]> = [
   // Collapsible page-rendering reads
   [['snapshot'], 'snapshot'],
   [['snapshot', '-i'], 'snapshot'], // flags ignored
@@ -28,26 +28,26 @@ const SAMPLES: ReadonlyArray<[argv: readonly string[], expected: string | null]>
   [['get', 'value', '@e2'], 'get value @e2'],
 
   // Small factual reads: NOT collapsible
-  [['get', 'url'], null],
-  [['get', 'title'], null],
-  [['is', 'visible', '@e5'], null],
-  [['console', 'logs'], null],
-  [['errors'], null],
+  [['get', 'url'], undefined],
+  [['get', 'title'], undefined],
+  [['is', 'visible', '@e5'], undefined],
+  [['console', 'logs'], undefined],
+  [['errors'], undefined],
 
   // Navigation: NOT collapsible (small, factual)
-  [['open', 'https://example.com'], null],
-  [['goto', 'products/12345'], null],
-  [['navigate', 'back'], null],
+  [['open', 'https://example.com'], undefined],
+  [['goto', 'products/12345'], undefined],
+  [['navigate', 'back'], undefined],
 
   // Writes: NEVER collapsible (historical facts, not page versions)
-  [['click', '@e5'], null],
-  [['fill', '@e2', '5499'], null],
-  [['type', '@e3', 'iPhone'], null],
-  [['press', 'Enter'], null],
+  [['click', '@e5'], undefined],
+  [['fill', '@e2', '5499'], undefined],
+  [['type', '@e3', 'iPhone'], undefined],
+  [['press', 'Enter'], undefined],
 
   // Unrecognized or empty: NOT collapsible (朝「保留」失败)
-  [['unknown-verb'], null],
-  [[], null],
+  [['unknown-verb'], undefined],
+  [[], undefined],
 ];
 
 function check() {
@@ -60,8 +60,8 @@ function check() {
     if (!match) {
       console.error(
         `FAIL  ${JSON.stringify(argv)}\n` +
-          `      expected: ${expected === null ? 'null' : `"${expected}"`}\n` +
-          `      got:      ${actual === null ? 'null' : `"${actual}"`}`,
+          `      expected: ${expected === undefined ? 'undefined' : `"${expected}"`}\n` +
+          `      got:      ${actual === undefined ? 'undefined' : `"${actual}"`}`,
       );
       failed++;
     } else {

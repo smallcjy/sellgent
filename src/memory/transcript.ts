@@ -1,5 +1,5 @@
 import type { ChatCompletionMessageParam } from 'openai/resources/chat/completions';
-import { splitTurns, estimateTokens } from '../agent/tokenEstimate.js';
+import { splitTurns, estimateTokens } from '../session/tokenEstimate.js';
 import { BROWSER_TOOL_NAME, KNOWLEDGE_TOOL_NAME } from '../kernel/tools.js';
 import { originOf } from './memoryPort.js';
 

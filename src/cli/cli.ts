@@ -2,7 +2,7 @@ import { stdout } from 'node:process';
 import { readFile, appendFile, mkdir } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import type { ChatCompletionMessageParam } from 'openai/resources/chat/completions';
-import { Session } from '../agent/history.js';
+import { Session } from '../session/session.js';
 import type { Kernel, KernelUI } from '../kernel/loop.js';
 import { systemPrompt } from '../kernel/prompt.js';
 import type { PermissionLevel } from '../config/config.js';

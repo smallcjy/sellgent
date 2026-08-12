@@ -6,8 +6,8 @@
  */
 import { readFile, readdir } from 'node:fs/promises';
 import type { ChatCompletionMessageParam, ChatCompletionTool } from 'openai/resources/chat/completions';
-import { ContextBudgetError, Session } from '../src/agent/history.js';
-import { estimateRequestTokens } from '../src/agent/tokenEstimate.js';
+import { ContextBudgetError, Session } from '../src/session/session.js';
+import { estimateRequestTokens } from '../src/session/tokenEstimate.js';
 import { Kernel, type MemoryPort } from '../src/kernel/loop.js';
 import { systemPrompt } from '../src/kernel/prompt.js';
 import { toolsForCapabilities } from '../src/kernel/tools.js';

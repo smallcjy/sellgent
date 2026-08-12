@@ -2,7 +2,7 @@
 
 commit: `b8ad63e` feat(kernel): observation lifecycle — collapse superseded page snapshots
 
-落点:`src/agent/history.ts`(`collapseSupersededObservations`、`observationKey`、`viewForLlm`)、`src/agent/observationKey.samples.ts`。
+落点:`src/session/session.ts`(`collapseSupersededObservations`、`observationKey`、`viewForLlm`)、`src/session/observationKey.samples.ts`。
 
 对应 `PRODUCT.md` 自研清单第 1 项「感知的渐进披露 —— 有限上下文里怎么表达复杂页面」的**跨轮次那一半**。`perception/perception.ts` 解决的是单次读取时的分层披露(结构 → 按需展开);这份文档解决的是同一个页面被反复观察之后,历史里那些旧版本怎么办。
 
@@ -35,7 +35,7 @@ ref 由浏览器 CLI 在每次 snapshot 时分配,是 session 全局的。所以
 
 把五份都发给模型,等于给它四份带死 ref 的地图,而它没有任何线索判断哪份还有效。这是 `kernel/judge.ts` 里 `location` 那一类失败(「看到了但点错」)的来源之一 —— 模型照着第 3 轮的 `@e5` 去点,那个 ref 现在指向别的东西,或者什么都不指。
 
-而原来的 `viewForLlm`(`history.ts`,滑动窗口)按**时间**淘汰:从最近回合往早保留,超预算就丢最旧的整回合。两件事错位:
+而原来的 `viewForLlm`(`session.ts`,滑动窗口)按**时间**淘汰:从最近回合往早保留,超预算就丢最旧的整回合。两件事错位:
 
 - 淘汰单元是「回合」,一个回合里 3KB 的快照和一句「订单号是 A1234」一起走
 - 丢最旧的回合,可能丢掉唯一一次读到订单号的观察,**同时留着三份过期快照**
@@ -155,7 +155,7 @@ PASS  collapsed 1, expected 1 (one per repeat of the same observation key)
 
 ## 不变量:折叠只作用于视图
 
-`history.ts` 原有的两条不变量都没被破:
+`session.ts` 原有的两条不变量都没被破:
 
 1. **裁剪只作用于发往 LLM 的视图,`viewForLlm` 绝不 mutate `full`** —— `collapseSupersededObservations` 是纯函数,`map` 出新数组。session 文件里永远是完整快照,审计和回放都读得到原样
 2. **tool_call 与其结果永不拆散** —— 折叠只改 `role: 'tool'` 消息的 `content`,消息条数和 `tool_call_id` 全部不变
@@ -167,10 +167,10 @@ PASS  collapsed 1, expected 1 (one per repeat of the same observation key)
 - 该折叠的判成不折叠 → 死 ref 继续发给模型
 - 不该折叠的判成折叠 → 丢掉一个事实
 
-所以按 `CLAUDE.md` 的显式例外留一份表驱动样例:`src/agent/observationKey.samples.ts`,29 条,一列 argv 一列期望 key。跑法:
+所以按 `CLAUDE.md` 的显式例外留一份表驱动样例:`src/session/observationKey.samples.ts`,26 条,一列 argv 一列期望 key。跑法:
 
 ```
-node --import tsx src/agent/observationKey.samples.ts     # 无输出 + exit 0 = 全过
+npx tsx src/session/observationKey.samples.ts             # 26 passed, 0 failed
 npx tsx fixtures/test-context-lifecycle.ts                # 七条行为检查
 npx tsx fixtures/verify-real-session.ts [session.jsonl]    # 读真实 session 复核
 ```

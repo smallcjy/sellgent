@@ -760,7 +760,7 @@ export function observationKey(argv: readonly string[]): string | undefined {
 
   // 目标（`get text @e5` 里的 `@e5`）参与身份：读的是不同元素就是不同对象。
   const target = shape.sub ? words.slice(2) : words.slice(1);
-  return [shape.verb, shape.sub ?? '', ...target].join(' ').trim();
+  return [shape.verb, ...(shape.sub ? [shape.sub] : []), ...target].join(' ');
 }
 
 /** 折叠后留在视图里的那一行。 */

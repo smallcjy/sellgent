@@ -82,3 +82,21 @@ export function failingSamples(): Array<{ sample: VerbSample; actual: VerbClass 
     return actual === sample.expected ? [] : [{ sample, actual }];
   });
 }
+
+function check(): void {
+  const failures = failingSamples();
+  for (const { sample, actual } of failures) {
+    console.error(
+      `FAIL  ${JSON.stringify(sample.argv)}\n` +
+        `      expected: ${sample.expected}\n` +
+        `      got:      ${actual}`,
+    );
+  }
+
+  console.log(`\n${VERB_SAMPLES.length - failures.length} passed, ${failures.length} failed`);
+  process.exitCode = failures.length === 0 ? 0 : 1;
+}
+
+if (import.meta.url === `file://${process.argv[1]}`) {
+  check();
+}

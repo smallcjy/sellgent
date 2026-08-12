@@ -4,7 +4,7 @@
  * Returned-but-budget-dropped evidence stays returned, never injected/used.
  */
 import type { ChatCompletionMessageParam, ChatCompletionTool } from 'openai/resources/chat/completions';
-import { Session } from '../src/agent/history.js';
+import { Session } from '../src/session/session.js';
 import { Kernel, type MemoryPort } from '../src/kernel/loop.js';
 import type { LlmClient } from '../src/llm/client.js';
 import type { EvidencePack } from '../src/memory/memoryPort.js';

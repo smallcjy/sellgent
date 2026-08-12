@@ -10,7 +10,7 @@ import {
   type CapabilityRegistry,
   type CapabilityRegistrySnapshot,
   type InstalledPageCapability,
-} from '../perception/capabilities.js';
+} from '../capability/registry.js';
 import type { CapabilityRuntime } from '../capability/runtime.js';
 import { debugLog } from '../logging/debug.js';
 

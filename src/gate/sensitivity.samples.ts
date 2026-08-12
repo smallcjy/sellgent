@@ -110,3 +110,23 @@ export function failingSensitivitySamples(): Array<{
     ];
   });
 }
+
+function check(): void {
+  const failures = failingSensitivitySamples();
+  for (const { sample, actual, actualReason } of failures) {
+    console.error(
+      `FAIL  ${sample.verb} ${JSON.stringify(sample.args)}\n` +
+        `      expected: ${sample.expected}${sample.expectedReason ? ` (${sample.expectedReason})` : ''}\n` +
+        `      got:      ${actual}${actualReason ? ` (${actualReason})` : ''}`,
+    );
+  }
+
+  console.log(
+    `\n${SENSITIVITY_SAMPLES.length - failures.length} passed, ${failures.length} failed`,
+  );
+  process.exitCode = failures.length === 0 ? 0 : 1;
+}
+
+if (import.meta.url === `file://${process.argv[1]}`) {
+  check();
+}

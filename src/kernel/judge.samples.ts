@@ -201,3 +201,21 @@ export function failingSamples(): SampleFailure[] {
 }
 
 export const sampleCount = SAMPLES.length;
+
+function check(): void {
+  const failures = failingSamples();
+  for (const failure of failures) {
+    console.error(
+      `FAIL  ${failure.name}\n` +
+        `      expected: ${failure.expected ?? 'pass'}\n` +
+        `      got:      ${failure.actual ?? 'pass'}`,
+    );
+  }
+
+  console.log(`\n${sampleCount - failures.length} passed, ${failures.length} failed`);
+  process.exitCode = failures.length === 0 ? 0 : 1;
+}
+
+if (import.meta.url === `file://${process.argv[1]}`) {
+  check();
+}

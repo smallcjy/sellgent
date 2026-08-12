@@ -5,7 +5,7 @@ import {
   ContextBudgetError,
   type Session,
   type ToolResultPacking,
-} from '../agent/history.js';
+} from '../session/session.js';
 import type { SessionStore } from '../session/sessionStore.js';
 import type { Channel, ChannelOutcome } from '../channel/channel.js';
 import type { Perception } from '../perception/perception.js';

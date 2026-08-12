@@ -13,7 +13,7 @@
 
 import { readdir, readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { estimateTokens } from '../src/agent/tokenEstimate.js';
+import { estimateTokens } from '../src/session/tokenEstimate.js';
 import { renderKnowledgeCatalogue, renderMemories } from '../src/memory/inject.js';
 import { JsonlMemoryStore } from '../src/memory/jsonlMemoryStore.js';
 import type { MemoryEntry } from '../src/memory/memoryStore.js';

@@ -16,7 +16,7 @@ import { Gate } from './gate/gate.js';
 import { Perception } from './perception/perception.js';
 import { Kernel } from './kernel/loop.js';
 import { systemPrompt } from './kernel/prompt.js';
-import { Session } from './agent/history.js';
+import { Session } from './session/session.js';
 import { JsonlSessionStore } from './session/jsonlSessionStore.js';
 import { migrateJsonlMemoryStore, SqliteMemoryStore } from './memory/jsonlMemoryStore.js';
 import { TemplateStore } from './memory/templateStore.js';

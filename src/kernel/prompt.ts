@@ -1,4 +1,4 @@
-import { BROWSER_CAPABILITIES } from '../perception/capabilities.js';
+import { BROWSER_CAPABILITIES } from '../capability/registry.js';
 
 /**
  * The system prompt.

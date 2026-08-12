@@ -10,7 +10,7 @@
  * Baseline (before the change): 5 full snapshots, 12,531 tokens, no collapsing.
  */
 
-import { Session, dropTrailingIncompleteTurn } from '../src/agent/history.js';
+import { Session, dropTrailingIncompleteTurn } from '../src/session/session.js';
 
 const SYSTEM_PROMPT = 'You are a test assistant.';
 const FAKE_SNAPSHOT_SIZE = 10_000;

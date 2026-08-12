@@ -6,7 +6,7 @@ import {
   type CapabilityOperation,
   type InstalledPageCapability,
   type JsonValue,
-} from '../perception/capabilities.js';
+} from './registry.js';
 
 const INVOCATION = Symbol('CapabilityInvocation');
 

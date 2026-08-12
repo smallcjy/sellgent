@@ -4,7 +4,7 @@ import {
   type InstalledPageCapability,
   type JsonValue,
   type WindowedTextRuntime,
-} from '../perception/capabilities.js';
+} from '../capability/registry.js';
 import { classify, unclassifiedMessage, type VerbClass } from './verbs.js';
 import {
   type ApprovalCredential,
