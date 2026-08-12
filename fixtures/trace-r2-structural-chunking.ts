@@ -10,9 +10,9 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   KNOWLEDGE_CHUNK_HARD_MAX_TOKENS,
-  TemplateStore,
   chunkKnowledgeDocument,
-} from '../src/harness/memory/knowledge/templateStore.js';
+} from '../src/harness/memory/knowledge/chunking.js';
+import { TemplateStore } from '../src/harness/memory/knowledge/templateStore.js';
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);

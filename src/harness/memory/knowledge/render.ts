@@ -1,5 +1,6 @@
 import type { MemoryEntry } from '../storage/memoryStore.js';
-import type { Template, KnowledgeDoc, KnowledgeEvidenceChunk } from './templateStore.js';
+import type { Template, KnowledgeEvidenceChunk } from './templateStore.js';
+import type { KnowledgeDoc } from './documentParser.js';
 import { TemplateStore, knowledgeRefs } from './templateStore.js';
 
 /**

@@ -3,10 +3,20 @@ import { mkdirSync } from 'node:fs';
 import { readFile, readdir, writeFile, mkdir, stat } from 'node:fs/promises';
 import { join, basename, dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { load as loadYaml } from 'js-yaml';
-import { unified } from 'unified';
-import remarkParse from 'remark-parse';
-import remarkGfm from 'remark-gfm';
+import {
+  KNOWLEDGE_ADJACENT_CONTEXT_TOKENS,
+  KNOWLEDGE_CHUNK_HARD_MAX_TOKENS,
+  KNOWLEDGE_CHUNK_OVERLAP_TOKENS,
+  KNOWLEDGE_CHUNK_TARGET_TOKENS,
+  KNOWLEDGE_CONTEXT_PREFIX_TOKENS,
+  chunkKnowledgeDocument,
+  type KnowledgeChunkDraft,
+} from './chunking.js';
+import {
+  parseKnowledgeDocument,
+  parseKnowledgeDocumentResult,
+  type KnowledgeDoc,
+} from './documentParser.js';
 
 /**
  * Task template metadata, extracted from frontmatter.
@@ -42,49 +52,6 @@ export interface Template {
 }
 
 /**
- * A knowledge document attached to a template by a `[[name]]` reference.
- *
- * Domain knowledge — pricing rules, category conventions, whatever the user
- * decides by — as opposed to the template's own content, which is where things
- * are and how data maps onto fields. It lives in `memory/knowledge/`, one flat
- * directory shared across accounts: pricing rules do not belong to a Chrome
- * profile. Which documents apply is decided by the template that references
- * them, so two rule sets are two documents, not one document with a condition
- * in it.
- *
- * `source` is the only frontmatter field, and it is required: where this came
- * from is the one thing a machine cannot supply.
- *
- * `lastChanged` is the file mtime, deliberately not a hand-typed date. A date
- * the user has to remember to bump is a date that eventually lies, and a lying
- * freshness signal is worse than none — the model would weigh it. mtime cannot
- * be forgotten.
- */
-export interface KnowledgeDoc {
-  /** Document name, matching the `[[name]]` reference and the filename. */
-  name: string;
-  /** Where this knowledge came from. Required — hand-written, by definition. */
-  source: string;
-  /** File mtime as YYYY-MM-DD. Not from frontmatter. */
-  lastChanged: string;
-  /** The document body, frontmatter stripped. */
-  body: string;
-}
-
-/**
- * R2's semantic-chunk contract. `body` is source Markdown only; `indexText`
- * adds deterministic context solely for sparse/dense retrieval.
- */
-export interface KnowledgeChunkDraft {
-  body: string;
-  indexText: string;
-  headingPath: string[];
-  contextBefore: string;
-  contextAfter: string;
-  estimatedTokens: number;
-}
-
-/**
  * Retrieval-only view. It deliberately exposes contextual index text rather
  * than a model-ready evidence body.
  */
@@ -116,13 +83,6 @@ export interface KnowledgeEvidenceChunk {
   contentHash: string;
   tokenCount: number;
 }
-
-/** Initial, versioned chunking limits. They intentionally favour whole rules. */
-export const KNOWLEDGE_CHUNK_TARGET_TOKENS = 500;
-export const KNOWLEDGE_CHUNK_HARD_MAX_TOKENS = 640;
-export const KNOWLEDGE_CHUNK_OVERLAP_TOKENS = 64;
-export const KNOWLEDGE_CONTEXT_PREFIX_TOKENS = 96;
-export const KNOWLEDGE_ADJACENT_CONTEXT_TOKENS = 80;
 
 /** Outcome of a deterministic Markdown → SQLite knowledge synchronization. */
 export interface KnowledgeSyncResult {
@@ -1008,319 +968,6 @@ function knowledgeInputDigest(sources: IndexedKnowledgeSource[]): string {
       .map((source) => `${source.id}:${source.contentHash}:${source.status}:${source.error ?? ''}`)
       .join('\n'),
   );
-}
-
-interface KnowledgeParseResult {
-  doc?: KnowledgeDoc;
-  error?: string;
-}
-
-/** Parse the small frontmatter contract and retain a diagnostic for ingestion. */
-function parseKnowledgeDocumentResult(name: string, content: string, lastChanged: string): KnowledgeParseResult {
-  const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(content);
-  if (!match) return { error: 'Knowledge frontmatter must start and end with ---.' };
-
-  let frontmatter: unknown;
-  try {
-    frontmatter = loadYaml(match[1]);
-  } catch (error) {
-    return { error: `Knowledge frontmatter YAML could not be parsed: ${errorMessage(error)}` };
-  }
-  if (!frontmatter || typeof frontmatter !== 'object' || Array.isArray(frontmatter)) {
-    return { error: 'Knowledge frontmatter must be a YAML object containing source.' };
-  }
-  const source = (frontmatter as Record<string, unknown>).source;
-  if (typeof source !== 'string' || !source.trim()) {
-    return { error: 'Knowledge frontmatter must contain a non-empty source.' };
-  }
-  const body = content.slice(match[0].length).trim();
-  if (!body) return { error: 'Knowledge document body must not be empty.' };
-  return { doc: { name, source: source.trim(), lastChanged, body } };
-}
-
-/** Read callers only need whether a document is usable; sync keeps the reason. */
-function parseKnowledgeDocument(name: string, content: string, lastChanged: string): KnowledgeDoc | undefined {
-  return parseKnowledgeDocumentResult(name, content, lastChanged).doc;
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : 'Unknown error.';
-}
-
-/**
- * Convert one source document into retrieval-ready chunks without changing its
- * Markdown. The AST supplies only structural boundaries and source offsets;
- * every `body` is sliced from the user's original file.
- */
-export function chunkKnowledgeDocument(doc: KnowledgeDoc): KnowledgeChunkDraft[] {
-  const sections = markdownSections(doc.body);
-  const drafts = sections.flatMap((section) => chunkMarkdownSection(section));
-  const contextual = drafts.map((draft) => ({
-    ...draft,
-    indexText: contextualIndexText(doc, draft.headingPath, draft.body),
-  }));
-
-  return contextual.map((draft, index) => ({
-    ...draft,
-    contextBefore: index === 0 ? '' : trailingContext(contextual[index - 1].body),
-    contextAfter: index === contextual.length - 1 ? '' : leadingContext(contextual[index + 1].body),
-  }));
-}
-
-/**
- * A conservative, deterministic multilingual token estimate for chunking.
- * It deliberately does not bind chunk boundaries to a future embedding model's
- * tokenizer, while avoiding the current English-oriented chars/4 estimate for
- * Chinese source documents.
- */
-export function estimateKnowledgeTokens(text: string): number {
-  let cjk = 0;
-  let latin = 0;
-  let punctuation = 0;
-  for (const char of text) {
-    if (/\p{Script=Han}|\p{Script=Hiragana}|\p{Script=Katakana}|\p{Script=Hangul}/u.test(char)) {
-      cjk += 1;
-    } else if (/[\p{L}\p{N}_]/u.test(char)) {
-      latin += 1;
-    } else if (!/\s/u.test(char)) {
-      punctuation += 1;
-    }
-  }
-  return cjk + Math.ceil(latin / 4) + Math.ceil(punctuation / 4);
-}
-
-interface MarkdownPosition {
-  start?: { offset?: number };
-  end?: { offset?: number };
-}
-
-interface MarkdownNode {
-  type: string;
-  depth?: number;
-  value?: string;
-  alt?: string;
-  children?: MarkdownNode[];
-  position?: MarkdownPosition;
-}
-
-interface MarkdownRoot extends MarkdownNode {
-  children: MarkdownNode[];
-}
-
-interface MarkdownSection {
-  headingPath: string[];
-  heading: string;
-  blocks: string[];
-}
-
-interface BareChunk {
-  body: string;
-  headingPath: string[];
-  estimatedTokens: number;
-}
-
-function markdownSections(markdown: string): MarkdownSection[] {
-  const tree = unified().use(remarkParse).use(remarkGfm).parse(markdown) as unknown as MarkdownRoot;
-  const sections: MarkdownSection[] = [];
-  let headingPath: string[] = [];
-  let current: MarkdownSection = { headingPath, heading: '', blocks: [] };
-  sections.push(current);
-
-  for (const node of tree.children) {
-    if (node.type === 'heading') {
-      const depth = node.depth;
-      if (!depth || depth < 1 || depth > 6) throw new Error('Markdown heading has no valid depth.');
-      const text = markdownText(node).trim();
-      if (!text) throw new Error('Markdown heading has no text.');
-      headingPath = [...headingPath.slice(0, depth - 1), text];
-      current = { headingPath, heading: markdownSlice(markdown, node), blocks: [] };
-      sections.push(current);
-      continue;
-    }
-    current.blocks.push(...semanticBlocks(markdown, node));
-  }
-
-  // A parent heading followed immediately by child headings contributes its
-  // title to their paths, but is not itself an empty retrieval result.
-  return sections.filter((section) => section.blocks.some((block) => block.trim().length > 0));
-}
-
-function semanticBlocks(markdown: string, node: MarkdownNode): string[] {
-  // A list is the one block type whose children are independently meaningful
-  // retrieval units. Keeping each item intact prevents a large list from being
-  // cut through the middle merely because the complete list exceeds the cap.
-  if (node.type === 'list' && node.children && node.children.length > 0) {
-    return node.children.map((child) => markdownSlice(markdown, child));
-  }
-  return [markdownSlice(markdown, node)];
-}
-
-function chunkMarkdownSection(section: MarkdownSection): BareChunk[] {
-  const heading = section.heading.trim();
-  const headerCost = heading ? estimateKnowledgeTokens(heading) + 4 : 0;
-  const blockLimit = Math.max(64, KNOWLEDGE_CHUNK_HARD_MAX_TOKENS - headerCost - 8);
-  const blocks = section.blocks.flatMap((block) => splitOversizedBlock(block, blockLimit));
-  const chunks: BareChunk[] = [];
-  let current: string[] = [];
-
-  const writeCurrent = () => {
-    if (current.length === 0) return;
-    const body = joinChunkBody(heading, current);
-    chunks.push({ body, headingPath: [...section.headingPath], estimatedTokens: estimateKnowledgeTokens(body) });
-  };
-
-  for (const block of blocks) {
-    if (current.length === 0) {
-      current = [block];
-      continue;
-    }
-
-    const candidate = joinChunkBody(heading, [...current, block]);
-    if (
-      estimateKnowledgeTokens(candidate) <= KNOWLEDGE_CHUNK_TARGET_TOKENS &&
-      estimateKnowledgeTokens(candidate) <= KNOWLEDGE_CHUNK_HARD_MAX_TOKENS
-    ) {
-      current.push(block);
-      continue;
-    }
-
-    writeCurrent();
-    const overlap = trailingBlocksWithin(current, KNOWLEDGE_CHUNK_OVERLAP_TOKENS);
-    current = [...overlap, block];
-    if (estimateKnowledgeTokens(joinChunkBody(heading, current)) > KNOWLEDGE_CHUNK_HARD_MAX_TOKENS) {
-      current = [block];
-    }
-  }
-  writeCurrent();
-  return chunks;
-}
-
-function splitOversizedBlock(block: string, maximum: number): string[] {
-  if (estimateKnowledgeTokens(block) <= maximum) return [block];
-  const lines = block.split('\n');
-
-  if (lines.length > 2 && lines.every((line) => line.trim().startsWith('|'))) {
-    return packParts(lines.slice(2), maximum, '\n', lines.slice(0, 2).join('\n'));
-  }
-
-  if (lines.length > 2 && /^\s*(```|~~~)/.test(lines[0]) && /^\s*(```|~~~)/.test(lines.at(-1) ?? '')) {
-    return packParts(lines.slice(1, -1), maximum, '\n', lines[0], lines.at(-1));
-  }
-
-  if (lines.length > 1) return packParts(lines, maximum, '\n');
-
-  const sentences = block.match(/[^。！？.!?]+[。！？.!?]+|[^。！？.!?]+$/g)?.map((part) => part.trim()).filter(Boolean) ?? [block];
-  return packParts(sentences, maximum, ' ');
-}
-
-function packParts(parts: string[], maximum: number, separator: string, prefix = '', suffix = ''): string[] {
-  const chunks: string[] = [];
-  let current: string[] = [];
-  const render = (items: string[]) => [prefix, items.join(separator), suffix].filter(Boolean).join('\n');
-
-  for (const part of parts) {
-    if (!part.trim()) continue;
-    if (current.length === 0) {
-      current = [part];
-      continue;
-    }
-    if (estimateKnowledgeTokens(render([...current, part])) <= maximum) {
-      current.push(part);
-      continue;
-    }
-    chunks.push(render(current));
-    const overlap = trailingBlocksWithin(current, KNOWLEDGE_CHUNK_OVERLAP_TOKENS);
-    current = [...overlap, part];
-    if (estimateKnowledgeTokens(render(current)) > maximum) current = [part];
-  }
-  if (current.length > 0) chunks.push(render(current));
-  return chunks.flatMap((chunk) => splitUnbreakableText(chunk, maximum));
-}
-
-function splitUnbreakableText(text: string, maximum: number): string[] {
-  if (estimateKnowledgeTokens(text) <= maximum) return [text];
-  const chars = [...text];
-  const chunks: string[] = [];
-  let start = 0;
-  while (start < chars.length) {
-    let end = start + 1;
-    while (end <= chars.length && estimateKnowledgeTokens(chars.slice(start, end).join('')) <= maximum) end += 1;
-    const boundedEnd = Math.max(start + 1, end - 1);
-    chunks.push(chars.slice(start, boundedEnd).join(''));
-    if (boundedEnd >= chars.length) break;
-    start = Math.max(start + 1, boundedEnd - knowledgeCharacterOverlap(chars, boundedEnd));
-  }
-  return chunks;
-}
-
-function knowledgeCharacterOverlap(chars: string[], end: number): number {
-  let count = 0;
-  let start = end;
-  while (start > 0 && estimateKnowledgeTokens(chars.slice(start - 1, end).join('')) <= KNOWLEDGE_CHUNK_OVERLAP_TOKENS) {
-    start -= 1;
-    count += 1;
-  }
-  return count;
-}
-
-function trailingBlocksWithin(blocks: string[], maximum: number): string[] {
-  const overlap: string[] = [];
-  let used = 0;
-  for (const block of [...blocks].reverse()) {
-    const cost = estimateKnowledgeTokens(block);
-    if (cost > maximum - used) break;
-    overlap.unshift(block);
-    used += cost;
-  }
-  return overlap;
-}
-
-function joinChunkBody(heading: string, blocks: string[]): string {
-  return [heading, ...blocks].filter(Boolean).join('\n\n').trim();
-}
-
-function contextualIndexText(doc: KnowledgeDoc, headingPath: readonly string[], body: string): string {
-  const lines = [
-    `Document: ${doc.name}`,
-    `Source: ${doc.source}`,
-    ...(headingPath.length > 0 ? [`Section: ${headingPath.join(' > ')}`] : []),
-  ];
-  const prefix = truncateKnowledgeText(lines.join('\n'), KNOWLEDGE_CONTEXT_PREFIX_TOKENS);
-  return `${prefix}\n\n${body}`;
-}
-
-function leadingContext(body: string): string {
-  return truncateKnowledgeText(body, KNOWLEDGE_ADJACENT_CONTEXT_TOKENS);
-}
-
-function trailingContext(body: string): string {
-  const chars = [...body];
-  let start = chars.length;
-  while (start > 0 && estimateKnowledgeTokens(chars.slice(start - 1).join('')) <= KNOWLEDGE_ADJACENT_CONTEXT_TOKENS) start -= 1;
-  return `${start > 0 ? '…' : ''}${chars.slice(start).join('')}`;
-}
-
-function truncateKnowledgeText(text: string, maximum: number): string {
-  if (estimateKnowledgeTokens(text) <= maximum) return text;
-  const chars = [...text];
-  let end = 0;
-  while (end < chars.length && estimateKnowledgeTokens(chars.slice(0, end + 1).join('')) <= maximum) end += 1;
-  return `${chars.slice(0, end).join('')}…`;
-}
-
-function markdownSlice(markdown: string, node: MarkdownNode): string {
-  const start = node.position?.start?.offset;
-  const end = node.position?.end?.offset;
-  if (typeof start !== 'number' || typeof end !== 'number' || start < 0 || end < start) {
-    throw new Error(`Markdown ${node.type} has no usable source offsets.`);
-  }
-  return markdown.slice(start, end).trim();
-}
-
-function markdownText(node: MarkdownNode): string {
-  if (typeof node.value === 'string') return node.value;
-  if (typeof node.alt === 'string') return node.alt;
-  return node.children?.map(markdownText).join('') ?? '';
 }
 
 function stringColumn(row: Record<string, unknown>, name: string): string {
