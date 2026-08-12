@@ -8,10 +8,10 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { SqliteMemoryStore } from '../src/memory/jsonlMemoryStore.js';
-import { MemoryService } from '../src/memory/memoryService.js';
-import { TemplateStore } from '../src/memory/templateStore.js';
-import type { RerankCandidate, RerankProvider } from '../src/llm/client.js';
+import { SqliteMemoryStore } from '../src/harness/memory/storage/memoryStores.js';
+import { MemoryService } from '../src/harness/memory/memoryService.js';
+import { TemplateStore } from '../src/harness/memory/knowledge/templateStore.js';
+import type { RerankCandidate, RerankProvider } from '../src/runtime/llm/client.js';
 
 const origin = 'https://admin.shopify.com';
 const account = 'agent-dev-001';

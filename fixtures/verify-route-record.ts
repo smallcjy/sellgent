@@ -18,19 +18,19 @@ import { mkdtemp, rm, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer, type Server } from 'node:http';
-import { loadConfig, contextBudget } from '../src/config/config.js';
-import { OpenAiClient } from '../src/llm/client.js';
-import { resolveBrowserBinary } from '../src/channel/binary.js';
-import { Channel, STEALTH_ARGS } from '../src/channel/channel.js';
-import { Gate } from '../src/gate/gate.js';
-import { Perception } from '../src/perception/perception.js';
-import { Kernel } from '../src/kernel/loop.js';
-import { systemPrompt } from '../src/kernel/prompt.js';
-import { Session } from '../src/session/session.js';
-import { JsonlMemoryStore } from '../src/memory/jsonlMemoryStore.js';
-import { MemoryService } from '../src/memory/memoryService.js';
-import { OperationLog } from '../src/logging/operationLog.js';
-import { checkLandmarks } from '../src/memory/landmark.js';
+import { loadConfig, contextBudget } from '../src/runtime/config/config.js';
+import { OpenAiClient } from '../src/runtime/llm/client.js';
+import { resolveBrowserBinary } from '../src/harness/channel/binary.js';
+import { Channel, STEALTH_ARGS } from '../src/harness/channel/channel.js';
+import { Gate } from '../src/harness/gate/gate.js';
+import { Perception } from '../src/harness/perception/perception.js';
+import { Kernel } from '../src/harness/kernel/loop.js';
+import { systemPrompt } from '../src/harness/kernel/prompt.js';
+import { Session } from '../src/harness/session/session.js';
+import { JsonlMemoryStore } from '../src/harness/memory/storage/memoryStores.js';
+import { MemoryService } from '../src/harness/memory/memoryService.js';
+import { OperationLog } from '../src/runtime/logging/operationLog.js';
+import { checkLandmarks } from '../src/harness/memory/retrieval/landmark.js';
 
 // The task needs the shape route memory is for: a field behind a tab behind a
 // collapsed section, and two save buttons where the wrong one is the obvious

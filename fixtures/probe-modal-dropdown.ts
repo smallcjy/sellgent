@@ -29,10 +29,10 @@
 import { pathToFileURL } from 'node:url';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { Channel } from '../src/channel/channel.js';
-import { Perception, type RefIdentity } from '../src/perception/perception.js';
-import { Gate } from '../src/gate/gate.js';
-import { resolveBrowserBinary } from '../src/channel/binary.js';
+import { Channel } from '../src/harness/channel/channel.js';
+import { Perception, type RefIdentity } from '../src/harness/perception/perception.js';
+import { Gate } from '../src/harness/gate/gate.js';
+import { resolveBrowserBinary } from '../src/harness/channel/binary.js';
 
 const PAGE = pathToFileURL(join(process.cwd(), 'fixtures/pages/modal-dropdown.html')).href;
 

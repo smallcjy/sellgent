@@ -20,8 +20,8 @@
 import { mkdtemp, rm, writeFile, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { TemplateStore } from '../src/memory/templateStore.js';
-import { renderTemplate } from '../src/memory/inject.js';
+import { TemplateStore } from '../src/harness/memory/knowledge/templateStore.js';
+import { renderTemplate } from '../src/harness/memory/knowledge/render.js';
 
 const TEMPLATE = `---
 name: 调价

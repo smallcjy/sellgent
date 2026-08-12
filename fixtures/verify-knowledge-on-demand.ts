@@ -18,8 +18,8 @@
 import { mkdtemp, rm, writeFile, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { TemplateStore } from '../src/memory/templateStore.js';
-import { renderKnowledgeCatalogue, renderLoadedKnowledge } from '../src/memory/inject.js';
+import { TemplateStore } from '../src/harness/memory/knowledge/templateStore.js';
+import { renderKnowledgeCatalogue, renderLoadedKnowledge } from '../src/harness/memory/knowledge/render.js';
 
 const PRICING = `---
 source: 公司定价手册 v3 / 2026-07 财务确认
@@ -121,7 +121,7 @@ async function main(): Promise<void> {
 
   // ── Exact reads defer size to the unified request packer ──────────────────
 
-  const { MemoryService } = await import('../src/memory/memoryService.js');
+  const { MemoryService } = await import('../src/harness/memory/memoryService.js');
   const budget = 24000;
 
   await writeFile(

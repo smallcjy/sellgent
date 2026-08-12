@@ -12,7 +12,7 @@ import {
   KNOWLEDGE_CHUNK_HARD_MAX_TOKENS,
   TemplateStore,
   chunkKnowledgeDocument,
-} from '../src/memory/templateStore.js';
+} from '../src/harness/memory/knowledge/templateStore.js';
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);

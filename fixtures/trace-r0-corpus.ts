@@ -15,9 +15,9 @@
 
 import { mkdir, readdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { JsonlMemoryStore } from '../src/memory/jsonlMemoryStore.js';
-import type { MemoryEntry } from '../src/memory/memoryStore.js';
-import { TemplateStore } from '../src/memory/templateStore.js';
+import { JsonlMemoryStore } from '../src/harness/memory/storage/memoryStores.js';
+import type { MemoryEntry } from '../src/harness/memory/storage/memoryStore.js';
+import { TemplateStore } from '../src/harness/memory/knowledge/templateStore.js';
 
 const SEED = 'r0-shopify-2026-08-08';
 const TARGET_ORIGIN = 'https://admin.shopify.com';

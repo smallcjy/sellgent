@@ -2,8 +2,8 @@
 import { pathToFileURL } from 'node:url';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { Channel } from '../src/channel/channel.js';
-import { resolveBrowserBinary } from '../src/channel/binary.js';
+import { Channel } from '../src/harness/channel/channel.js';
+import { resolveBrowserBinary } from '../src/harness/channel/binary.js';
 
 const PAGE = pathToFileURL(join(process.cwd(), 'fixtures/pages/modal-dropdown.html')).href;
 

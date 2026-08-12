@@ -14,9 +14,9 @@ import {
   SqliteMemoryStore,
   type SparseCandidate,
   type SparseRetrievalRequest,
-} from '../src/memory/jsonlMemoryStore.js';
-import { MemoryService } from '../src/memory/memoryService.js';
-import { TemplateStore } from '../src/memory/templateStore.js';
+} from '../src/harness/memory/storage/memoryStores.js';
+import { MemoryService } from '../src/harness/memory/memoryService.js';
+import { TemplateStore } from '../src/harness/memory/knowledge/templateStore.js';
 
 const r0Dir = resolve(process.cwd(), 'memory', 'r0');
 

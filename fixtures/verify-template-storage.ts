@@ -15,10 +15,10 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { TemplateStore } from '../src/memory/templateStore.js';
-import { distillTemplate } from '../src/memory/distillTemplate.js';
-import { loadConfig } from '../src/config/config.js';
-import { OpenAiClient } from '../src/llm/client.js';
+import { TemplateStore } from '../src/harness/memory/knowledge/templateStore.js';
+import { distillTemplate } from '../src/harness/memory/distillation/template.js';
+import { loadConfig } from '../src/runtime/config/config.js';
+import { OpenAiClient } from '../src/runtime/llm/client.js';
 
 // A manually-written template in the documented format
 const MANUAL_TEMPLATE = `---

@@ -10,7 +10,7 @@ import { cp, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { TemplateStore } from '../src/memory/templateStore.js';
+import { TemplateStore } from '../src/harness/memory/knowledge/templateStore.js';
 
 const sourceKnowledge = resolve(process.cwd(), 'memory', 'knowledge');
 const targetName = '定价器知识文档';

@@ -9,8 +9,8 @@
 import { access, cp, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { loadConfig } from '../src/config/config.js';
-import { createEmbeddingClient, DashscopeRerankClient, type RerankResult } from '../src/llm/client.js';
+import { loadConfig } from '../src/runtime/config/config.js';
+import { createEmbeddingClient, DashscopeRerankClient, type RerankResult } from '../src/runtime/llm/client.js';
 import {
   SqliteMemoryStore,
   type DenseCandidate,
@@ -18,10 +18,10 @@ import {
   type SparseCandidate,
   type SparseRetrievalKind,
   type SparseRetrievalRequest,
-} from '../src/memory/jsonlMemoryStore.js';
-import { TemplateStore } from '../src/memory/templateStore.js';
-import { checkLandmarks } from '../src/memory/landmark.js';
-import type { MemoryEntry } from '../src/memory/memoryStore.js';
+} from '../src/harness/memory/storage/memoryStores.js';
+import { TemplateStore } from '../src/harness/memory/knowledge/templateStore.js';
+import { checkLandmarks } from '../src/harness/memory/retrieval/landmark.js';
+import type { MemoryEntry } from '../src/harness/memory/storage/memoryStore.js';
 
 const r0Dir = resolve(process.cwd(), 'memory', 'r0');
 const denseCachePath = join(r0Dir, 'r3-eval-dense-cache.sqlite');

@@ -13,8 +13,8 @@
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { JsonlMemoryStore } from '../src/memory/jsonlMemoryStore.js';
-import type { NewMemoryEntry } from '../src/memory/memoryStore.js';
+import { JsonlMemoryStore } from '../src/harness/memory/storage/memoryStores.js';
+import type { NewMemoryEntry } from '../src/harness/memory/storage/memoryStore.js';
 
 function check(name: string, actual: unknown, expected: unknown): void {
   const pass = JSON.stringify(actual) === JSON.stringify(expected);

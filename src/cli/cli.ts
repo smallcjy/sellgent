@@ -2,20 +2,20 @@ import { stdout } from 'node:process';
 import { readFile, appendFile, mkdir } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import type { ChatCompletionMessageParam } from 'openai/resources/chat/completions';
-import { Session } from '../session/session.js';
-import type { Kernel, KernelUI } from '../kernel/loop.js';
-import { systemPrompt } from '../kernel/prompt.js';
-import type { PermissionLevel } from '../config/config.js';
-import { resolveCtrlCAction, type CtrlCState } from '../agent/interrupt.js';
+import { Session } from '../harness/session/session.js';
+import type { Kernel, KernelUI } from '../harness/kernel/loop.js';
+import { systemPrompt } from '../harness/kernel/prompt.js';
+import type { PermissionLevel } from '../runtime/config/config.js';
+import { resolveCtrlCAction, type CtrlCState } from '../runtime/interrupt.js';
 import { bold, dim, cyan, green, gray, yellow, red, glyph } from './style.js';
 import { renderBanner } from './banner.js';
 import { Spinner } from './spinner.js';
 import { RawInput } from './rawInput.js';
 import { InputHistory } from './lineEditor.js';
-import type { MemoryStore } from '../memory/memoryStore.js';
-import type { TemplateStore } from '../memory/templateStore.js';
-import type { SessionStore } from '../session/sessionStore.js';
-import type { LlmClient } from '../llm/client.js';
+import type { MemoryStore } from '../harness/memory/storage/memoryStore.js';
+import type { TemplateStore } from '../harness/memory/knowledge/templateStore.js';
+import type { SessionStore } from '../harness/session/sessionStore.js';
+import type { LlmClient } from '../runtime/llm/client.js';
 
 /**
  * The terminal surface: one conversation, nothing else.
@@ -719,8 +719,8 @@ export class Cli {
     const messages = await this.messagesToTemplate(sessionId);
     if (!messages) return;
 
-    const { compressTranscript } = await import('../memory/transcript.js');
-    const { distillTemplate } = await import('../memory/distillTemplate.js');
+    const { compressTranscript } = await import('../harness/memory/distillation/transcript.js');
+    const { distillTemplate } = await import('../harness/memory/distillation/template.js');
 
     // Half the context budget: the distiller call carries its system prompt as
     // well, and a transcript that filled the window would leave nothing to

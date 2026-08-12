@@ -5,7 +5,7 @@
 // 再用 `node --build-sea` 一步生成注入好的可执行文件（Node 22+ 单步流程，不再需要单独跑 postject）。
 //
 // 产物：dist/sellgent.exe（Windows x64，随运行机器的 node 版本；本项目当前锁定 Node 22+）。
-// 运行期资源路径（.env / data / logs / sessions）由 src/env/baseDir.ts 统一解析为 exe 所在目录。
+// 运行期资源路径（.env / data / logs / sessions）由 src/runtime/env/baseDir.ts 统一解析为 exe 所在目录。
 import { build } from 'esbuild';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, rmSync } from 'node:fs';

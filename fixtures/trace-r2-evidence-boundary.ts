@@ -8,8 +8,8 @@
 import { cp, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { TemplateStore } from '../src/memory/templateStore.js';
-import { renderKnowledgeEvidence, renderLoadedKnowledge } from '../src/memory/inject.js';
+import { TemplateStore } from '../src/harness/memory/knowledge/templateStore.js';
+import { renderKnowledgeEvidence, renderLoadedKnowledge } from '../src/harness/memory/knowledge/render.js';
 
 const sourceKnowledge = resolve(process.cwd(), 'memory', 'knowledge');
 const targetName = '定价器知识文档';

@@ -6,7 +6,7 @@
   "scripts": {
     "start": "tsx src/index.ts",
     "test": "tsx --test src/**/*.test.ts",
-    "samples": "tsx src/session/observationKey.samples.ts && tsx src/channel/verbs.samples.ts && tsx src/gate/refFreshness.samples.ts && tsx src/gate/sensitivity.samples.ts && tsx src/gate/judge.samples.ts && tsx src/memory/goalMatch.samples.ts && tsx src/memory/landmark.samples.ts && tsx src/perception/refResolution.samples.ts",
+    "samples": "tsx src/harness/session/observationKey.samples.ts && tsx src/harness/channel/verbs.samples.ts && tsx src/harness/gate/refFreshness.samples.ts && tsx src/harness/gate/sensitivity.samples.ts && tsx src/harness/gate/judge.samples.ts && tsx src/harness/memory/retrieval/goalMatch.samples.ts && tsx src/harness/memory/retrieval/landmark.samples.ts && tsx src/harness/perception/refResolution.samples.ts",
     "typecheck": "tsc --noEmit",
     "build:exe": "node scripts/build-exe.mjs"
   },

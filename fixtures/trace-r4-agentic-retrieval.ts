@@ -9,12 +9,12 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ChatCompletionMessageParam } from 'openai/resources/chat/completions';
-import type { LlmClient, RerankProvider } from '../src/llm/client.js';
-import { SqliteMemoryStore } from '../src/memory/jsonlMemoryStore.js';
-import { MemoryService } from '../src/memory/memoryService.js';
-import type { RetrievalControllerDiagnostic } from '../src/memory/retrievalController.js';
-import { renderEvidencePack } from '../src/memory/evidencePack.js';
-import { TemplateStore } from '../src/memory/templateStore.js';
+import type { LlmClient, RerankProvider } from '../src/runtime/llm/client.js';
+import { SqliteMemoryStore } from '../src/harness/memory/storage/memoryStores.js';
+import { MemoryService } from '../src/harness/memory/memoryService.js';
+import type { RetrievalControllerDiagnostic } from '../src/harness/memory/retrieval/controller.js';
+import { renderEvidencePack } from '../src/harness/memory/retrieval/evidencePack.js';
+import { TemplateStore } from '../src/harness/memory/knowledge/templateStore.js';
 
 const origin = 'https://admin.shopify.com';
 const account = 'agent-dev-001';

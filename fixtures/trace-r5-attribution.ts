@@ -4,11 +4,11 @@
  * Returned-but-budget-dropped evidence stays returned, never injected/used.
  */
 import type { ChatCompletionMessageParam, ChatCompletionTool } from 'openai/resources/chat/completions';
-import { Session } from '../src/session/session.js';
-import { Kernel } from '../src/kernel/loop.js';
-import type { MemoryPort } from '../src/memory/port.js';
-import type { LlmClient } from '../src/llm/client.js';
-import type { EvidencePack } from '../src/memory/evidencePack.js';
+import { Session } from '../src/harness/session/session.js';
+import { Kernel } from '../src/harness/kernel/loop.js';
+import type { MemoryPort } from '../src/harness/memory/port.js';
+import type { LlmClient } from '../src/runtime/llm/client.js';
+import type { EvidencePack } from '../src/harness/memory/retrieval/evidencePack.js';
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);

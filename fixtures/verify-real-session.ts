@@ -15,7 +15,7 @@ import {
   Session,
   dropTrailingIncompleteTurn,
   observationKey,
-} from '../src/session/session.js';
+} from '../src/harness/session/session.js';
 
 const path = process.argv[2] ?? 'sessions/last.jsonl';
 

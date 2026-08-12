@@ -17,11 +17,11 @@
 import { mkdtemp, rm, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { TemplateStore } from '../src/memory/templateStore.js';
-import { MemoryService } from '../src/memory/memoryService.js';
-import { JsonlMemoryStore } from '../src/memory/jsonlMemoryStore.js';
-import type { LlmClient } from '../src/llm/client.js';
-import type { Perception } from '../src/perception/perception.js';
+import { TemplateStore } from '../src/harness/memory/knowledge/templateStore.js';
+import { MemoryService } from '../src/harness/memory/memoryService.js';
+import { JsonlMemoryStore } from '../src/harness/memory/storage/memoryStores.js';
+import type { LlmClient } from '../src/runtime/llm/client.js';
+import type { Perception } from '../src/harness/perception/perception.js';
 
 // Mock LLM client that returns a valid template
 class MockLlmClient implements LlmClient {

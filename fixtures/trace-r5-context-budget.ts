@@ -6,14 +6,14 @@
  */
 import { readFile, readdir } from 'node:fs/promises';
 import type { ChatCompletionMessageParam, ChatCompletionTool } from 'openai/resources/chat/completions';
-import { ContextBudgetError, Session } from '../src/session/session.js';
-import { estimateRequestTokens } from '../src/session/tokenEstimate.js';
-import { Kernel } from '../src/kernel/loop.js';
-import type { MemoryPort } from '../src/memory/port.js';
-import { systemPrompt } from '../src/kernel/prompt.js';
-import { toolsForCapabilities } from '../src/kernel/tools.js';
-import type { LlmClient } from '../src/llm/client.js';
-import { renderEvidencePack, renderEvidencePackVariants, type EvidencePack } from '../src/memory/evidencePack.js';
+import { ContextBudgetError, Session } from '../src/harness/session/session.js';
+import { estimateRequestTokens } from '../src/harness/session/tokenEstimate.js';
+import { Kernel } from '../src/harness/kernel/loop.js';
+import type { MemoryPort } from '../src/harness/memory/port.js';
+import { systemPrompt } from '../src/harness/kernel/prompt.js';
+import { toolsForCapabilities } from '../src/harness/kernel/tools.js';
+import type { LlmClient } from '../src/runtime/llm/client.js';
+import { renderEvidencePack, renderEvidencePackVariants, type EvidencePack } from '../src/harness/memory/retrieval/evidencePack.js';
 
 const BUDGET = 20_000;
 const SHOPIFY_URL = 'https://admin.shopify.com/store/agent-dev-001/products';

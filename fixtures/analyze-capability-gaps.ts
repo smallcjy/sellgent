@@ -8,7 +8,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-const capabilitiesPath = join(process.cwd(), 'src/capability/registry.ts');
+const capabilitiesPath = join(process.cwd(), 'src/harness/memory/capability/registry.ts');
 const capContent = readFileSync(capabilitiesPath, 'utf-8');
 const capMatch = /export const BROWSER_CAPABILITIES = `([\s\S]+?)`\.trim\(\);/.exec(capContent);
 if (!capMatch) throw new Error('Cannot find BROWSER_CAPABILITIES');

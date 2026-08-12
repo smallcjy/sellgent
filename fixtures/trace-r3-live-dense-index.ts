@@ -10,14 +10,14 @@ import { cp, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { loadConfig } from '../src/config/config.js';
-import { createEmbeddingClient } from '../src/llm/client.js';
+import { loadConfig } from '../src/runtime/config/config.js';
+import { createEmbeddingClient } from '../src/runtime/llm/client.js';
 import {
   migrateJsonlMemoryStore,
   SqliteMemoryStore,
   type SparseRetrievalRequest,
-} from '../src/memory/jsonlMemoryStore.js';
-import { TemplateStore } from '../src/memory/templateStore.js';
+} from '../src/harness/memory/storage/memoryStores.js';
+import { TemplateStore } from '../src/harness/memory/knowledge/templateStore.js';
 
 const r0Dir = resolve(process.cwd(), 'memory', 'r0');
 

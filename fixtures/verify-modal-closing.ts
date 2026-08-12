@@ -8,7 +8,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-const capabilitiesPath = join(process.cwd(), 'src/capability/registry.ts');
+const capabilitiesPath = join(process.cwd(), 'src/harness/memory/capability/registry.ts');
 const content = readFileSync(capabilitiesPath, 'utf-8');
 
 // Extract the BROWSER_CAPABILITIES constant

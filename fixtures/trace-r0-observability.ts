@@ -13,11 +13,11 @@
 
 import { readdir, readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { estimateTokens } from '../src/session/tokenEstimate.js';
-import { renderKnowledgeCatalogue, renderMemories } from '../src/memory/inject.js';
-import { JsonlMemoryStore } from '../src/memory/jsonlMemoryStore.js';
-import type { MemoryEntry } from '../src/memory/memoryStore.js';
-import { TemplateStore } from '../src/memory/templateStore.js';
+import { estimateTokens } from '../src/harness/session/tokenEstimate.js';
+import { renderKnowledgeCatalogue, renderMemories } from '../src/harness/memory/knowledge/render.js';
+import { JsonlMemoryStore } from '../src/harness/memory/storage/memoryStores.js';
+import type { MemoryEntry } from '../src/harness/memory/storage/memoryStore.js';
+import { TemplateStore } from '../src/harness/memory/knowledge/templateStore.js';
 
 interface EvidenceIds {
   memory: string[];

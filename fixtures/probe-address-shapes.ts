@@ -46,8 +46,8 @@ import { join } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
-import { execChannel, type ChannelResult } from '../src/channel/exec.js';
-import { resolveBrowserBinary } from '../src/channel/binary.js';
+import { execChannel, type ChannelResult } from '../src/harness/channel/exec.js';
+import { resolveBrowserBinary } from '../src/harness/channel/binary.js';
 
 const execFileAsync = promisify(execFile);
 const binary = resolveBrowserBinary();

@@ -12,7 +12,7 @@ import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { TemplateStore } from '../src/memory/templateStore.js';
+import { TemplateStore } from '../src/harness/memory/knowledge/templateStore.js';
 
 const sourceRoot = resolve(process.env.MEMORY_DIR ?? join(process.cwd(), 'memory', 'r0'));
 const targetName = 'shopify-products-overview';

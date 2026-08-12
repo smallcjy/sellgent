@@ -5,8 +5,8 @@
  * verifies the configured vector contract, and never prints credentials,
  * request text, or vector values.
  */
-import { loadConfig } from '../src/config/config.js';
-import { createEmbeddingClient } from '../src/llm/client.js';
+import { loadConfig } from '../src/runtime/config/config.js';
+import { createEmbeddingClient } from '../src/runtime/llm/client.js';
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);

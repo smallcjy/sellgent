@@ -30,10 +30,10 @@
 import { pathToFileURL } from 'node:url';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { Channel } from '../src/channel/channel.js';
-import { Perception } from '../src/perception/perception.js';
-import { resolveColumns } from '../src/perception/columnLabels.js';
-import { resolveBrowserBinary } from '../src/channel/binary.js';
+import { Channel } from '../src/harness/channel/channel.js';
+import { Perception } from '../src/harness/perception/perception.js';
+import { resolveColumns } from '../src/harness/perception/columnLabels.js';
+import { resolveBrowserBinary } from '../src/harness/channel/binary.js';
 
 /** Left-to-right column order as the fixture lays it out. */
 const COLUMNS = [

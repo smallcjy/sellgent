@@ -7,24 +7,24 @@
 
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
-import { loadConfig, contextBudget } from './config/config.js';
-import { getBaseDir } from './env/baseDir.js';
-import { createEmbeddingClient, DashscopeRerankClient, OpenAiClient } from './llm/client.js';
-import { resolveBrowserBinary } from './channel/binary.js';
-import { Channel, STEALTH_ARGS } from './channel/channel.js';
-import { Gate } from './gate/gate.js';
-import { Perception } from './perception/perception.js';
-import { Kernel } from './kernel/loop.js';
-import { systemPrompt } from './kernel/prompt.js';
-import { Session } from './session/session.js';
-import { JsonlSessionStore } from './session/jsonlSessionStore.js';
-import { migrateJsonlMemoryStore, SqliteMemoryStore } from './memory/jsonlMemoryStore.js';
-import { TemplateStore } from './memory/templateStore.js';
-import { MemoryService } from './memory/memoryService.js';
-import { OperationLog } from './logging/operationLog.js';
+import { loadConfig, contextBudget } from './runtime/config/config.js';
+import { getBaseDir } from './runtime/env/baseDir.js';
+import { createEmbeddingClient, DashscopeRerankClient, OpenAiClient } from './runtime/llm/client.js';
+import { resolveBrowserBinary } from './harness/channel/binary.js';
+import { Channel, STEALTH_ARGS } from './harness/channel/channel.js';
+import { Gate } from './harness/gate/gate.js';
+import { Perception } from './harness/perception/perception.js';
+import { Kernel } from './harness/kernel/loop.js';
+import { systemPrompt } from './harness/kernel/prompt.js';
+import { Session } from './harness/session/session.js';
+import { JsonlSessionStore } from './harness/session/jsonlSessionStore.js';
+import { migrateJsonlMemoryStore, SqliteMemoryStore } from './harness/memory/storage/memoryStores.js';
+import { TemplateStore } from './harness/memory/knowledge/templateStore.js';
+import { MemoryService } from './harness/memory/memoryService.js';
+import { OperationLog } from './runtime/logging/operationLog.js';
 import { Cli } from './cli/cli.js';
 import { dim } from './cli/style.js';
-import { setEnv } from './env/writter.js';
+import { setEnv } from './runtime/env/writer.js';
 
 async function main(): Promise<void> {
   let config;

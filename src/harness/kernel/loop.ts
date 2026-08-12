@@ -1,0 +1,1431 @@
+import { randomUUID } from 'node:crypto';
+import type { ChatCompletionMessageParam } from 'openai/resources/chat/completions';
+import type { LlmClient } from '../../runtime/llm/client.js';
+import {
+  ContextBudgetError,
+  type Session,
+  type ToolResultPacking,
+} from '../session/session.js';
+import type { SessionStore } from '../session/sessionStore.js';
+import type {
+  Channel,
+  ChannelOutcome,
+  Verdict,
+  VerifiedChannelOutcome,
+} from '../channel/channel.js';
+import type { Perception } from '../perception/perception.js';
+import type { OperationLog } from '../../runtime/logging/operationLog.js';
+import type { Gate } from '../gate/gate.js';
+import { isAbortError } from '../../runtime/interrupt.js';
+import { renderVerdict } from '../gate/judge.js';
+import {
+  BROWSER_TOOL_NAME,
+  BROWSER_BATCH_TOOL_NAME,
+  BROWSER_CHOOSE_TOOL_NAME,
+  FINISH_TOOL_NAME,
+  KNOWLEDGE_TOOL_NAME,
+  RETRIEVE_EVIDENCE_TOOL_NAME,
+  CapabilityManager,
+  capabilityForTool,
+  toolsForCapabilities,
+} from './tools.js';
+import { CapabilityRuntime } from '../memory/capability/runtime.js';
+import type { ChooseSpec } from '../gate/gate.js';
+import { classify } from '../channel/verbs.js';
+import { annotateColumns, resolveColumns } from '../perception/columnLabels.js';
+import {
+  compareAnchor,
+  isScroll,
+  readAnchor,
+  renderScrollEffect,
+  scrollAnchor,
+  type ScrollEffect,
+} from '../perception/scrollEffect.js';
+import { debugLog } from '../../runtime/logging/debug.js';
+import {
+  renderEvidencePack,
+  renderEvidencePackVariants,
+  type EvidencePack,
+} from '../memory/retrieval/evidencePack.js';
+import type { FinishedRun, MemoryPort } from '../memory/port.js';
+
+/**
+ * The kernel loop: observe → decide → act → observe → judge.
+ *
+ * Carried over deliberately from the old 796-line loop: multi-round
+ * orchestration, abort propagation, the session-persistence hook, and the
+ * context-budget call site. Left behind: the e-commerce system prompt, the
+ * `executeRead` whose body was a `throw`, and the ~140 unreachable lines of
+ * `executeWriteBatch`.
+ *
+ * What the loop does NOT do is decide whether a command may run. That belongs
+ * to the channel, in one place. A loop that also classified would be a second
+ * decision point, and two of them drift.
+ */
+
+export type StopReason = 'done' | 'blocked' | 'max_rounds' | 'aborted' | 'error';
+
+export interface TurnResult {
+  stopReason: StopReason;
+  /** What the user is told. Absent when the turn was cut short. */
+  summary?: string;
+  rounds: number;
+}
+
+/** What one turn did, accumulated as it runs so a `done` exit can offer it. */
+interface Trajectory {
+  steps: string[];
+  writes: number;
+  snapshotBeforeLastWrite?: string;
+  urlBeforeLastWrite?: string;
+  /** Names of knowledge documents read this turn, in order, no duplicates. */
+  knowledgeUsed: string[];
+}
+
+/** What the user sees while a turn runs. */
+export interface KernelUI {
+  onTextDelta(delta: string): void;
+  /** One line of progress. The detail stays in the audit log. */
+  onProgress(purpose: string, command: readonly string[]): void;
+  /**
+   * Optional: called after a tool completes, so the progress line can update
+   * from ⏺ to ✓ (success) or ✗ (failure). Only fires when the line is still
+   * the last thing printed — if a confirmation card or notice interrupted, the
+   * update is skipped (rewriting would clobber unrelated output).
+   */
+  onProgressDone?(ok: boolean): void;
+  /**
+   * Post a notice to the user.
+   *
+   * `kind` shapes the visual weight:
+   * - `'warning'` — intent failure or any unexpected-but-recoverable state.
+   *   Rendered with a yellow ⚠ so it is unmissable; the user needs to act.
+   * - `'error'`   — the turn ended on an unhandled exception. Red ✗.
+   * - `'info'`    — background housekeeping failure (audit log, session save).
+   *   Dim, no icon — worth mentioning, but not worth alarming.
+   *
+   * Default is `'info'` for backward compatibility with callers that have
+   * not yet been updated.
+   */
+  onNotice(message: string, kind?: 'warning' | 'error' | 'info'): void;
+}
+
+export interface KernelDeps {
+  llm: LlmClient;
+  channel: Channel;
+  gate: Gate;
+  perception: Perception;
+  sessionStore: SessionStore;
+  log: OperationLog;
+  ui: KernelUI;
+  maxRounds: number;
+  budget: number;
+  minKeepTurns: number;
+  charsPerToken: number;
+  /**
+   * Cross-session memory. Optional: without it the loop behaves exactly as
+   * before, which is what the trace fixtures recorded.
+   */
+  memory?: MemoryPort;
+}
+
+export class Kernel {
+  /**
+   * The last `@eN` the model acted on.
+   *
+   * A page-level scroll carries no selector, so there is nothing in the command
+   * itself to measure. The element the model was last working with is the best
+   * available stand-in: it is on the part of the page the model cares about, and
+   * if the page scrolled, its viewport position moved. Undefined until the model
+   * has targeted a ref, which only costs the check on a scroll issued before any
+   * other action.
+   */
+  private lastRef: string | undefined;
+
+  private readonly capabilityManager: CapabilityManager;
+  private readonly capabilityRuntime: CapabilityRuntime;
+
+  constructor(private readonly deps: KernelDeps) {
+    this.capabilityRuntime = new CapabilityRuntime(deps.channel);
+    this.capabilityManager = new CapabilityManager({
+      runtime: this.capabilityRuntime,
+      currentUrl: (signal) => deps.perception.currentUrl(signal),
+    });
+  }
+
+  async runTurn(
+    session: Session,
+    instruction: string,
+    signal?: AbortSignal,
+    templateContext?: { name: string; data: string },
+  ): Promise<TurnResult> {
+    // A submitted instruction belongs to the conversation before any
+    // turn-preparation I/O. Ctrl-C can arrive while a template or the knowledge
+    // catalogue is loading; recording here means that interruption cannot make
+    // the user's already-submitted message disappear from the next turn.
+    session.addUser(instruction);
+
+    // Templates resolve before the turn starts, not at the first injection
+    // point. Injection happens from round two, by which time round one has
+    // already navigated — so a template that cannot be run would be discovered
+    // with the browser somewhere and the user believing their rules were
+    // loaded. Resolved here, "cannot run" costs a re-typed command.
+    let templateNotes = '';
+    if (templateContext && this.deps.memory?.recallTemplate) {
+      const resolved = await this.deps.memory.recallTemplate(
+        templateContext.name,
+        templateContext.data,
+        signal,
+      );
+      if (!resolved.ok) {
+        this.deps.ui.onNotice(resolved.reason, 'warning');
+        return { stopReason: 'blocked', rounds: 0 };
+      }
+      templateNotes = resolved.text;
+    }
+
+    let rounds = 0;
+    // Recalled once per turn and reused every round. Recall costs a page read,
+    // so it is not repeated; the notes themselves have to be re-inserted each
+    // round because the view is rebuilt from scratch every time.
+    let memoryInjected = false;
+    let memoryNotes = '';
+    // The route, once one has passed its landmark gate. Kept from then on so the
+    // model is not handed directions again on the round after it followed them.
+    let routeNotes = '';
+    let routeApplied = false;
+    const packedToolResults = new Map<string, ToolResultPacking>();
+    const retrievalPacks = new Map<string, EvidencePack>();
+    const injectedEvidence = new Map<string, Set<string>>();
+    const usedEvidence = new Map<string, Set<string>>();
+    const turnRunId = randomUUID();
+
+    // The trajectory, kept so a successful run can be offered as a route.
+    // Purposes rather than argv: the route is prose about where things are, and
+    // `fill @e3 5499` says nothing a later session could use.
+    const trajectory: Trajectory = { steps: [], writes: 0, knowledgeUsed: [] };
+
+    try {
+      while (rounds < this.deps.maxRounds) {
+        if (signal?.aborted) return this.stop(session, 'aborted', rounds, instruction, undefined, trajectory);
+        rounds++;
+
+        // Recall once the browser is actually somewhere. Before that there is no
+        // origin to key on — the first round is usually the navigation that
+        // creates one — so the notes are fetched from round two onward and then
+        // reused for the rest of the turn.
+        //
+        // They go into the view every round, not just the round they were
+        // fetched: `viewForLlm` builds a fresh array each call, so anything
+        // pushed onto one round's view is gone by the next. Injecting once meant
+        // the notes were present for a single LLM call and absent for the
+        // decision that actually mattered.
+        //
+        // Position is directly after the system prompt, not at the end. What the
+        // user standing instructions are belongs with the other standing
+        // instructions; appended after the whole transcript they read as the
+        // least recent thing in the context.
+        //
+        // Into the view, never into the session: memory is derived state, and
+        // writing it into history would persist it as conversation and feed it
+        // back into itself on the next restore.
+        if (this.deps.memory && rounds > 1) {
+          if (!memoryInjected) {
+            memoryInjected = true;
+            memoryNotes = await this.recall(instruction, signal);
+          }
+
+
+          // The route is re-asked every round, unlike the notes, because its
+          // last gate is a question about the page as it stands now. Landmarks
+          // are recorded at the destination, so on the round that merely opens
+          // the site they do not resolve yet — "not there yet" and "expired"
+          // look identical from one look, and only the first is worth retrying.
+          //
+          // Stops once applied: the route is directions to a place, and repeating
+          // them after arrival is telling the model to start over.
+          if (!routeApplied) {
+            const hint = await this.recallRoute(instruction, signal);
+            if (hint) {
+              routeNotes = hint;
+              routeApplied = true;
+            }
+          }
+
+        }
+
+        const disclosure = await this.capabilityManager.resolve(signal);
+        const capabilities = disclosure.active.capabilities;
+        const tools = toolsForCapabilities(capabilities);
+        const capabilityIds = capabilities.map(({ id }) => id).join(', ');
+        const capabilityRefs = capabilities.map(
+          ({ id, fingerprint, source }) => `${id}#${fingerprint.slice(0, 12)} (${source})`,
+        ).join(', ');
+        const capabilityDiagnostics = disclosure.active.diagnostics.map(
+          ({ directory, code, message }) => `${directory}: ${code} (${message})`,
+        ).join(', ');
+        debugLog(
+          `Capability registry generation ${disclosure.active.registryGeneration} active: [${capabilityRefs}]; `
+          + `lifecycle: generation ${disclosure.active.generation} ${disclosure.kind} `
+          + `${disclosure.active.settling ? 'settling' : 'stable'}; `
+          + `diagnostics: [${capabilityDiagnostics}]; `
+          + `page capability prompts: [${capabilityIds}]; `
+          + `LLM tools: ${tools.map((tool) => tool.function.name).join(', ')}`,
+        );
+
+        let packed;
+        try {
+          packed = session.packForLlm(
+            {
+              budget: this.deps.budget,
+              minKeepTurns: this.deps.minKeepTurns,
+              charsPerToken: this.deps.charsPerToken,
+            },
+            {
+              tools,
+              ...(templateNotes ? { template: templateNotes } : {}),
+              ...(routeNotes ? { route: routeNotes } : {}),
+              ...(memoryNotes ? { standingPreference: memoryNotes } : {}),
+              capabilityPrompts: capabilities.map(({ prompt }) => prompt),
+              toolResults: packedToolResults,
+            },
+          );
+        } catch (error) {
+          if (!(error instanceof ContextBudgetError)) throw error;
+          this.deps.ui.onNotice(error.message, 'warning');
+          return this.stop(session, 'blocked', rounds, instruction, error.message, trajectory);
+        }
+        debugLog(`[context-budget] ${JSON.stringify(packed.diagnostics)}`);
+        markInjectedEvidence(
+          this.deps.memory,
+          retrievalPacks,
+          packed.messages,
+          injectedEvidence,
+        );
+
+        const agentStarted = Date.now();
+        const agentRetriesBefore = llmRetryCount(this.deps.llm);
+        const response = await this.deps.llm.chat(packed.messages, packed.tools, {
+          ...(signal ? { signal } : {}),
+          onTextDelta: (d) => this.deps.ui.onTextDelta(d),
+        });
+        debugRuntimeTiming({
+          turnRunId,
+          stage: 'main_agent',
+          round: rounds,
+          durationMs: Date.now() - agentStarted,
+          status: 'ok',
+          providerRetries: llmRetryCount(this.deps.llm) - agentRetriesBefore,
+        });
+        markUsedEvidence(
+          this.deps.memory,
+          retrievalPacks,
+          response.text,
+          response.toolCalls.map((call) => call.rawArguments),
+          injectedEvidence,
+          usedEvidence,
+        );
+        session.addAssistant(response.raw);
+
+        // No tool call means the model answered in prose. Treat that as the
+        // end of the turn rather than nudging it toward `finish` — the user
+        // already has their answer on screen.
+        //
+        // This is a `done` exit like the `finish` one below, and the common one:
+        // a model that has finished usually just says so. Route offers have to
+        // hang off both, or they only ever fire on the rarer path.
+        if (response.toolCalls.length === 0) {
+          const summary = response.text ?? undefined;
+          await this.maybeOfferRoute(trajectory, instruction, summary, signal);
+          return this.stop(session, 'done', rounds, instruction, summary, trajectory);
+        }
+
+        // Concurrent reads — when every call in this response is a browser read,
+        // run them in parallel instead of in sequence. Reads are independent: each
+        // spawns its own subprocess against the same session, and reading does not
+        // change page state, so no ordering contract exists between them.
+        //
+        // The fast path requires all calls to be browser reads; the single-call
+        // common case falls through to the sequential loop below (same semantics,
+        // no overhead). Mixed batches (any write, finish, or error) also fall
+        // through — writes need the gate's sequential card-and-credential flow and
+        // cannot be parallelised.
+        if (response.toolCalls.length > 1) {
+          const reads: {
+            call: (typeof response.toolCalls)[number];
+            command: string[];
+            purpose: string;
+          }[] = [];
+          let allReads = true;
+
+          for (const call of response.toolCalls) {
+            if (call.name !== BROWSER_TOOL_NAME) {
+              allReads = false;
+              break;
+            }
+            const p = parseBrowserCall(call.rawArguments);
+            if (!p.ok) {
+              allReads = false;
+              break;
+            }
+            if (classify(p.command) !== 'read') {
+              allReads = false;
+              break;
+            }
+            // A scroll moves the page, so it is not independent of the reads
+            // beside it and its own effect has to be measured before and after.
+            // Both rule it out of the parallel batch; it takes the sequential
+            // path below, where that measurement happens.
+            if (isScroll(p.command)) {
+              allReads = false;
+              break;
+            }
+            reads.push({ call, command: p.command, purpose: p.purpose });
+          }
+
+          if (allReads) {
+            const settled = await Promise.all(
+              reads.map(async ({ call, command, purpose }) => {
+                const browserStarted = Date.now();
+                this.deps.ui.onProgress(purpose, command);
+                const outcome = await this.deps.channel.read(command, signal);
+                await withColumnLabels(command, outcome, this.deps.perception, signal);
+                const ok = outcome.kind === 'ran';
+                this.deps.ui.onProgressDone?.(ok);
+                debugRuntimeTiming({
+                  turnRunId,
+                  stage: 'browser',
+                  round: rounds,
+                  durationMs: Date.now() - browserStarted,
+                  status: ok ? 'ok' : 'error',
+                  parallel: true,
+                });
+                return { call, command, purpose, outcome };
+              }),
+            );
+
+            for (const { call, command, purpose, outcome } of settled) {
+              this.capabilityManager.observe(command, outcome);
+              await this.record({ command, purpose }, outcome, instruction, trajectory.knowledgeUsed);
+              session.addToolResult(
+                call.id,
+                outcome.kind === 'refused'
+                  ? outcome.message
+                  : renderResult(outcome.result),
+              );
+            }
+
+            continue; // All results added; fetch the next LLM response.
+          }
+        }
+
+        for (const call of response.toolCalls) {
+          // Tool availability is a model affordance, not authority. Re-check
+          // the live page at dispatch so a navigation in the same response, or
+          // a hallucinated tool name, cannot run a stale page capability.
+          const capability = capabilityForTool(call.name, disclosure.active.capabilities);
+          if (
+            capability
+            && !(await this.capabilityManager.allows(disclosure.active, call.name, signal))
+          ) {
+            session.addToolResult(
+              call.id,
+              `The ${capability.id} page capability is not active on the current page. Navigate to a page where it is supported, then inspect it before trying again.`,
+            );
+            continue;
+          }
+
+          if (capability) {
+            const resolved = this.capabilityRuntime.resolve(
+              capability,
+              call.name,
+              call.rawArguments,
+            );
+            if (!resolved.ok) {
+              session.addToolResult(call.id, resolved.message);
+              continue;
+            }
+            if (resolved.invocation.operation.effect === 'read') {
+              const { operation } = resolved.invocation;
+              const purpose = operation.progress;
+              const command = ['capability', capability.id, operation.name];
+              this.deps.ui.onProgress(purpose, command);
+              trajectory.steps.push(purpose);
+              const outcome = await this.capabilityRuntime.executeRead(resolved.invocation, signal);
+              const ok = outcome.kind === 'ran' && outcome.result.exitCode === 0;
+              this.deps.ui.onProgressDone?.(ok);
+              await this.capabilityManager.recordVerifiedOperation(capability, call.name, outcome);
+              await this.record({ command, purpose }, outcome, instruction, trajectory.knowledgeUsed);
+              session.addToolResult(
+                call.id,
+                capabilityTranscriptResult(
+                  capability.id,
+                  outcome.kind === 'refused' ? outcome.message : renderResult(outcome.result),
+                ),
+              );
+              continue;
+            }
+            if (resolved.invocation.operation.effect === 'composite-write') {
+              const { operation } = resolved.invocation;
+              const purpose = capabilityPurpose(resolved.invocation.input) || operation.progress;
+              const command = ['capability', capability.id, operation.name];
+              this.deps.ui.onProgress(purpose, command);
+              trajectory.steps.push(purpose);
+              const outcome = await this.deps.gate.requestCompositeWrite(resolved.invocation, purpose, signal);
+              if (outcome.kind === 'ran') trajectory.writes++;
+              if (outcome.kind === 'ran') this.capabilityManager.invalidate();
+              const ok = outcome.kind === 'ran' && (outcome.verdict == null || outcome.verdict.ok);
+              this.deps.ui.onProgressDone?.(ok);
+              await this.record({ command, purpose }, outcome, instruction, trajectory.knowledgeUsed);
+              session.addToolResult(
+                call.id,
+                capabilityTranscriptResult(
+                  capability.id,
+                  outcome.kind === 'refused'
+                    ? outcome.message
+                    : [renderResult(outcome.result), outcome.verdict ? renderVerdict(outcome.verdict) : '']
+                      .filter(Boolean)
+                      .join('\n\n'),
+                ),
+              );
+              continue;
+            }
+          }
+
+          if (call.name === FINISH_TOOL_NAME) {
+            const { outcome, summary } = parseFinish(call.rawArguments);
+            session.addToolResult(call.id, 'acknowledged');
+            if (outcome === 'done') {
+              await this.maybeOfferRoute(trajectory, instruction, summary, signal);
+            }
+            return this.stop(session, outcome, rounds, instruction, summary, trajectory);
+          }
+
+          if (call.name === KNOWLEDGE_TOOL_NAME) {
+            const name = parseKnowledgeCall(call.rawArguments);
+            if (!name) {
+              session.addToolResult(
+                call.id,
+                'Pass the exact document name supplied by the user or template as {"name": "..."}.',
+              );
+              continue;
+            }
+
+            if (!this.deps.memory?.loadKnowledge) {
+              session.addToolResult(call.id, 'No knowledge documents are available.');
+              continue;
+            }
+
+            this.deps.ui.onProgress(`Read the ${name} document`, ['knowledge', name]);
+            const loaded = await this.deps.memory.loadKnowledge(
+              name,
+              trajectory.knowledgeUsed,
+              signal,
+            );
+            this.deps.ui.onProgressDone?.(loaded.ok);
+
+            if (!loaded.ok) {
+              // The refusal goes back as the tool result rather than ending the
+              // turn: a document the model guessed wrong about is recoverable —
+              // it can pick another or carry on without one. Unlike a template
+              // reference, nothing here was promised to the user.
+              session.addToolResult(call.id, loaded.reason);
+              continue;
+            }
+
+            if (!trajectory.knowledgeUsed.includes(name)) {
+              trajectory.knowledgeUsed.push(name);
+            }
+            session.addToolResult(call.id, loaded.text);
+            continue;
+          }
+
+          if (call.name === RETRIEVE_EVIDENCE_TOOL_NAME) {
+            const query = parseRetrieveEvidenceCall(call.rawArguments);
+            if (!query) {
+              session.addToolResult(
+                call.id,
+                'Pass the evidence need as {"query": "..."}.',
+              );
+              continue;
+            }
+
+            if (!this.deps.memory?.retrieveEvidence) {
+              session.addToolResult(call.id, 'Semantic evidence retrieval is not available.');
+              continue;
+            }
+
+            this.deps.ui.onProgress('Retrieve relevant evidence', [RETRIEVE_EVIDENCE_TOOL_NAME]);
+            let retrieved: Awaited<ReturnType<NonNullable<MemoryPort['retrieveEvidence']>>>;
+            const controllerStarted = Date.now();
+            try {
+              retrieved = await this.deps.memory.retrieveEvidence(query, instruction, signal);
+            } catch {
+              debugRuntimeTiming({
+                turnRunId,
+                stage: 'controller',
+                round: rounds,
+                durationMs: Date.now() - controllerStarted,
+                status: 'error',
+              });
+              this.deps.ui.onProgressDone?.(false);
+              session.addToolResult(call.id, 'Semantic evidence retrieval is temporarily unavailable.');
+              continue;
+            }
+            debugRuntimeTiming({
+              turnRunId,
+              retrievalRunId: retrieved.pack.retrievalRunId,
+              stage: 'controller',
+              round: rounds,
+              durationMs: Date.now() - controllerStarted,
+              status: retrieved.pack.status,
+            });
+            this.deps.ui.onProgressDone?.(true);
+            for (const name of retrieved.knowledgeNames) {
+              if (!trajectory.knowledgeUsed.includes(name)) trajectory.knowledgeUsed.push(name);
+            }
+            packedToolResults.set(call.id, {
+              category: 'evidence',
+              variants: renderEvidencePackVariants(retrieved.pack),
+              required: retrieved.pack.status === 'conflict',
+            });
+            retrievalPacks.set(call.id, retrieved.pack);
+            session.addToolResult(
+              call.id,
+              renderEvidencePack(retrieved.pack),
+            );
+            continue;
+          }
+
+          if (call.name === BROWSER_BATCH_TOOL_NAME) {
+            const parsed = parseBrowserBatchCall(call.rawArguments);
+            if (!parsed.ok) {
+              session.addToolResult(call.id, parsed.message);
+              continue;
+            }
+
+            const batchPurpose = parsed.purpose || `batch ${parsed.commands.length} writes`;
+            this.deps.ui.onProgress(batchPurpose, ['batch', `${parsed.commands.length}`]);
+            trajectory.steps.push(batchPurpose);
+
+            // Capture arrival snapshot once for the whole batch, before any write.
+            if (this.deps.memory?.offerRoute) {
+              const arrival = await this.captureArrival(signal);
+              if (arrival) {
+                trajectory.snapshotBeforeLastWrite = arrival.snapshot;
+                trajectory.urlBeforeLastWrite = arrival.url;
+              }
+            }
+
+            const outcomes = await this.deps.gate.requestBatchWrite(
+              parsed.commands,
+              parsed.purpose,
+              signal,
+            );
+
+            // Count writes that reached the gate (non-refused outcomes).
+            trajectory.writes += outcomes.filter((o) => o.kind === 'ran').length;
+            if (outcomes.some((outcome) => outcome.kind === 'ran')) this.capabilityManager.invalidate();
+
+            const allOk = outcomes.every(
+              (o) => o.kind === 'ran' && (o.verdict == null || o.verdict.ok),
+            );
+            this.deps.ui.onProgressDone?.(allOk);
+
+            // Record each outcome to the audit log.
+            for (let i = 0; i < outcomes.length; i++) {
+              const outcome = outcomes[i]!;
+              const command = parsed.commands[i]!;
+              await this.record(
+                { command: command as string[], purpose: batchPurpose },
+                outcome,
+                instruction,
+                trajectory.knowledgeUsed,
+              );
+            }
+
+            // Build one combined result for the model.
+            const summary = outcomes
+              .map((o, idx) => {
+                const cmd = parsed.commands[idx]!;
+                const target = cmd[1] ?? '?';
+                if (o.kind === 'refused') {
+                  return `[${idx + 1}] ${target}: refused — ${o.message}`;
+                }
+                const verdictText = o.verdict ? renderVerdict(o.verdict) : renderResult(o.result);
+                return `[${idx + 1}] ${target}: ${verdictText}`;
+              })
+              .join('\n\n');
+
+            session.addToolResult(call.id, summary);
+
+            // Warn on intent failure in the batch.
+            const intentFailures = outcomes.filter(
+              (o) => o.kind === 'ran' && o.verdict?.ok === false && o.verdict.failure === 'intent',
+            );
+            if (intentFailures.length > 0) {
+              this.deps.ui.onNotice(
+                `${intentFailures.length} write(s) in the batch did not land as approved.`,
+                'warning',
+              );
+            }
+
+            continue;
+          }
+
+          if (call.name === BROWSER_CHOOSE_TOOL_NAME) {
+            const parsed = parseBrowserChooseCall(call.rawArguments);
+            if (!parsed.ok) {
+              session.addToolResult(call.id, parsed.message);
+              continue;
+            }
+
+            const choosePurpose =
+              parsed.purpose || `choose ${parsed.spec.option} from ${parsed.spec.trigger}`;
+            this.deps.ui.onProgress(choosePurpose, ['choose', parsed.spec.option]);
+            trajectory.steps.push(choosePurpose);
+
+            // Arrival is captured once for the whole composite, before the
+            // dropdown opens — the same reason as the batch: what a later
+            // session has to recognise is where the agent stood, not the
+            // half-open dialog it passed through.
+            if (this.deps.memory?.offerRoute) {
+              const arrival = await this.captureArrival(signal);
+              if (arrival) {
+                trajectory.snapshotBeforeLastWrite = arrival.snapshot;
+                trajectory.urlBeforeLastWrite = arrival.url;
+              }
+            }
+
+            const outcome = await this.deps.gate.requestChoose(
+              parsed.spec,
+              parsed.purpose,
+              signal,
+            );
+
+            if (outcome.kind === 'ran') trajectory.writes++;
+            if (outcome.kind === 'ran') this.capabilityManager.invalidate();
+
+            const chooseOk =
+              outcome.kind === 'ran' && (outcome.verdict == null || outcome.verdict.ok);
+            this.deps.ui.onProgressDone?.(chooseOk);
+
+            await this.record(
+              { command: ['choose', parsed.spec.trigger, parsed.spec.option], purpose: choosePurpose },
+              outcome,
+              instruction,
+              trajectory.knowledgeUsed,
+            );
+
+            // The composite's own snapshots have renumbered every ref the model
+            // was holding. The gate re-witnessed the page and returned it, so
+            // the result carries the refs to use next — but the model has to be
+            // told that the old ones are void, or it will reuse them.
+            session.addToolResult(
+              call.id,
+              outcome.kind === 'refused'
+                ? outcome.message
+                : [
+                    renderResult(outcome.result),
+                    outcome.verdict ? renderVerdict(outcome.verdict) : '',
+                  ]
+                    .filter(Boolean)
+                    .join('\n\n'),
+            );
+
+            if (outcome.kind === 'ran' && outcome.verdict?.ok === false) {
+              if (outcome.verdict.failure === 'intent') {
+                this.deps.ui.onNotice(
+                  `The page did not end up as approved: ${outcome.verdict.observed}.`,
+                  'warning',
+                );
+              }
+            }
+
+            continue;
+          }
+
+          if (call.name !== BROWSER_TOOL_NAME) {
+            session.addToolResult(
+              call.id,
+              `There is no tool named "${call.name}". Use "${BROWSER_TOOL_NAME}", ` +
+                `"${BROWSER_BATCH_TOOL_NAME}", "${BROWSER_CHOOSE_TOOL_NAME}", ` +
+                `"${KNOWLEDGE_TOOL_NAME}", "${RETRIEVE_EVIDENCE_TOOL_NAME}", or "${FINISH_TOOL_NAME}".`,
+            );
+            continue;
+          }
+
+          const parsed = parseBrowserCall(call.rawArguments);
+          if (!parsed.ok) {
+            session.addToolResult(call.id, parsed.message);
+            continue;
+          }
+
+          this.deps.ui.onProgress(parsed.purpose, parsed.command);
+          trajectory.steps.push(parsed.purpose);
+
+          // Remember the ref before the command runs: it is what a later
+          // page-level scroll measures itself against.
+          const targeted = parsed.command[1];
+          if (targeted && /^@?e\d+$/.test(targeted.trim())) {
+            this.lastRef = targeted.trim();
+          }
+
+          // A scroll reports success on dispatch, not on effect. Measure an
+          // anchor's viewport position on both sides so a page that ignored the
+          // command cannot come back as `✓ Done`. See scrollEffect.ts.
+          const anchor = isScroll(parsed.command)
+            ? scrollAnchor(parsed.command, this.lastRef)
+            : undefined;
+          const before = anchor
+            ? await readAnchor(this.deps.perception, anchor, signal)
+            : undefined;
+
+          const browserStarted = Date.now();
+          let outcome: ChannelOutcome | VerifiedChannelOutcome =
+            await this.deps.channel.read(parsed.command, signal);
+
+          let scrollEffect: ScrollEffect | undefined;
+          if (anchor && outcome.kind === 'ran') {
+            const after = await readAnchor(this.deps.perception, anchor, signal);
+            scrollEffect = compareAnchor(before, after, anchor);
+          }
+
+          // A snapshot is where the model gets its refs, so it marks what it
+          // believed each ref was. The gate re-reads the page itself rather
+          // than taking this output: both sides of its later comparison have
+          // to come from one snapshot form, or an untouched element compares
+          // unequal to itself. See Gate.witnessPage.
+          if (outcome.kind === 'ran' && isSnapshot(parsed.command)) {
+            await this.deps.gate.witnessPage(signal);
+          }
+
+          // Cells in a wide table are indistinguishable from each other in the
+          // snapshot — `textbox "请输入"`, twenty-one times. The column each one
+          // belongs to is what tells them apart, and it is the thing the model
+          // was otherwise reconstructing by counting positions.
+          await withColumnLabels(parsed.command, outcome, this.deps.perception, signal);
+
+          if (outcome.kind === 'refused' && outcome.reason === 'write_needs_approval') {
+            // The page as it stands right now is where the agent arrived, and
+            // that is what a later session has to recognise. Captured before the
+            // write because the write may navigate away, and only when a route
+            // could actually be offered — otherwise this is an extra page read
+            // per write for nothing.
+            if (this.deps.memory?.offerRoute) {
+              const arrival = await this.captureArrival(signal);
+              if (arrival) {
+                trajectory.snapshotBeforeLastWrite = arrival.snapshot;
+                trajectory.urlBeforeLastWrite = arrival.url;
+              }
+            }
+            trajectory.writes++;
+            outcome = await this.deps.gate.requestWrite(
+              parsed.command,
+              parsed.purpose,
+              signal,
+            );
+          }
+
+          this.capabilityManager.observe(parsed.command, outcome);
+
+          // Signal completion so the progress line can update its glyph.
+          const verdict = verificationOf(outcome);
+          const ok = outcome.kind === 'ran' && (verdict == null || verdict.ok);
+          this.deps.ui.onProgressDone?.(ok);
+          debugRuntimeTiming({
+            turnRunId,
+            stage: 'browser',
+            round: rounds,
+            durationMs: Date.now() - browserStarted,
+            status: ok ? 'ok' : 'error',
+            parallel: false,
+          });
+
+          await this.record(parsed, outcome, instruction, trajectory.knowledgeUsed);
+
+          // Both branches go back as text the model reads. A refusal explains
+          // itself, so the model can pick another route instead of retrying
+          // the same command against a wall. When something was judged, the
+          // verdict rides along: the browser's output says what the command
+          // reported, the verdict says what the page then showed, and on a
+          // failure it names the class and the next step that fits it.
+          session.addToolResult(
+            call.id,
+            outcome.kind === 'refused'
+              ? outcome.message
+              : [
+                  renderResult(outcome.result),
+                  verdict ? renderVerdict(verdict) : '',
+                  scrollEffect ? renderScrollEffect(scrollEffect) : '',
+                ]
+                  .filter(Boolean)
+                  .join('\n\n'),
+          );
+
+          // An intent failure means the page changed in a way nobody approved.
+          // The model is told to stop and ask, but the user is the one who has
+          // to act, so they are told directly rather than via the transcript.
+          if (verdict?.ok === false) {
+            if (verdict.failure === 'intent') {
+              this.deps.ui.onNotice(
+                `The page did not end up as approved: ${verdict.observed}.`,
+                'warning',
+              );
+            }
+          }
+        }
+      }
+      return this.stop(session, 'max_rounds', rounds, instruction, undefined, trajectory);
+    } catch (error) {
+      if (isAbortError(error)) {
+        session.completePendingToolCalls(
+          'This tool call was cancelled. Its effect is unknown; inspect the current page before doing anything else.',
+        );
+        return this.stop(session, 'aborted', rounds, instruction, undefined, trajectory);
+      }
+      session.completePendingToolCalls(
+        'This tool call did not complete because this turn stopped unexpectedly. Inspect the current page before deciding what to do next.',
+      );
+      this.deps.ui.onNotice(
+        `This turn stopped on an error: ${error instanceof Error ? error.message : String(error)}`,
+        'error',
+      );
+      return this.stop(session, 'error', rounds, instruction, undefined, trajectory);
+    }
+  }
+
+  /**
+   * Notes that apply to the current page, or '' when there are none.
+   *
+   * Never breaks a turn. Memory is an accelerant, not a dependency: if recall
+   * fails the task still runs, exactly as it did before there was memory.
+   */
+  /**
+   * The page the agent had reached when it was about to write.
+   *
+   * A probe, not a read: the model did not ask for this look, memory took it.
+   * Returns undefined on any failure — bookkeeping never interrupts a write the
+   * user is waiting on.
+   */
+  private async captureArrival(
+    signal?: AbortSignal,
+  ): Promise<{ snapshot: string; url: string } | undefined> {
+    try {
+      // Serial, not Promise.all: the channel runs one browser command at a
+      // time, and firing two at once gets one of them refused.
+      const structure = await this.deps.perception.structure(signal);
+      const url = await this.deps.perception.currentUrl(signal);
+      if (!structure.text.trim() || !url) return undefined;
+      return { snapshot: structure.text, url };
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * Offer a run that ended well as a route.
+   *
+   * Called from both `done` exits — prose and `finish` — because a model that
+   * has finished usually just says so, and hanging this off `finish` alone means
+   * it almost never fires.
+   *
+   * Only a run that actually changed something is offered: a pure browse has no
+   * route in it, and asking there is noise. Never breaks a turn that already
+   * succeeded — memory is an accelerant, not a dependency.
+   */
+  private async maybeOfferRoute(
+    trajectory: Trajectory,
+    instruction: string,
+    summary: string | undefined,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    if (!this.deps.memory?.offerRoute) return;
+    if (trajectory.writes === 0) return;
+    try {
+      await this.deps.memory.offerRoute(
+        {
+          instruction,
+          summary: summary ?? '',
+          steps: trajectory.steps,
+          writes: trajectory.writes,
+          knowledgeUsed: trajectory.knowledgeUsed,
+          ...(trajectory.snapshotBeforeLastWrite
+            ? { snapshotBeforeLastWrite: trajectory.snapshotBeforeLastWrite }
+            : {}),
+          ...(trajectory.urlBeforeLastWrite
+            ? { urlBeforeLastWrite: trajectory.urlBeforeLastWrite }
+            : {}),
+        },
+        signal,
+      );
+    } catch {
+      // Same rule as recall: memory is an accelerant, not a dependency.
+    }
+  }
+
+  /**
+   * The route hint for this instruction, or '' — including on failure.
+   *
+   * Same rule as `recall`: memory is an accelerant. A route that cannot be
+   * fetched leaves the turn running exactly as it would have without one.
+   */
+  private async recallRoute(instruction: string, signal?: AbortSignal): Promise<string> {
+    try {
+      return (await this.deps.memory?.recallRoute?.(instruction, signal)) ?? '';
+    } catch {
+      return '';
+    }
+  }
+
+  private async recall(request: string, signal?: AbortSignal): Promise<string> {
+    try {
+      return await this.deps.memory!.recallForCurrentPage(request, signal);
+    } catch {
+      return '';
+    }
+  }
+
+  /**
+   * Append one channel call to the audit log.
+   *
+   * Every call is recorded, reads included. A log that only holds writes cannot
+   * answer "was this round all reads" — the absence of a gate step would be
+   * indistinguishable from an empty file. Recording reads is what makes the
+   * audit trail a snapshot that can be diffed.
+   *
+   * `before` / `after` are filled from the approval credential when a write was
+   * gated. Reads leave them as null.
+   *
+   * `verification` records what the page showed afterward. This is what makes
+   * the trail able to answer "did the approved change actually happen" — a
+   * status of 'executed' alone only ever meant "the command was accepted".
+   *
+   * Logging never breaks a turn. A failed append is reported to the user and
+   * the turn continues — losing the trail is bad, losing the task is worse.
+   */
+  private async record(
+    parsed: { command: string[]; purpose: string },
+    outcome: ChannelOutcome | VerifiedChannelOutcome,
+    instruction: string,
+    knowledgeUsed: readonly string[] = [],
+  ): Promise<void> {
+    try {
+      const isWrite = outcome.kind === 'ran' && outcome.verbClass === 'write';
+      const audit = outcome.kind === 'ran' ? outcome.audit : undefined;
+      const verdict = verificationOf(outcome);
+
+      await this.deps.log.append({
+        recordType: 'write_operation',
+        timestamp: new Date().toISOString(),
+        rawInstruction: instruction,
+        toolCall: { name: BROWSER_TOOL_NAME, args: parsed.command },
+        before: audit?.before ?? null,
+        after: audit?.after ?? null,
+        // What the model had in hand when it chose this. Without it, "the
+        // document was wrong" and "the model was wrong" leave identical traces.
+        ...(knowledgeUsed.length > 0 ? { knowledgeUsed: [...knowledgeUsed] } : {}),
+        // A refused command never reached the browser, so it is not a failure
+        // of the task — it is the channel declining. 'cancelled' says that
+        // without claiming anything was attempted.
+        //
+        // A write the page contradicts is recorded as 'failed', not 'executed'.
+        // Writing 'executed' for a value that never changed would put the one
+        // claim the trail exists to support — that approved changes happened —
+        // beyond checking.
+        status:
+          outcome.kind === 'refused'
+            ? 'cancelled'
+            : verdict?.ok === false
+              ? 'failed'
+              : 'executed',
+        ...(outcome.kind === 'refused'
+          ? { error: outcome.message }
+          : {
+              risk: isWrite ? this.deps.gate.classifyRisk(parsed.command) : ('low' as const),
+              // Read off the credential the gate issued, never re-derived here.
+              // The gate is the only thing that knows what it asked and what the
+              // user answered; a second classification at this call site could
+              // disagree with the first, and the log would record the wrong one.
+              ...(audit
+                ? {
+                    decision:
+                      audit.approvalMode === 'auto'
+                        ? ('auto_approve' as const)
+                        : audit.sensitivity === 'sensitive'
+                          ? ('double_confirm' as const)
+                          : ('confirm' as const),
+                    approval: {
+                      mode: audit.approvalMode,
+                      permissionLevel: audit.permissionLevel,
+                      sensitivity: audit.sensitivity,
+                      // Which binding the credential carried: with a column, or
+                      // role and name alone. Recorded only when a column was
+                      // actually bound, so the log does not grow a `false` on
+                      // every write on every page that has no table.
+                      ...(audit.columnVerified ? { columnVerified: true } : {}),
+                      ...(audit.sensitivityReason
+                        ? { sensitivityReason: audit.sensitivityReason }
+                        : {}),
+                    },
+                  }
+                : { decision: 'auto_approve' as const }),
+              ...(verdict
+                ? {
+                    verification: {
+                      checked: true,
+                      ok: verdict.ok,
+                      observed: verdict.observed,
+                      ...(verdict.ok ? {} : { failure: verdict.failure }),
+                    },
+                  }
+                : isWrite
+                  ? { verification: { checked: false } }
+                  : {}),
+            }),
+      });
+    } catch {
+      this.deps.ui.onNotice('This step could not be written to the audit log.', 'info');
+    }
+  }
+
+  /** Persist this turn's new messages, then report. Append-only. */
+  private async stop(
+    session: Session,
+    stopReason: StopReason,
+    rounds: number,
+    instruction: string,
+    summary?: string,
+    trajectory?: Trajectory,
+  ): Promise<TurnResult> {
+    const pending = session.pendingAppend();
+    if (pending.length > 0) {
+      try {
+        await this.deps.sessionStore.append(pending);
+      } catch {
+        this.deps.ui.onNotice('This turn could not be saved to the session file.', 'info');
+      }
+    }
+    return { stopReason, rounds, ...(summary ? { summary } : {}) };
+  }
+
+}
+
+function markInjectedEvidence(
+  memory: MemoryPort | undefined,
+  packs: ReadonlyMap<string, EvidencePack>,
+  messages: readonly ChatCompletionMessageParam[],
+  seen: Map<string, Set<string>>,
+): void {
+  if (!memory?.recordEvidenceLifecycle) return;
+  const toolResults = new Map<string, string>();
+  for (const message of messages) {
+    if (message.role !== 'tool' || !('tool_call_id' in message)) continue;
+    toolResults.set(message.tool_call_id, messageContentText(message.content));
+  }
+  for (const [callId, pack] of packs) {
+    const body = toolResults.get(callId);
+    if (!body) continue;
+    const already = seen.get(pack.retrievalRunId) ?? new Set<string>();
+    const newlyInjected = pack.items.flatMap((item) => (
+      body.includes(item.evidenceId)
+        ? item.sourceEvidenceIds.filter((id) => !already.has(id))
+        : []
+    ));
+    if (newlyInjected.length === 0) continue;
+    memory.recordEvidenceLifecycle(pack.retrievalRunId, 'injected', newlyInjected);
+    for (const id of newlyInjected) already.add(id);
+    seen.set(pack.retrievalRunId, already);
+  }
+}
+
+function markUsedEvidence(
+  memory: MemoryPort | undefined,
+  packs: ReadonlyMap<string, EvidencePack>,
+  responseText: string | null,
+  toolArguments: readonly string[],
+  injected: ReadonlyMap<string, Set<string>>,
+  seen: Map<string, Set<string>>,
+): void {
+  if (!memory?.recordEvidenceLifecycle) return;
+  const explicitReferences = [responseText ?? '', ...toolArguments].join('\n');
+  for (const pack of packs.values()) {
+    const injectedIds = injected.get(pack.retrievalRunId);
+    if (!injectedIds) continue;
+    const already = seen.get(pack.retrievalRunId) ?? new Set<string>();
+    const newlyUsed = pack.items.flatMap((item) => (
+      explicitReferences.includes(item.evidenceId)
+        ? item.sourceEvidenceIds.filter((id) => injectedIds.has(id) && !already.has(id))
+        : []
+    ));
+    if (newlyUsed.length === 0) continue;
+    memory.recordEvidenceLifecycle(pack.retrievalRunId, 'used', newlyUsed);
+    for (const id of newlyUsed) already.add(id);
+    seen.set(pack.retrievalRunId, already);
+  }
+}
+
+function messageContentText(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content.flatMap((part) => (
+    part && typeof part === 'object' && 'text' in part && typeof part.text === 'string'
+      ? [part.text]
+      : []
+  )).join('\n');
+}
+
+function debugRuntimeTiming(event: {
+  turnRunId: string;
+  retrievalRunId?: string;
+  stage: 'browser' | 'controller' | 'main_agent';
+  round: number;
+  durationMs: number;
+  status: string;
+  parallel?: boolean;
+  providerRetries?: number;
+}): void {
+  debugLog(`[runtime-timing] ${JSON.stringify({
+    at: new Date().toISOString(),
+    ...event,
+  })}`);
+}
+
+function llmRetryCount(llm: LlmClient): number {
+  return typeof llm.retryCount === 'number' && Number.isFinite(llm.retryCount)
+    ? llm.retryCount
+    : 0;
+}
+
+/**
+ * Verbatim browser output, with the exit code only when it is non-zero.
+ *
+ * Empty stdout is reported as such rather than as an empty string: "the command
+ * produced no output" is a fact, and a blank tool result reads like a bug.
+ */
+/**
+ * Is this the command that hands the model a fresh set of refs?
+ *
+ * Only `snapshot` renumbers what `@eN` means. `get text` and the rest return
+ * content against refs that already exist, so treating them as a new sighting
+ * would record a ref map the model never saw.
+ */
+function isSnapshot(command: readonly string[]): boolean {
+  return command[0] === 'snapshot';
+}
+
+/**
+ * Label a snapshot's table cells with the column each one sits in.
+ *
+ * Only for snapshots, and only ever additive: on any failure the snapshot goes
+ * back untouched. A model reading an unlabelled snapshot is where we started;
+ * a model reading a wrongly labelled one is worse off than that.
+ */
+async function withColumnLabels(
+  command: readonly string[],
+  outcome: ChannelOutcome,
+  perception: Perception,
+  signal?: AbortSignal,
+): Promise<void> {
+  if (outcome.kind !== 'ran' || !isSnapshot(command)) return;
+  try {
+    const cells = await resolveColumns(outcome.result.stdout, perception, signal);
+    if (cells.length === 0) return;
+    outcome.result = {
+      ...outcome.result,
+      stdout: annotateColumns(outcome.result.stdout, cells),
+    };
+  } catch {
+    // Geometry is an enhancement, never a precondition. The plain snapshot
+    // is still a true account of the page.
+  }
+}
+
+function renderResult(result: {
+  stdout: string;
+  stderr: string;
+  exitCode: number | null;
+}): string {
+  const parts: string[] = [];
+  if (result.stdout.trim()) parts.push(result.stdout.trimEnd());
+  if (result.stderr.trim()) parts.push(result.stderr.trimEnd());
+  if (parts.length === 0) parts.push('(the command produced no output)');
+  if (result.exitCode !== 0 && result.exitCode !== null) {
+    parts.push(`(exit code ${result.exitCode})`);
+  }
+  return parts.join('\n');
+}
+
+function verificationOf(
+  outcome: ChannelOutcome | VerifiedChannelOutcome,
+): Verdict | undefined {
+  return outcome.kind === 'ran' && 'verdict' in outcome
+    ? outcome.verdict
+    : undefined;
+}
+
+type ParsedBrowserCall =
+  | { ok: true; command: string[]; purpose: string }
+  | { ok: false; message: string };
+
+function parseBrowserCall(raw: string): ParsedBrowserCall {
+  let args: unknown;
+  try {
+    args = JSON.parse(raw || '{}');
+  } catch {
+    return { ok: false, message: 'Those arguments were not valid JSON. Send them again.' };
+  }
+  const command = (args as { command?: unknown }).command;
+  if (
+    !Array.isArray(command) ||
+    command.length === 0 ||
+    !command.every((part): part is string => typeof part === 'string')
+  ) {
+    return {
+      ok: false,
+      message:
+        '"command" must be a non-empty array of strings, e.g. ["snapshot","-i"].',
+    };
+  }
+  const purpose = (args as { purpose?: unknown }).purpose;
+  return {
+    ok: true,
+    command,
+    purpose: typeof purpose === 'string' && purpose.trim() ? purpose.trim() : command.join(' '),
+  };
+}
+
+/** The document name from a `knowledge` call, or '' when it is unusable. */
+function parseKnowledgeCall(raw: string): string {
+  try {
+    const args = JSON.parse(raw || '{}') as { name?: unknown };
+    return typeof args.name === 'string' && args.name.trim() ? args.name.trim() : '';
+  } catch {
+    return '';
+  }
+}
+
+/** The semantic need from a `retrieve_evidence` call, or '' when unusable. */
+function parseRetrieveEvidenceCall(raw: string): string {
+  try {
+    const args = JSON.parse(raw || '{}') as { query?: unknown };
+    return typeof args.query === 'string' && args.query.trim() ? args.query.trim() : '';
+  } catch {
+    return '';
+  }
+}
+
+/** Capability schemas own their inputs; the kernel recognizes only an optional purpose. */
+function capabilityPurpose(input: unknown): string {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return '';
+  const purpose = (input as { purpose?: unknown }).purpose;
+  return typeof purpose === 'string' && purpose.trim() ? purpose.trim() : '';
+}
+
+function parseFinish(raw: string): { outcome: 'done' | 'blocked'; summary: string } {
+  try {
+    const args = JSON.parse(raw || '{}') as { outcome?: unknown; summary?: unknown };
+    return {
+      outcome: args.outcome === 'blocked' ? 'blocked' : 'done',
+      summary:
+        typeof args.summary === 'string' && args.summary.trim()
+          ? args.summary.trim()
+          : 'The turn finished without a summary.',
+    };
+  } catch {
+    return { outcome: 'done', summary: 'The turn finished without a summary.' };
+  }
+}
+
+/** Persist execution provenance with a tool result so later template distillation
+ * can recover the capability id without trusting model prose or tool names. */
+function capabilityTranscriptResult(capabilityId: string, content: string): string {
+  return `[sellgent-capability: ${capabilityId}]\n${content}`;
+}
+
+type ParsedBrowserBatchCall =
+  | { ok: true; commands: ReadonlyArray<readonly string[]>; purpose?: string }
+  | { ok: false; message: string };
+
+function parseBrowserBatchCall(raw: string): ParsedBrowserBatchCall {
+  let args: unknown;
+  try {
+    args = JSON.parse(raw || '{}');
+  } catch {
+    return { ok: false, message: 'Those arguments were not valid JSON. Send them again.' };
+  }
+
+  const commands = (args as { commands?: unknown }).commands;
+  if (!Array.isArray(commands) || commands.length < 2) {
+    return {
+      ok: false,
+      message: '"commands" must be an array of at least 2 commands.',
+    };
+  }
+
+  for (let i = 0; i < commands.length; i++) {
+    const cmd = commands[i];
+    if (
+      !Array.isArray(cmd) ||
+      cmd.length === 0 ||
+      !cmd.every((part): part is string => typeof part === 'string')
+    ) {
+      return {
+        ok: false,
+        message: `Command at index ${i} is not a valid array of strings.`,
+      };
+    }
+  }
+
+  const purpose = (args as { purpose?: unknown }).purpose;
+  return {
+    ok: true,
+    commands: commands as ReadonlyArray<readonly string[]>,
+    ...(typeof purpose === 'string' && purpose.trim() ? { purpose: purpose.trim() } : {}),
+  };
+}
+
+type ParsedBrowserChooseCall =
+  | { ok: true; spec: ChooseSpec; purpose?: string }
+  | { ok: false; message: string };
+
+function parseBrowserChooseCall(raw: string): ParsedBrowserChooseCall {
+  let args: unknown;
+  try {
+    args = JSON.parse(raw || '{}');
+  } catch {
+    return { ok: false, message: 'Those arguments were not valid JSON. Send them again.' };
+  }
+
+  const trigger = (args as { trigger?: unknown }).trigger;
+  if (typeof trigger !== 'string' || !trigger.trim()) {
+    return {
+      ok: false,
+      message: '"trigger" must be the dropdown\'s ref from a snapshot, e.g. "@e56".',
+    };
+  }
+
+  const option = (args as { option?: unknown }).option;
+  if (typeof option !== 'string' || !option.trim()) {
+    return {
+      ok: false,
+      message: '"option" must be the visible text of the option to choose, e.g. "普货".',
+    };
+  }
+
+  const confirm = (args as { confirm?: unknown }).confirm;
+  const spec: ChooseSpec = {
+    trigger: trigger.trim(),
+    option: option.trim(),
+    ...(typeof confirm === 'string' && confirm.trim() ? { confirm: confirm.trim() } : {}),
+  };
+
+  const purpose = (args as { purpose?: unknown }).purpose;
+  return {
+    ok: true,
+    spec,
+    ...(typeof purpose === 'string' && purpose.trim() ? { purpose: purpose.trim() } : {}),
+  };
+}
+
+export type { ChatCompletionMessageParam };

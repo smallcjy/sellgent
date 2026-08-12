@@ -26,15 +26,15 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { resolveBrowserBinary } from '../src/channel/binary.js';
-import { Channel, STEALTH_ARGS } from '../src/channel/channel.js';
-import { Perception } from '../src/perception/perception.js';
+import { resolveBrowserBinary } from '../src/harness/channel/binary.js';
+import { Channel, STEALTH_ARGS } from '../src/harness/channel/channel.js';
+import { Perception } from '../src/harness/perception/perception.js';
 import {
   parseLandmarks,
   resolves,
   pickLandmarks,
   checkLandmarks,
-} from '../src/memory/landmark.js';
+} from '../src/harness/memory/retrieval/landmark.js';
 
 /** Pages to visit. Same site, different pages — that is what selectivity needs. */
 const PAGES = [
