@@ -5,12 +5,12 @@ import {
   originOf,
   retrievalScope,
   retrievalScopeKey,
-  sha256,
   type CachedRouteCandidate,
   type RetrievalControllerDeps,
   type RetrievalControllerResult,
   type RetrievalStageSpan,
 } from './retrieval/controller.js';
+import { sha256 } from './retrieval/protocol.js';
 import { distillCorrection } from './distillation/correction.js';
 import { distillRoute } from './distillation/route.js';
 import { checkLandmarks, pickLandmarks } from './retrieval/landmark.js';
