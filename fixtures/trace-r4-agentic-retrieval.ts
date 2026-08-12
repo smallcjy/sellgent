@@ -200,7 +200,7 @@ async function main(): Promise<void> {
     const llm = new ControllerLlm();
     let diagnostic: RetrievalControllerDiagnostic | undefined;
     const service = new MemoryService({
-      store, reranker,
+      store, searchIndex: store, reranker,
       rerankPolicy: { candidateLimit: 32, minScore: 0.6, maxResults: 4 },
       account, templateStore: knowledge, memoryDir: root, budget: 32_000, charsPerToken: 4,
       perception: {

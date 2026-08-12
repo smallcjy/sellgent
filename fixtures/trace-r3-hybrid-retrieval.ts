@@ -118,6 +118,7 @@ async function main(): Promise<void> {
 
     const service = new MemoryService({
       store,
+      searchIndex: store,
       embedding: provider,
       account: scope.account,
       perception: {

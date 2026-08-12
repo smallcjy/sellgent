@@ -79,6 +79,7 @@ async function main(): Promise<void> {
     );
     const service = new MemoryService({
       store,
+      searchIndex: store,
       account: productTask.scope.account,
       perception: {
         currentUrl: async () => `${productTask.scope.origin}/store/agent-dev-001/products`,

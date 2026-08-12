@@ -64,6 +64,7 @@ async function main(): Promise<void> {
     };
     const service = new MemoryService({
       store,
+      searchIndex: store,
       reranker,
       rerankPolicy: policy,
       account,
@@ -87,6 +88,7 @@ async function main(): Promise<void> {
     };
     const failingService = new MemoryService({
       store,
+      searchIndex: store,
       reranker: failingReranker,
       rerankPolicy: policy,
       account,
@@ -98,6 +100,7 @@ async function main(): Promise<void> {
 
     const unscopedService = new MemoryService({
       store,
+      searchIndex: store,
       reranker,
       rerankPolicy: policy,
       perception: { currentUrl: async () => `${origin}/store/${account}/products` } as never,

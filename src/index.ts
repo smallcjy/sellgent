@@ -160,6 +160,7 @@ async function main(): Promise<void> {
   // goes through the same gate, and nothing here can approve anything.
   const memory = new MemoryService({
     store: memoryStore,
+    searchIndex: memoryStore,
     ...(embedding ? { embedding } : {}),
     ...(reranker && config.rerank
       ? {

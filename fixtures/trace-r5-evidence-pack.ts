@@ -196,7 +196,7 @@ async function serviceFor(root: string, scenario: Scenario): Promise<MemoryServi
   const knowledge = new TemplateStore(root, database);
   await knowledge.ensureDerivedIndexes();
   return new MemoryService({
-    store, reranker: reranker(), rerankPolicy: { candidateLimit: 16, minScore: 0.6, maxResults: 8 },
+    store, searchIndex: store, reranker: reranker(), rerankPolicy: { candidateLimit: 16, minScore: 0.6, maxResults: 8 },
     account: ACCOUNT, templateStore: knowledge, memoryDir: root, budget: 32_000,
     perception: {
       currentUrl: async () => `${ORIGIN}/store/${ACCOUNT}/products`,

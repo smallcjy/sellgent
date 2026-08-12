@@ -66,6 +66,7 @@ async function main(): Promise<void> {
     };
     const service = new MemoryService({
       store,
+      searchIndex: store,
       reranker,
       rerankPolicy: { candidateLimit: 32, minScore: 0.6, maxResults: 4 },
       account,

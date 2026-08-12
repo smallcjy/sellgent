@@ -166,7 +166,7 @@ async function setup(): Promise<{ root: string; serviceFor: (scenario: Scenario)
     const llm = new EvaluationLlm(scenario);
     let diagnostic: RetrievalControllerDiagnostic | undefined;
     let attribution: RetrievalAttributionTrace | undefined;
-    const service = new MemoryService({ store, reranker: reranker(), rerankPolicy: { candidateLimit: 24, minScore: 0.6, maxResults: 4 }, account: ACCOUNT, templateStore: knowledge, memoryDir: root, budget: 32_000, perception: { currentUrl: async () => `${ORIGIN}/store/${ACCOUNT}/products`, structure: async () => ({ text: 'Products page without route landmark.' }) } as never, llm, onRetrievalDiagnostic: (value) => { diagnostic = value; }, onRetrievalAttribution: (value) => { attribution = value; } });
+    const service = new MemoryService({ store, searchIndex: store, reranker: reranker(), rerankPolicy: { candidateLimit: 24, minScore: 0.6, maxResults: 4 }, account: ACCOUNT, templateStore: knowledge, memoryDir: root, budget: 32_000, perception: { currentUrl: async () => `${ORIGIN}/store/${ACCOUNT}/products`, structure: async () => ({ text: 'Products page without route landmark.' }) } as never, llm, onRetrievalDiagnostic: (value) => { diagnostic = value; }, onRetrievalAttribution: (value) => { attribution = value; } });
     return { service, llm, diagnostic: () => diagnostic, attribution: () => attribution };
   } };
 }

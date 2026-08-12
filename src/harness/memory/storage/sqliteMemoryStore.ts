@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import type { DenseEmbeddingContract, DenseEmbeddingProvider } from '../../../runtime/llm/client.js';
 import type { JsonlMigrationResult } from './migration.js';
 import type { MemoryEntry, MemoryStore, NewMemoryEntry, RouteDetail } from './memoryStore.js';
+import type { MemorySearchIndex } from './memorySearchIndex.js';
 import { normalizeMemoryText, shouldRecallMemory } from './storagePolicy.js';
 import type { DenseCandidate, DenseIndexResult, DenseQuery, HybridCandidate, RerankDiagnostic, SparseCandidate, SparseRetrievalKind, SparseRetrievalRequest, SparseRetrievalScope } from './retrievalTypes.js';
 
@@ -67,7 +68,7 @@ const RUNTIME_MEMORY_LINEAGE: MemoryLineage = {
  * Knowledge metadata and retrieval chunks arrive in the next R1 change, so a
  * partial migration cannot accidentally make a document look searchable.
  */
-export class SqliteMemoryStore implements MemoryStore {
+export class SqliteMemoryStore implements MemoryStore, MemorySearchIndex {
   private readonly db: DatabaseSync;
 
   constructor(filePath: string) {

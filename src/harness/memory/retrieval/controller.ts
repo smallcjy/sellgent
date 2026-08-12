@@ -9,6 +9,7 @@ import type {
 } from './evidencePack.js';
 import { debugLog } from '../../../runtime/logging/debug.js';
 import type { MemoryEntry, MemoryStore } from '../storage/memoryStore.js';
+import type { MemorySearchIndex } from '../storage/memorySearchIndex.js';
 import type {
   DenseCandidate,
   DenseEmbeddingProvider,
@@ -21,7 +22,8 @@ import type {
 import type { KnowledgeEvidenceChunk, TemplateStore } from '../knowledge/templateStore.js';
 
 export interface RetrievalControllerDeps {
-  store: MemoryStore & Partial<SparseSearchableStore & HybridSearchableStore>;
+  store: MemoryStore;
+  searchIndex?: MemorySearchIndex;
   embedding?: DenseEmbeddingProvider;
   reranker?: RerankProvider;
   rerankPolicy?: { candidateLimit: number; minScore: number; maxResults: number };
@@ -32,29 +34,6 @@ export interface RetrievalControllerDeps {
   onDebug?: (message: string) => void;
   onRetrievalDiagnostic?: (diagnostic: RetrievalControllerDiagnostic) => void;
   onRetrievalAttribution?: (trace: RetrievalAttributionTrace) => void;
-}
-
-interface SparseSearchableStore {
-  searchSparse(request: SparseRetrievalRequest): Promise<SparseCandidate[]>;
-}
-
-interface HybridSearchableStore {
-  synchronizeDenseIndex(
-    provider: DenseEmbeddingProvider,
-    signal?: AbortSignal,
-  ): Promise<{ status: 'ready' | 'error'; sources: number; embedded: number; reused: number }>;
-  searchHybrid(
-    request: SparseRetrievalRequest,
-    dense?: { contract: DenseEmbeddingProvider['contract']; vector: Float32Array },
-  ): Promise<HybridCandidate[]>;
-  searchDense?(
-    request: SparseRetrievalRequest,
-    dense: { contract: DenseEmbeddingProvider['contract']; vector: Float32Array },
-  ): Promise<DenseCandidate[]>;
-}
-
-interface RerankDiagnosableStore {
-  recordRerankDiagnostic(diagnostic: RerankDiagnostic): void;
 }
 
 type RetrievalCandidate = SparseCandidate | HybridCandidate;
@@ -543,12 +522,11 @@ export class RetrievalController {
 
   private startDenseIndex(): void {
     const provider = this.deps.embedding;
-    const synchronize = this.deps.store.synchronizeDenseIndex;
-    const hybrid = this.deps.store.searchHybrid;
-    if (!provider || !synchronize || !hybrid || this.denseIndexState !== 'idle') return;
+    const searchIndex = this.deps.searchIndex;
+    if (!provider || !searchIndex || this.denseIndexState !== 'idle') return;
 
     this.denseIndexState = 'building';
-    void synchronize.call(this.deps.store, provider)
+    void searchIndex.synchronizeDenseIndex(provider)
       .then((result) => {
         this.denseIndexState = result.status === 'ready' ? 'ready' : 'error';
         this.deps.onDebug?.(
@@ -572,7 +550,7 @@ export class RetrievalController {
     attribution?: AttributionContext,
     judgeWillValidate = false,
   ): Promise<TypedRetrieval> {
-    if (!this.deps.store.searchSparse) return { site: [], strategy: [], knowledge: [] };
+    if (!this.deps.searchIndex) return { site: [], strategy: [], knowledge: [] };
     const retrievalStartedAt = Date.now();
     this.startDenseIndex();
     const poolLimits = typePoolLimits(candidateLimit, kinds);
@@ -610,7 +588,7 @@ export class RetrievalController {
     attribution?: AttributionContext,
   ): Promise<{ contract: DenseEmbeddingProvider['contract']; vector: Float32Array } | undefined> {
     const provider = this.deps.embedding;
-    if (this.denseIndexState !== 'ready' || !provider || !this.deps.store.searchHybrid) {
+    if (this.denseIndexState !== 'ready' || !provider || !this.deps.searchIndex) {
       if (attribution && provider) {
         this.addStage(attribution.trace, 'query_embedding', Date.now(), 'fallback', {
           round: attribution.round,
@@ -650,21 +628,21 @@ export class RetrievalController {
     dense: { contract: DenseEmbeddingProvider['contract']; vector: Float32Array } | undefined,
     attribution?: AttributionContext,
   ): Promise<RetrievalCandidate[]> {
-    const sparse = this.deps.store.searchSparse!;
-    const hybrid = this.deps.store.searchHybrid;
-    if (!dense || !hybrid) {
+    const searchIndex = this.deps.searchIndex;
+    if (!searchIndex) return [];
+    if (!dense) {
       const startedAt = Date.now();
-      const result = await sparse.call(this.deps.store, request);
+      const result = await searchIndex.searchSparse(request);
       this.addStage(attribution?.trace, 'scoped_sparse_retrieval', startedAt, result.length > 0 ? 'ok' : 'empty', {
         round: attribution?.round,
         intentId: attribution?.intentId,
       });
       return result;
     }
-    const denseSearch = this.deps.store.searchDense;
+    const denseSearch = searchIndex.searchDense?.bind(searchIndex);
     if (!denseSearch) {
       const startedAt = Date.now();
-      const result = await hybrid.call(this.deps.store, request, dense);
+      const result = await searchIndex.searchHybrid(request, dense);
       this.addStage(attribution?.trace, 'scoped_sparse_retrieval', startedAt, result.length > 0 ? 'ok' : 'empty', {
         round: attribution?.round,
         intentId: attribution?.intentId,
@@ -673,14 +651,14 @@ export class RetrievalController {
       return result;
     }
     const sparseStarted = Date.now();
-    const sparsePromise = sparse.call(this.deps.store, request).then((result) => {
+    const sparsePromise = searchIndex.searchSparse(request).then((result) => {
       this.addStage(attribution?.trace, 'scoped_sparse_retrieval', sparseStarted, result.length > 0 ? 'ok' : 'empty', {
         round: attribution?.round, intentId: attribution?.intentId,
       });
       return result;
     });
     const denseStarted = Date.now();
-    const densePromise = denseSearch.call(this.deps.store, request, dense).then((result) => {
+    const densePromise = denseSearch(request, dense).then((result) => {
       this.addStage(attribution?.trace, 'scoped_dense_retrieval', denseStarted, result.length > 0 ? 'ok' : 'fallback', {
         round: attribution?.round,
         intentId: attribution?.intentId,
@@ -974,8 +952,7 @@ export class RetrievalController {
   }
 
   private recordRerankDiagnostic(diagnostic: RerankDiagnostic): void {
-    const store = this.deps.store as Partial<RerankDiagnosableStore>;
-    store.recordRerankDiagnostic?.(diagnostic);
+    this.deps.searchIndex?.recordRerankDiagnostic?.(diagnostic);
   }
 
   recordRouteValidation(
