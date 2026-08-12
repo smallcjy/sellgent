@@ -26,8 +26,6 @@ import {
 } from './tools.js';
 import { CapabilityManager, capabilityForTool } from '../memory/capability/manager.js';
 import { CapabilityRuntime } from '../memory/capability/runtime.js';
-import { classify } from '../channel/verbs.js';
-import { annotateColumns, resolveColumns } from '../perception/columnLabels.js';
 import {
   compareAnchor,
   isScroll,
@@ -49,6 +47,12 @@ import {
 } from './toolProtocol.js';
 import { EvidenceLifecycle } from './evidenceLifecycle.js';
 import { KnowledgeToolExecutor } from './knowledgeExecution.js';
+import {
+  BrowserExecutor,
+  isSnapshot,
+  renderResult,
+  withColumnLabels,
+} from './browserExecution.js';
 
 /**
  * The kernel loop: observe → decide → act → observe → judge.
@@ -209,6 +213,12 @@ export class Kernel {
       ui: this.deps.ui,
       recordTiming: debugRuntimeTiming,
     });
+    const browser = new BrowserExecutor({
+      channel: this.deps.channel,
+      perception: this.deps.perception,
+      ui: this.deps.ui,
+      recordTiming: debugRuntimeTiming,
+    });
     // Purposes rather than argv: the route is prose about where things are,
     // and `fill @e3 5499` says nothing a later session could use.
     const trajectory: Trajectory = { steps: [], writes: 0, knowledgeUsed: [] };
@@ -341,83 +351,24 @@ export class Kernel {
           return this.stop(session, 'done', round, summary);
         }
 
-        // Concurrent reads — when every call in this response is a browser read,
-        // run them in parallel instead of in sequence. Reads are independent: each
-        // spawns its own subprocess against the same session, and reading does not
-        // change page state, so no ordering contract exists between them.
-        //
-        // The fast path requires all calls to be browser reads; the single-call
-        // common case falls through to the sequential loop below (same semantics,
-        // no overhead). Mixed batches (any write, finish, or error) also fall
-        // through — writes need the gate's sequential card-and-credential flow and
-        // cannot be parallelised.
-        if (response.toolCalls.length > 1) {
-          const reads: {
-            call: (typeof response.toolCalls)[number];
-            command: string[];
-            purpose: string;
-          }[] = [];
-          let allReads = true;
-
-          for (const call of response.toolCalls) {
-            if (call.name !== BROWSER_TOOL_NAME) {
-              allReads = false;
-              break;
-            }
-            const p = parseBrowserCall(call.rawArguments);
-            if (!p.ok) {
-              allReads = false;
-              break;
-            }
-            if (classify(p.command) !== 'read') {
-              allReads = false;
-              break;
-            }
-            // A scroll moves the page, so it is not independent of the reads
-            // beside it and its own effect has to be measured before and after.
-            // Both rule it out of the parallel batch; it takes the sequential
-            // path below, where that measurement happens.
-            if (isScroll(p.command)) {
-              allReads = false;
-              break;
-            }
-            reads.push({ call, command: p.command, purpose: p.purpose });
-          }
-
-          if (allReads) {
-            const settled = await Promise.all(
-              reads.map(async ({ call, command, purpose }) => {
-                const browserStarted = Date.now();
-                this.deps.ui.onProgress(purpose, command);
-                const outcome = await this.deps.channel.read(command, signal);
-                await withColumnLabels(command, outcome, this.deps.perception, signal);
-                const ok = outcome.kind === 'ran';
-                this.deps.ui.onProgressDone?.(ok);
-                debugRuntimeTiming({
-                  turnRunId: runId,
-                  stage: 'browser',
-                  round,
-                  durationMs: Date.now() - browserStarted,
-                  status: ok ? 'ok' : 'error',
-                  parallel: true,
-                });
-                return { call, command, purpose, outcome };
-              }),
+        const parallelReads = await browser.executeParallelReads(
+          response.toolCalls,
+          runId,
+          round,
+          signal,
+        );
+        if (parallelReads) {
+          for (const { call, command, purpose, outcome } of parallelReads) {
+            this.capabilityManager.observe(command, outcome);
+            await this.record({ command, purpose }, outcome, instruction, trajectory.knowledgeUsed);
+            session.addToolResult(
+              call.id,
+              outcome.kind === 'refused'
+                ? outcome.message
+                : renderResult(outcome.result),
             );
-
-            for (const { call, command, purpose, outcome } of settled) {
-              this.capabilityManager.observe(command, outcome);
-              await this.record({ command, purpose }, outcome, instruction, trajectory.knowledgeUsed);
-              session.addToolResult(
-                call.id,
-                outcome.kind === 'refused'
-                  ? outcome.message
-                  : renderResult(outcome.result),
-              );
-            }
-
-            continue; // All results added; fetch the next LLM response.
           }
+          continue;
         }
 
         for (const call of response.toolCalls) {
@@ -1079,65 +1030,6 @@ function llmRetryCount(llm: LlmClient): number {
   return typeof llm.retryCount === 'number' && Number.isFinite(llm.retryCount)
     ? llm.retryCount
     : 0;
-}
-
-/**
- * Verbatim browser output, with the exit code only when it is non-zero.
- *
- * Empty stdout is reported as such rather than as an empty string: "the command
- * produced no output" is a fact, and a blank tool result reads like a bug.
- */
-/**
- * Is this the command that hands the model a fresh set of refs?
- *
- * Only `snapshot` renumbers what `@eN` means. `get text` and the rest return
- * content against refs that already exist, so treating them as a new sighting
- * would record a ref map the model never saw.
- */
-function isSnapshot(command: readonly string[]): boolean {
-  return command[0] === 'snapshot';
-}
-
-/**
- * Label a snapshot's table cells with the column each one sits in.
- *
- * Only for snapshots, and only ever additive: on any failure the snapshot goes
- * back untouched. A model reading an unlabelled snapshot is where we started;
- * a model reading a wrongly labelled one is worse off than that.
- */
-async function withColumnLabels(
-  command: readonly string[],
-  outcome: ChannelOutcome,
-  perception: Perception,
-  signal?: AbortSignal,
-): Promise<void> {
-  if (outcome.kind !== 'ran' || !isSnapshot(command)) return;
-  try {
-    const cells = await resolveColumns(outcome.result.stdout, perception, signal);
-    if (cells.length === 0) return;
-    outcome.result = {
-      ...outcome.result,
-      stdout: annotateColumns(outcome.result.stdout, cells),
-    };
-  } catch {
-    // Geometry is an enhancement, never a precondition. The plain snapshot
-    // is still a true account of the page.
-  }
-}
-
-function renderResult(result: {
-  stdout: string;
-  stderr: string;
-  exitCode: number | null;
-}): string {
-  const parts: string[] = [];
-  if (result.stdout.trim()) parts.push(result.stdout.trimEnd());
-  if (result.stderr.trim()) parts.push(result.stderr.trimEnd());
-  if (parts.length === 0) parts.push('(the command produced no output)');
-  if (result.exitCode !== 0 && result.exitCode !== null) {
-    parts.push(`(exit code ${result.exitCode})`);
-  }
-  return parts.join('\n');
 }
 
 function verificationOf(
