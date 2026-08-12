@@ -41,8 +41,6 @@ export interface MemoryPort {
   ): Promise<{ ok: true; text: string } | { ok: false; reason: string }>;
   loadKnowledge?(
     name: string,
-    alreadyLoaded: readonly string[],
-    signal?: AbortSignal,
   ): Promise<{ ok: true; text: string } | { ok: false; reason: string }>;
   offerRoute?(run: FinishedRun, signal?: AbortSignal): Promise<void>;
   observeCorrection(correction: string, proposed: string): void;

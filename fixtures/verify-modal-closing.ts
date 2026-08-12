@@ -8,13 +8,13 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-const capabilitiesPath = join(process.cwd(), 'src/harness/memory/capability/registry.ts');
+const capabilitiesPath = join(process.cwd(), 'src/harness/memory/capability/prompt.ts');
 const content = readFileSync(capabilitiesPath, 'utf-8');
 
 // Extract the BROWSER_CAPABILITIES constant
 const match = /export const BROWSER_CAPABILITIES = `([\s\S]+?)`\.trim\(\);/.exec(content);
 if (!match) {
-  console.error('❌ Could not find BROWSER_CAPABILITIES in registry.ts');
+  console.error('❌ Could not find BROWSER_CAPABILITIES in prompt.ts');
   console.error('Content preview:', content.slice(0, 200));
   process.exit(1);
 }

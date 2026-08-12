@@ -1,10 +1,12 @@
 import { execChannel, ChannelAbortError, type ChannelResult } from './exec.js';
 import {
   renderCapabilityProgram,
-  type InstalledPageCapability,
-  type JsonValue,
-  type WindowedTextRuntime,
-} from '../memory/capability/registry.js';
+} from '../memory/capability/artifact.js';
+import type {
+  InstalledPageCapability,
+  JsonValue,
+  WindowedTextRuntime,
+} from '../memory/capability/types.js';
 import { classify, unclassifiedMessage, type VerbClass } from './verbs.js';
 import {
   type ApprovalCredential,

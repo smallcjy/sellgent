@@ -1,4 +1,4 @@
-import { BROWSER_CAPABILITIES } from '../memory/capability/registry.js';
+import { BROWSER_CAPABILITIES } from '../memory/capability/prompt.js';
 
 /**
  * The system prompt.

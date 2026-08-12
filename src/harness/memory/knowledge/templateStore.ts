@@ -1402,7 +1402,7 @@ export function knowledgeRefs(body: string): string[] {
  * ```
  *
  * Only `name` and `goal` are required, because only they are read: the rendered
- * prompt uses both (`inject.ts`) and the name is how the template is invoked.
+ * rendered template uses both (`render.ts`) and the name is how the template is invoked.
  * `account`, `origin`, and `capturedAt` are provenance — nothing dispatches on
  * them, so a blank one must not be fatal.
  *

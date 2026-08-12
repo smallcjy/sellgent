@@ -33,14 +33,6 @@ export interface MemoryServiceDeps extends RetrievalControllerDeps {
   charsPerToken?: number;
   /** Reports a memory being learned or a failure to learn one. */
   onNotice?: (message: string) => void;
-  /**
-   * Asks the user a short question. Required for route memory: a route is only
-   * kept when they say so. Absent means routes are never offered — the run is
-   * not stored silently.
-   */
-  ask?: (prompt: string) => Promise<string>;
-  /** Clears transient output before the question is drawn, as the gate does. */
-  onBeforeAsk?: () => void;
 }
 
 
@@ -347,8 +339,6 @@ export class MemoryService implements MemoryPort {
    */
   async loadKnowledge(
     name: string,
-    alreadyLoaded: readonly string[],
-    signal?: AbortSignal,
   ): Promise<{ ok: true; text: string } | { ok: false; reason: string }> {
     if (!this.deps.templateStore) {
       return { ok: false, reason: 'No knowledge documents are available.' };

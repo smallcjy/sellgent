@@ -25,10 +25,10 @@ import {
   FINISH_TOOL_NAME,
   KNOWLEDGE_TOOL_NAME,
   RETRIEVE_EVIDENCE_TOOL_NAME,
-  CapabilityManager,
-  capabilityForTool,
+  PAGE_CAPABILITY_REGISTRY,
   toolsForCapabilities,
 } from './tools.js';
+import { CapabilityManager, capabilityForTool } from '../memory/capability/manager.js';
 import { CapabilityRuntime } from '../memory/capability/runtime.js';
 import type { ChooseSpec } from '../gate/gate.js';
 import { classify } from '../channel/verbs.js';
@@ -150,6 +150,7 @@ export class Kernel {
     this.capabilityManager = new CapabilityManager({
       runtime: this.capabilityRuntime,
       currentUrl: (signal) => deps.perception.currentUrl(signal),
+      registry: PAGE_CAPABILITY_REGISTRY,
     });
   }
 
@@ -517,11 +518,7 @@ export class Kernel {
             }
 
             this.deps.ui.onProgress(`Read the ${name} document`, ['knowledge', name]);
-            const loaded = await this.deps.memory.loadKnowledge(
-              name,
-              trajectory.knowledgeUsed,
-              signal,
-            );
+            const loaded = await this.deps.memory.loadKnowledge(name);
             this.deps.ui.onProgressDone?.(loaded.ok);
 
             if (!loaded.ok) {

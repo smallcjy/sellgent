@@ -8,10 +8,12 @@ import type { ApprovalCredential } from '../../gate/credential.js';
 import {
   pageProgramEvidence,
   renderCapabilityProgram,
-  type CapabilityOperation,
-  type InstalledPageCapability,
-  type JsonValue,
-} from './registry.js';
+} from './artifact.js';
+import type {
+  CapabilityOperation,
+  InstalledPageCapability,
+  JsonValue,
+} from './types.js';
 
 const INVOCATION = Symbol('CapabilityInvocation');
 

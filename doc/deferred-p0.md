@@ -11,3 +11,30 @@ These correctness and safety issues are intentionally outside the current code-s
 | Parallel browser reads assume one shared browser session is concurrency-safe | `src/harness/kernel/loop.ts` dispatches multiple commands through the same `Channel` using `Promise.all`; the guarantee currently rests on comments rather than a measured scheduling contract | Stable page observation and deterministic tool-result attribution | Record a real-browser concurrency trace, then either serialize the shared session or constrain parallelism to operations proven independent |
 
 These items do not block the current structure-only refactor. They do block claiming that the affected safety and runtime guarantees are complete.
+
+
+  1. 清理直接遗留的小问题
+     删除 MemoryServiceDeps 中未使用的 ask/onBeforeAsk，清理
+     无效参数和失效注释。
+
+  2. 整理 Capability 内部
+     先拆 Prompt、artifact/types，再把 CapabilityManager 从
+     Kernel 归位。
+
+  3. 拆分 Memory storage
+     分离 JSONL、SQLite、检索契约和迁移。主要是机械移动，风
+     险最低。
+
+  4. 拆分 RetrievalController 的纯策略
+     先迁移 protocol 和 evidence assembly，不改控制器轮次和
+     排序结果。
+
+  5. 拆分 Session 的纯 packing/repair 逻辑
+     保留 Session 公开 API 和持久化格式。
+
+  6. 最后处理 Kernel
+     先抽工具协议解析；等状态边界变清楚后，再决定是否引入局
+     部 TurnState。不要一次拆整个 runTurn。
+
+  7. Gate/Channel 写链路单独立项
+     只在真实写验证或 trace replay 能覆盖审批原子性后处理。
