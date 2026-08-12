@@ -7,7 +7,7 @@ activation:
   probe:
     operation: scan
     assertions:
-      - pointer: /ok
+      - pointer: /supported
         equals: true
 operations:
   - name: scan

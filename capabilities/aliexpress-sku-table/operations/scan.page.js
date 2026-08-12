@@ -114,7 +114,12 @@
     });
   }
   if (grids.length === 0) {
-    return JSON.stringify({ ok: false, reason: 'no-supported-table', hint: 'Open the SKU price and inventory table first.' });
+    return JSON.stringify({
+      ok: false,
+      supported: false,
+      reason: 'no-supported-table',
+      hint: 'Open the SKU price and inventory table first.',
+    });
   }
   const totalMatch = /总sku数量\s*[:：]\s*(\d+)/i.exec((document.body && document.body.innerText) || '');
   const totalRows = totalMatch ? Number(totalMatch[1]) : null;
@@ -142,6 +147,7 @@
   if (joinBy === 'unavailable' || renderedRows.length === 0) {
     return JSON.stringify({
       ok: false,
+      supported: true,
       url: location.href,
       totalRows,
       reason: duplicateKeys.some((keys) => keys.length > 0) ? 'duplicate-row-keys' : 'ambiguous-row-keys',
@@ -157,6 +163,7 @@
     || holders.some((holder) => holder.scrollHeight > holder.clientHeight + 2);
   return JSON.stringify({
     ok: true,
+    supported: true,
     url: location.href,
     joinBy,
     totalRows,
