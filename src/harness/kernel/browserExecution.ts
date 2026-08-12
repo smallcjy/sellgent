@@ -5,7 +5,8 @@ import type {
   VerifiedChannelOutcome,
 } from '../channel/channel.js';
 import { classify } from '../channel/verbs.js';
-import type { Gate } from '../gate/gate.js';
+import { type ChooseSpec, type Gate } from '../gate/gate.js';
+import { renderVerdict } from '../gate/judge.js';
 import { annotateColumns, resolveColumns } from '../perception/columnLabels.js';
 import type { Perception } from '../perception/perception.js';
 import {
@@ -21,6 +22,7 @@ import { parseBrowserCall } from './toolProtocol.js';
 interface BrowserExecutionUI {
   onProgress(purpose: string, command: readonly string[]): void;
   onProgressDone?(ok: boolean): void;
+  onNotice(message: string, kind?: 'warning' | 'error' | 'info'): void;
 }
 
 interface BrowserTiming {
@@ -50,6 +52,23 @@ export interface BrowserReadResult {
 export interface BrowserCommandResult {
   outcome: ChannelOutcome | VerifiedChannelOutcome;
   scrollEffect?: ScrollEffect;
+  arrival?: { snapshot: string; url: string };
+  writes: number;
+}
+
+export interface BrowserBatchResult {
+  purpose: string;
+  outcomes: Awaited<ReturnType<Gate['requestBatchWrite']>>;
+  content: string;
+  arrival?: { snapshot: string; url: string };
+  writes: number;
+}
+
+export interface BrowserChooseResult {
+  command: string[];
+  purpose: string;
+  outcome: Awaited<ReturnType<Gate['requestChoose']>>;
+  content: string;
   arrival?: { snapshot: string; url: string };
   writes: number;
 }
@@ -174,6 +193,96 @@ export class BrowserExecutor {
     } catch {
       return undefined;
     }
+  }
+
+  async executeBatch(
+    commands: ReadonlyArray<readonly string[]>,
+    purpose: string | undefined,
+    captureArrival: boolean,
+    signal?: AbortSignal,
+  ): Promise<BrowserBatchResult> {
+    const batchPurpose = purpose || `batch ${commands.length} writes`;
+    this.deps.ui.onProgress(batchPurpose, ['batch', `${commands.length}`]);
+    const arrival = captureArrival ? await this.captureArrival(signal) : undefined;
+    const outcomes = await this.deps.gate.requestBatchWrite(commands, purpose, signal);
+    const writes = outcomes.filter((outcome) => outcome.kind === 'ran').length;
+    const allOk = outcomes.every(
+      (outcome) => outcome.kind === 'ran' && (outcome.verdict == null || outcome.verdict.ok),
+    );
+    this.deps.ui.onProgressDone?.(allOk);
+
+    const content = outcomes.map((outcome, index) => {
+      const target = commands[index]?.[1] ?? '?';
+      if (outcome.kind === 'refused') {
+        return `[${index + 1}] ${target}: refused — ${outcome.message}`;
+      }
+      const verdict = outcome.verdict
+        ? renderVerdict(outcome.verdict)
+        : renderResult(outcome.result);
+      return `[${index + 1}] ${target}: ${verdict}`;
+    }).join('\n\n');
+
+    const intentFailures = outcomes.filter(
+      (outcome) => outcome.kind === 'ran'
+        && outcome.verdict?.ok === false
+        && outcome.verdict.failure === 'intent',
+    );
+    if (intentFailures.length > 0) {
+      this.deps.ui.onNotice(
+        `${intentFailures.length} write(s) in the batch did not land as approved.`,
+        'warning',
+      );
+    }
+
+    return {
+      purpose: batchPurpose,
+      outcomes,
+      content,
+      writes,
+      ...(arrival ? { arrival } : {}),
+    };
+  }
+
+  async executeChoose(
+    spec: ChooseSpec,
+    purpose: string | undefined,
+    captureArrival: boolean,
+    signal?: AbortSignal,
+  ): Promise<BrowserChooseResult> {
+    const choosePurpose = purpose || `choose ${spec.option} from ${spec.trigger}`;
+    this.deps.ui.onProgress(choosePurpose, ['choose', spec.option]);
+    const arrival = captureArrival ? await this.captureArrival(signal) : undefined;
+    const outcome = await this.deps.gate.requestChoose(spec, purpose, signal);
+    const writes = outcome.kind === 'ran' ? 1 : 0;
+    const ok = outcome.kind === 'ran' && (outcome.verdict == null || outcome.verdict.ok);
+    this.deps.ui.onProgressDone?.(ok);
+
+    const content = outcome.kind === 'refused'
+      ? outcome.message
+      : [
+          renderResult(outcome.result),
+          outcome.verdict ? renderVerdict(outcome.verdict) : '',
+        ].filter(Boolean).join('\n\n');
+
+    if (
+      outcome.kind === 'ran'
+      && outcome.verdict?.ok === false
+      && outcome.verdict.failure === 'intent'
+    ) {
+      this.deps.ui.onNotice(
+        `The page did not end up as approved: ${outcome.verdict.observed}.`,
+        'warning',
+      );
+    }
+
+    return {
+      command: ['choose', spec.trigger, spec.option],
+      purpose: choosePurpose,
+      outcome,
+      content,
+      writes,
+      ...(arrival ? { arrival } : {}),
+    };
   }
 }
 

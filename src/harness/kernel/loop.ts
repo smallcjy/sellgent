@@ -489,72 +489,31 @@ export class Kernel {
               continue;
             }
 
-            const batchPurpose = parsed.purpose || `batch ${parsed.commands.length} writes`;
-            this.deps.ui.onProgress(batchPurpose, ['batch', `${parsed.commands.length}`]);
-            trajectory.steps.push(batchPurpose);
-
-            // Capture arrival snapshot once for the whole batch, before any write.
-            if (this.deps.memory?.offerRoute) {
-              const arrival = await browser.captureArrival(signal);
-              if (arrival) {
-                trajectory.snapshotBeforeLastWrite = arrival.snapshot;
-                trajectory.urlBeforeLastWrite = arrival.url;
-              }
-            }
-
-            const outcomes = await this.deps.gate.requestBatchWrite(
+            const executed = await browser.executeBatch(
               parsed.commands,
               parsed.purpose,
+              Boolean(this.deps.memory?.offerRoute),
               signal,
             );
+            trajectory.steps.push(executed.purpose);
+            trajectory.writes += executed.writes;
+            if (executed.arrival) {
+              trajectory.snapshotBeforeLastWrite = executed.arrival.snapshot;
+              trajectory.urlBeforeLastWrite = executed.arrival.url;
+            }
+            if (executed.writes > 0) this.capabilityManager.invalidate();
 
-            // Count writes that reached the gate (non-refused outcomes).
-            trajectory.writes += outcomes.filter((o) => o.kind === 'ran').length;
-            if (outcomes.some((outcome) => outcome.kind === 'ran')) this.capabilityManager.invalidate();
-
-            const allOk = outcomes.every(
-              (o) => o.kind === 'ran' && (o.verdict == null || o.verdict.ok),
-            );
-            this.deps.ui.onProgressDone?.(allOk);
-
-            // Record each outcome to the audit log.
-            for (let i = 0; i < outcomes.length; i++) {
-              const outcome = outcomes[i]!;
+            for (let i = 0; i < executed.outcomes.length; i++) {
+              const outcome = executed.outcomes[i]!;
               const command = parsed.commands[i]!;
               await this.record(
-                { command: command as string[], purpose: batchPurpose },
+                { command: command as string[], purpose: executed.purpose },
                 outcome,
                 instruction,
                 trajectory.knowledgeUsed,
               );
             }
-
-            // Build one combined result for the model.
-            const summary = outcomes
-              .map((o, idx) => {
-                const cmd = parsed.commands[idx]!;
-                const target = cmd[1] ?? '?';
-                if (o.kind === 'refused') {
-                  return `[${idx + 1}] ${target}: refused — ${o.message}`;
-                }
-                const verdictText = o.verdict ? renderVerdict(o.verdict) : renderResult(o.result);
-                return `[${idx + 1}] ${target}: ${verdictText}`;
-              })
-              .join('\n\n');
-
-            session.addToolResult(call.id, summary);
-
-            // Warn on intent failure in the batch.
-            const intentFailures = outcomes.filter(
-              (o) => o.kind === 'ran' && o.verdict?.ok === false && o.verdict.failure === 'intent',
-            );
-            if (intentFailures.length > 0) {
-              this.deps.ui.onNotice(
-                `${intentFailures.length} write(s) in the batch did not land as approved.`,
-                'warning',
-              );
-            }
-
+            session.addToolResult(call.id, executed.content);
             continue;
           }
 
@@ -565,68 +524,26 @@ export class Kernel {
               continue;
             }
 
-            const choosePurpose =
-              parsed.purpose || `choose ${parsed.spec.option} from ${parsed.spec.trigger}`;
-            this.deps.ui.onProgress(choosePurpose, ['choose', parsed.spec.option]);
-            trajectory.steps.push(choosePurpose);
-
-            // Arrival is captured once for the whole composite, before the
-            // dropdown opens — the same reason as the batch: what a later
-            // session has to recognise is where the agent stood, not the
-            // half-open dialog it passed through.
-            if (this.deps.memory?.offerRoute) {
-              const arrival = await browser.captureArrival(signal);
-              if (arrival) {
-                trajectory.snapshotBeforeLastWrite = arrival.snapshot;
-                trajectory.urlBeforeLastWrite = arrival.url;
-              }
-            }
-
-            const outcome = await this.deps.gate.requestChoose(
+            const executed = await browser.executeChoose(
               parsed.spec,
               parsed.purpose,
+              Boolean(this.deps.memory?.offerRoute),
               signal,
             );
-
-            if (outcome.kind === 'ran') trajectory.writes++;
-            if (outcome.kind === 'ran') this.capabilityManager.invalidate();
-
-            const chooseOk =
-              outcome.kind === 'ran' && (outcome.verdict == null || outcome.verdict.ok);
-            this.deps.ui.onProgressDone?.(chooseOk);
-
+            trajectory.steps.push(executed.purpose);
+            trajectory.writes += executed.writes;
+            if (executed.arrival) {
+              trajectory.snapshotBeforeLastWrite = executed.arrival.snapshot;
+              trajectory.urlBeforeLastWrite = executed.arrival.url;
+            }
+            if (executed.writes > 0) this.capabilityManager.invalidate();
             await this.record(
-              { command: ['choose', parsed.spec.trigger, parsed.spec.option], purpose: choosePurpose },
-              outcome,
+              { command: executed.command, purpose: executed.purpose },
+              executed.outcome,
               instruction,
               trajectory.knowledgeUsed,
             );
-
-            // The composite's own snapshots have renumbered every ref the model
-            // was holding. The gate re-witnessed the page and returned it, so
-            // the result carries the refs to use next — but the model has to be
-            // told that the old ones are void, or it will reuse them.
-            session.addToolResult(
-              call.id,
-              outcome.kind === 'refused'
-                ? outcome.message
-                : [
-                    renderResult(outcome.result),
-                    outcome.verdict ? renderVerdict(outcome.verdict) : '',
-                  ]
-                    .filter(Boolean)
-                    .join('\n\n'),
-            );
-
-            if (outcome.kind === 'ran' && outcome.verdict?.ok === false) {
-              if (outcome.verdict.failure === 'intent') {
-                this.deps.ui.onNotice(
-                  `The page did not end up as approved: ${outcome.verdict.observed}.`,
-                  'warning',
-                );
-              }
-            }
-
+            session.addToolResult(call.id, executed.content);
             continue;
           }
 
