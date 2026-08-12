@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { ChatCompletionMessageParam } from 'openai/resources/chat/completions';
 import type { LlmClient } from '../../runtime/llm/client.js';
-import { ContextBudgetError, type Session } from '../session/session.js';
+import type { Session } from '../session/session.js';
 import type { SessionStore } from '../session/sessionStore.js';
 import type {
   Channel,
@@ -10,10 +10,7 @@ import type { Perception } from '../perception/perception.js';
 import type { OperationLog } from '../../runtime/logging/operationLog.js';
 import type { Gate } from '../gate/gate.js';
 import { isAbortError } from '../../runtime/interrupt.js';
-import {
-  PAGE_CAPABILITY_REGISTRY,
-  toolsForCapabilities,
-} from './tools.js';
+import { PAGE_CAPABILITY_REGISTRY } from './tools.js';
 import { CapabilityManager } from '../memory/capability/manager.js';
 import { CapabilityRuntime } from '../memory/capability/runtime.js';
 import { debugLog } from '../../runtime/logging/debug.js';
@@ -24,6 +21,7 @@ import { BrowserExecutor } from './browserExecution.js';
 import { CapabilityExecutor } from './capabilityExecution.js';
 import { ToolDispatcher, type Trajectory } from './toolDispatch.js';
 import { OperationRecorder } from './operationRecorder.js';
+import { RoundContext } from './roundContext.js';
 
 /**
  * The kernel loop: observe → decide → act → observe → judge.
@@ -46,13 +44,6 @@ export interface TurnResult {
   /** What the user is told. Absent when the turn was cut short. */
   summary?: string;
   rounds: number;
-}
-
-interface RecalledContextState {
-  memoryLoaded: boolean;
-  standingPreference: string;
-  route: string;
-  routeApplied: boolean;
 }
 
 /** What the user sees while a turn runs. */
@@ -148,35 +139,8 @@ export class Kernel {
     // the user's already-submitted message disappear from the next turn.
     session.addUser(instruction);
 
-    // Templates resolve before the turn starts, not at the first injection
-    // point. Injection happens from round two, by which time round one has
-    // already navigated — so a template that cannot be run would be discovered
-    // with the browser somewhere and the user believing their rules were
-    // loaded. Resolved here, "cannot run" costs a re-typed command.
-    let templateNotes = '';
-    if (templateContext && this.deps.memory?.recallTemplate) {
-      const resolved = await this.deps.memory.recallTemplate(
-        templateContext.name,
-        templateContext.data,
-        signal,
-      );
-      if (!resolved.ok) {
-        this.deps.ui.onNotice(resolved.reason, 'warning');
-        return { stopReason: 'blocked', rounds: 0 };
-      }
-      templateNotes = resolved.text;
-    }
-
     let round = 0;
     const runId = randomUUID();
-    // Recalled once per turn and reused every round. Route validation remains
-    // live until one applies because it depends on the page reached so far.
-    const recalledContext: RecalledContextState = {
-      memoryLoaded: false,
-      standingPreference: '',
-      route: '',
-      routeApplied: false,
-    };
     const evidence = new EvidenceLifecycle(this.deps.memory);
     const knowledgeTools = new KnowledgeToolExecutor({
       memory: this.deps.memory,
@@ -187,6 +151,19 @@ export class Kernel {
     // Purposes rather than argv: the route is prose about where things are,
     // and `fill @e3 5499` says nothing a later session could use.
     const trajectory: Trajectory = { steps: [], writes: 0, knowledgeUsed: [] };
+    const roundContext = new RoundContext({
+      memory: this.deps.memory,
+      capabilityManager: this.capabilityManager,
+      ui: this.deps.ui,
+      budget: this.deps.budget,
+      minKeepTurns: this.deps.minKeepTurns,
+      charsPerToken: this.deps.charsPerToken,
+    });
+    const template = await roundContext.resolveTemplate(templateContext, signal);
+    if (!template.ok) {
+      this.deps.ui.onNotice(template.reason, 'warning');
+      return { stopReason: 'blocked', rounds: 0 };
+    }
     const dispatcher = new ToolDispatcher({
       capabilityManager: this.capabilityManager,
       capabilityExecutor: this.capabilityExecutor,
@@ -205,95 +182,18 @@ export class Kernel {
         if (signal?.aborted) return this.stop(session, 'aborted', round);
         round++;
 
-        // Recall once the browser is actually somewhere. Before that there is no
-        // origin to key on — the first round is usually the navigation that
-        // creates one — so the notes are fetched from round two onward and then
-        // reused for the rest of the turn.
-        //
-        // They go into the view every round, not just the round they were
-        // fetched: `viewForLlm` builds a fresh array each call, so anything
-        // pushed onto one round's view is gone by the next. Injecting once meant
-        // the notes were present for a single LLM call and absent for the
-        // decision that actually mattered.
-        //
-        // Position is directly after the system prompt, not at the end. What the
-        // user standing instructions are belongs with the other standing
-        // instructions; appended after the whole transcript they read as the
-        // least recent thing in the context.
-        //
-        // Into the view, never into the session: memory is derived state, and
-        // writing it into history would persist it as conversation and feed it
-        // back into itself on the next restore.
-        if (this.deps.memory && round > 1) {
-          if (!recalledContext.memoryLoaded) {
-            recalledContext.memoryLoaded = true;
-            recalledContext.standingPreference = await this.recall(instruction, signal);
-          }
-
-
-          // The route is re-asked every round, unlike the notes, because its
-          // last gate is a question about the page as it stands now. Landmarks
-          // are recorded at the destination, so on the round that merely opens
-          // the site they do not resolve yet — "not there yet" and "expired"
-          // look identical from one look, and only the first is worth retrying.
-          //
-          // Stops once applied: the route is directions to a place, and repeating
-          // them after arrival is telling the model to start over.
-          if (!recalledContext.routeApplied) {
-            const hint = await this.recallRoute(instruction, signal);
-            if (hint) {
-              recalledContext.route = hint;
-              recalledContext.routeApplied = true;
-            }
-          }
-
-        }
-
-        const disclosure = await this.capabilityManager.resolve(signal);
-        const capabilities = disclosure.active.capabilities;
-        const tools = toolsForCapabilities(capabilities);
-        const capabilityIds = capabilities.map(({ id }) => id).join(', ');
-        const capabilityRefs = capabilities.map(
-          ({ id, fingerprint, source }) => `${id}#${fingerprint.slice(0, 12)} (${source})`,
-        ).join(', ');
-        const capabilityDiagnostics = disclosure.active.diagnostics.map(
-          ({ directory, code, message }) => `${directory}: ${code} (${message})`,
-        ).join(', ');
-        debugLog(
-          `Capability registry generation ${disclosure.active.registryGeneration} active: [${capabilityRefs}]; `
-          + `lifecycle: generation ${disclosure.active.generation} ${disclosure.kind} `
-          + `${disclosure.active.settling ? 'settling' : 'stable'}; `
-          + `diagnostics: [${capabilityDiagnostics}]; `
-          + `page capability prompts: [${capabilityIds}]; `
-          + `LLM tools: ${tools.map((tool) => tool.function.name).join(', ')}`,
+        const prepared = await roundContext.prepare(
+          session,
+          instruction,
+          round,
+          template.text,
+          evidence,
+          signal,
         );
-
-        let packed;
-        try {
-          packed = session.packForLlm(
-            {
-              budget: this.deps.budget,
-              minKeepTurns: this.deps.minKeepTurns,
-              charsPerToken: this.deps.charsPerToken,
-            },
-            {
-              tools,
-              ...(templateNotes ? { template: templateNotes } : {}),
-              ...(recalledContext.route ? { route: recalledContext.route } : {}),
-              ...(recalledContext.standingPreference
-                ? { standingPreference: recalledContext.standingPreference }
-                : {}),
-              capabilityPrompts: capabilities.map(({ prompt }) => prompt),
-              toolResults: evidence.toolResults,
-            },
-          );
-        } catch (error) {
-          if (!(error instanceof ContextBudgetError)) throw error;
-          this.deps.ui.onNotice(error.message, 'warning');
-          return this.stop(session, 'blocked', round, error.message);
+        if (!prepared.ok) {
+          return this.stop(session, 'blocked', round, prepared.message);
         }
-        debugLog(`[context-budget] ${JSON.stringify(packed.diagnostics)}`);
-        evidence.recordInjected(packed.messages);
+        const { disclosure, packed } = prepared;
 
         const agentStarted = Date.now();
         const agentRetriesBefore = llmRetryCount(this.deps.llm);
@@ -375,12 +275,6 @@ export class Kernel {
   }
 
   /**
-   * Notes that apply to the current page, or '' when there are none.
-   *
-   * Never breaks a turn. Memory is an accelerant, not a dependency: if recall
-   * fails the task still runs, exactly as it did before there was memory.
-   */
-  /**
    * Offer a run that ended well as a route.
    *
    * Called from both `done` exits — prose and `finish` — because a model that
@@ -418,28 +312,6 @@ export class Kernel {
       );
     } catch {
       // Same rule as recall: memory is an accelerant, not a dependency.
-    }
-  }
-
-  /**
-   * The route hint for this instruction, or '' — including on failure.
-   *
-   * Same rule as `recall`: memory is an accelerant. A route that cannot be
-   * fetched leaves the turn running exactly as it would have without one.
-   */
-  private async recallRoute(instruction: string, signal?: AbortSignal): Promise<string> {
-    try {
-      return (await this.deps.memory?.recallRoute?.(instruction, signal)) ?? '';
-    } catch {
-      return '';
-    }
-  }
-
-  private async recall(request: string, signal?: AbortSignal): Promise<string> {
-    try {
-      return await this.deps.memory!.recallForCurrentPage(request, signal);
-    } catch {
-      return '';
     }
   }
 
