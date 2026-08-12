@@ -12,13 +12,13 @@ import { join, resolve } from 'node:path';
 import { loadConfig } from '../src/runtime/config/config.js';
 import { createEmbeddingClient, DashscopeRerankClient, type RerankResult } from '../src/runtime/llm/client.js';
 import {
-  SqliteMemoryStore,
   type DenseCandidate,
   type HybridCandidate,
   type SparseCandidate,
   type SparseRetrievalKind,
   type SparseRetrievalRequest,
-} from '../src/harness/memory/storage/memoryStores.js';
+} from '../src/harness/memory/storage/retrievalTypes.js';
+import { SqliteMemoryStore } from '../src/harness/memory/storage/sqliteMemoryStore.js';
 import { TemplateStore } from '../src/harness/memory/knowledge/templateStore.js';
 import { checkLandmarks } from '../src/harness/memory/retrieval/landmark.js';
 import type { MemoryEntry } from '../src/harness/memory/storage/memoryStore.js';

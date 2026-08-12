@@ -15,7 +15,7 @@
 
 import { mkdir, readdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { JsonlMemoryStore } from '../src/harness/memory/storage/memoryStores.js';
+import { JsonlMemoryStore } from '../src/harness/memory/storage/jsonlMemoryStore.js';
 import type { MemoryEntry } from '../src/harness/memory/storage/memoryStore.js';
 import { TemplateStore } from '../src/harness/memory/knowledge/templateStore.js';
 

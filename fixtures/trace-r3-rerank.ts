@@ -10,7 +10,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { SqliteMemoryStore } from '../src/harness/memory/storage/memoryStores.js';
+import { SqliteMemoryStore } from '../src/harness/memory/storage/sqliteMemoryStore.js';
 import { MemoryService } from '../src/harness/memory/memoryService.js';
 import type { RerankCandidate, RerankProvider } from '../src/runtime/llm/client.js';
 

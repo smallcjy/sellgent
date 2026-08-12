@@ -30,7 +30,7 @@ import { Perception } from '../src/harness/perception/perception.js';
 import { Kernel } from '../src/harness/kernel/loop.js';
 import { systemPrompt } from '../src/harness/kernel/prompt.js';
 import { Session } from '../src/harness/session/session.js';
-import { JsonlMemoryStore } from '../src/harness/memory/storage/memoryStores.js';
+import { JsonlMemoryStore } from '../src/harness/memory/storage/jsonlMemoryStore.js';
 import { MemoryService } from '../src/harness/memory/memoryService.js';
 import { OperationLog } from '../src/runtime/logging/operationLog.js';
 

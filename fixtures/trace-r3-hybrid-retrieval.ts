@@ -11,13 +11,13 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {
-  migrateJsonlMemoryStore,
-  SqliteMemoryStore,
   type DenseEmbeddingContract,
   type DenseEmbeddingProvider,
   type DenseQuery,
   type SparseRetrievalRequest,
-} from '../src/harness/memory/storage/memoryStores.js';
+} from '../src/harness/memory/storage/retrievalTypes.js';
+import { migrateJsonlMemoryStore } from '../src/harness/memory/storage/migration.js';
+import { SqliteMemoryStore } from '../src/harness/memory/storage/sqliteMemoryStore.js';
 import { MemoryService } from '../src/harness/memory/memoryService.js';
 import { TemplateStore } from '../src/harness/memory/knowledge/templateStore.js';
 

@@ -13,10 +13,10 @@ import { DatabaseSync } from 'node:sqlite';
 import { loadConfig } from '../src/runtime/config/config.js';
 import { createEmbeddingClient } from '../src/runtime/llm/client.js';
 import {
-  migrateJsonlMemoryStore,
-  SqliteMemoryStore,
   type SparseRetrievalRequest,
-} from '../src/harness/memory/storage/memoryStores.js';
+} from '../src/harness/memory/storage/retrievalTypes.js';
+import { migrateJsonlMemoryStore } from '../src/harness/memory/storage/migration.js';
+import { SqliteMemoryStore } from '../src/harness/memory/storage/sqliteMemoryStore.js';
 import { TemplateStore } from '../src/harness/memory/knowledge/templateStore.js';
 
 const r0Dir = resolve(process.cwd(), 'memory', 'r0');

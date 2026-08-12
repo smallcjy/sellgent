@@ -15,7 +15,7 @@
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { JsonlMemoryStore } from '../src/harness/memory/storage/memoryStores.js';
+import { JsonlMemoryStore } from '../src/harness/memory/storage/jsonlMemoryStore.js';
 
 const ORIGIN = 'https://shop.example.com';
 const ACCOUNT_A = '/profiles/a';

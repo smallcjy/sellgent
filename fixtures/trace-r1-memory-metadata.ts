@@ -12,7 +12,9 @@ import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { JsonlMemoryStore, migrateJsonlMemoryStore, SqliteMemoryStore } from '../src/harness/memory/storage/memoryStores.js';
+import { JsonlMemoryStore } from '../src/harness/memory/storage/jsonlMemoryStore.js';
+import { migrateJsonlMemoryStore } from '../src/harness/memory/storage/migration.js';
+import { SqliteMemoryStore } from '../src/harness/memory/storage/sqliteMemoryStore.js';
 
 const sourceRoot = resolve(process.env.MEMORY_DIR ?? join(process.cwd(), 'memory', 'r0'));
 

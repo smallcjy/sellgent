@@ -19,7 +19,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { TemplateStore } from '../src/harness/memory/knowledge/templateStore.js';
 import { MemoryService } from '../src/harness/memory/memoryService.js';
-import { JsonlMemoryStore } from '../src/harness/memory/storage/memoryStores.js';
+import { JsonlMemoryStore } from '../src/harness/memory/storage/jsonlMemoryStore.js';
 import type { LlmClient } from '../src/runtime/llm/client.js';
 import type { Perception } from '../src/harness/perception/perception.js';
 

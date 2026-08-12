@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { ChatCompletionMessageParam } from 'openai/resources/chat/completions';
 import type { LlmClient, RerankProvider } from '../src/runtime/llm/client.js';
-import { SqliteMemoryStore } from '../src/harness/memory/storage/memoryStores.js';
+import { SqliteMemoryStore } from '../src/harness/memory/storage/sqliteMemoryStore.js';
 import { MemoryService } from '../src/harness/memory/memoryService.js';
 import type {
   RetrievalAttributionTrace,

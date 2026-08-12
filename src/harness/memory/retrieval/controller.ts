@@ -17,7 +17,7 @@ import type {
   RerankDiagnostic,
   SparseCandidate,
   SparseRetrievalRequest,
-} from '../storage/memoryStores.js';
+} from '../storage/retrievalTypes.js';
 import type { KnowledgeEvidenceChunk, TemplateStore } from '../knowledge/templateStore.js';
 
 export interface RetrievalControllerDeps {
