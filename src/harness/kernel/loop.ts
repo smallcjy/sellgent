@@ -170,7 +170,7 @@ export class Kernel {
       browser,
       knowledge: knowledgeTools,
       evidence,
-      memory: this.deps.memory,
+      captureRouteArrival: Boolean(this.deps.memory?.offerRoute),
       ui: this.deps.ui,
       record: (parsed, outcome, rawInstruction, knowledgeUsed) => (
         this.operationRecorder.record(parsed, outcome, rawInstruction, knowledgeUsed)

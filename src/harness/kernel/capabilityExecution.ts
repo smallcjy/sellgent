@@ -9,9 +9,9 @@ import {
   type ActiveCapabilitySet,
   CapabilityManager,
   capabilityForTool,
+  type PageCapability,
 } from '../memory/capability/manager.js';
 import { CapabilityRuntime } from '../memory/capability/runtime.js';
-import type { PageCapability } from '../memory/capability/manager.js';
 import { renderResult } from './browserExecution.js';
 import { capabilityPurpose } from './toolProtocol.js';
 

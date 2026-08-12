@@ -2,7 +2,6 @@ import type { ToolCall } from '../../runtime/llm/types.js';
 import type { ChannelOutcome, VerifiedChannelOutcome } from '../channel/channel.js';
 import { renderVerdict } from '../gate/judge.js';
 import type { ActiveCapabilitySet, CapabilityManager } from '../memory/capability/manager.js';
-import type { MemoryPort } from '../memory/port.js';
 import type { Session } from '../session/session.js';
 import { BrowserExecutor, renderResult } from './browserExecution.js';
 import type { CapabilityExecutor } from './capabilityExecution.js';
@@ -51,7 +50,7 @@ interface ToolDispatcherDeps {
   browser: BrowserExecutor;
   knowledge: KnowledgeToolExecutor;
   evidence: EvidenceLifecycle;
-  memory: MemoryPort | undefined;
+  captureRouteArrival: boolean;
   ui: ToolDispatchUI;
   record: RecordOperation;
 }
@@ -159,7 +158,7 @@ export class ToolDispatcher {
         const executed = await this.deps.browser.executeBatch(
           parsed.commands,
           parsed.purpose,
-          Boolean(this.deps.memory?.offerRoute),
+          this.deps.captureRouteArrival,
           signal,
         );
         trajectory.steps.push(executed.purpose);
@@ -190,7 +189,7 @@ export class ToolDispatcher {
         const executed = await this.deps.browser.executeChoose(
           parsed.spec,
           parsed.purpose,
-          Boolean(this.deps.memory?.offerRoute),
+          this.deps.captureRouteArrival,
           signal,
         );
         trajectory.steps.push(executed.purpose);
@@ -226,7 +225,7 @@ export class ToolDispatcher {
       const executed = await this.deps.browser.execute(
         parsed.command,
         parsed.purpose,
-        Boolean(this.deps.memory?.offerRoute),
+        this.deps.captureRouteArrival,
         runId,
         round,
         signal,
