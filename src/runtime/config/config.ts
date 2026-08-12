@@ -1,7 +1,6 @@
 import dotenv from 'dotenv';
 import { join } from 'node:path';
 import type { RetryConfig } from '../llm/retry.js';
-import { setEnv } from '../env/writer.js';
 import { getBaseDir } from '../env/baseDir.js';
 import { isDebugEnabled } from '../logging/debug.js';
 

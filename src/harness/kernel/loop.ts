@@ -1063,7 +1063,7 @@ export class Kernel {
                       // role and name alone. Recorded only when a column was
                       // actually bound, so the log does not grow a `false` on
                       // every write on every page that has no table.
-                      ...(audit.columnVerified ? { columnVerified: true } : {}),
+                      ...(audit.columnVerified ? { columnVerified: true as const } : {}),
                       ...(audit.sensitivityReason
                         ? { sensitivityReason: audit.sensitivityReason }
                         : {}),

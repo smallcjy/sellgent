@@ -1,5 +1,5 @@
-import { judge, type FailureClass, type WriteClaim } from './judge.js';
-import type { ChannelResult } from '../channel/channel.js';
+import { judge, type FailureClass, type WriteClaim } from '../../src/harness/gate/judge.js';
+import type { ChannelResult } from '../../src/harness/channel/channel.js';
 
 /**
  * Table-driven samples for the failure classifier.

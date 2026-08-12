@@ -13,11 +13,11 @@
  * The threshold is set where it produces the second kind. These samples pin
  * that down: anything moving MIN_SCORE far enough to matter turns one red.
  *
- * Run: npx tsx src/harness/memory/goalMatch.samples.ts   (silent + exit 0 = all passed)
+ * Run: npx tsx samples/memory/goalMatch.samples.ts   (silent + exit 0 = all passed)
  */
 
-import { bestRoute, goalScore, tokenize } from './goalMatch.js';
-import type { MemoryEntry } from '../storage/memoryStore.js';
+import { bestRoute, goalScore, tokenize } from '../../src/harness/memory/retrieval/goalMatch.js';
+import type { MemoryEntry } from '../../src/harness/memory/storage/memoryStore.js';
 
 let passed = 0;
 let failed = 0;

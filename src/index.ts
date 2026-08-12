@@ -23,7 +23,6 @@ import { TemplateStore } from './harness/memory/knowledge/templateStore.js';
 import { MemoryService } from './harness/memory/memoryService.js';
 import { OperationLog } from './runtime/logging/operationLog.js';
 import { Cli } from './cli/cli.js';
-import { dim } from './cli/style.js';
 import { setEnv } from './runtime/env/writer.js';
 
 async function main(): Promise<void> {

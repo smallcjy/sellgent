@@ -472,7 +472,8 @@ function parseBox(
  * our reading of a rendered line. This function used to parse only plain text
  * and so returned `undefined` for every ref under `--json` — silently, which
  * made every caller that guards on the role fall through to its permissive
- * branch. Samples for both forms live in `refResolution.samples.ts`.
+ * branch. Samples for both forms live in
+ * `samples/perception/refResolution.samples.ts`.
  *
  * The text fallback stays for the non-JSON form. Two shapes it has to survive:
  *

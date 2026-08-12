@@ -10,7 +10,7 @@
  *   - string = the identity key; observations with the same key supersede each other.
  */
 
-import { observationKey } from './session.js';
+import { observationKey } from '../../src/harness/session/session.js';
 
 const SAMPLES: ReadonlyArray<[argv: readonly string[], expected: string | undefined]> = [
   // Collapsible page-rendering reads

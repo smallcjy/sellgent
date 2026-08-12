@@ -32,7 +32,8 @@
  * Fail-open on an unreadable page, deliberately: "we could not look" is not
  * evidence that the target moved, and refusing on it would block writes
  * whenever a probe hiccups. Fail-closed applies to what we *saw*, not to what
- * we failed to see. See `refFreshness.samples.ts` for the rows that pin this.
+ * we failed to see. See `samples/gate/refFreshness.samples.ts` for the rows
+ * that pin this.
  */
 
 import type { Perception, RefIdentity } from '../perception/perception.js';

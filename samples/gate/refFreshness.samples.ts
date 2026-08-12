@@ -19,11 +19,11 @@
  * colour inserts a button and a second form row, and three refs land on
  * different elements than they named a moment earlier.
  *
- * Run: npx tsx src/harness/gate/refFreshness.samples.ts
+ * Run: npx tsx samples/gate/refFreshness.samples.ts
  */
 
-import { RefWitness, checkRefFreshness } from './refFreshness.js';
-import type { Perception, RefIdentity } from '../perception/perception.js';
+import { RefWitness, checkRefFreshness } from '../../src/harness/gate/refFreshness.js';
+import type { Perception, RefIdentity } from '../../src/harness/perception/perception.js';
 
 /** Verbatim, before selecting a colour. */
 const BEFORE: Record<string, RefIdentity> = {

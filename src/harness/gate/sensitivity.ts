@@ -20,7 +20,7 @@
  *
  * The failure mode is silent in exactly the way the verb classifier's is: call
  * "Pay now" ordinary and, at `accept-writes`, it runs with nobody asked. Hence
- * `sensitivity.samples.ts` next door.
+ * the regression table in `samples/gate/sensitivity.samples.ts`.
  */
 
 export type WriteSensitivity = 'ordinary' | 'sensitive';

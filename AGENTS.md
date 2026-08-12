@@ -117,7 +117,7 @@ Anything else you need to run, ask; don't invent a script.
 
 ## Two rules the flow above doesn't cover
 
-**Table-driven sample files are an explicit exception to "zero new files".** The write-verb classifier and page-structure truncation each keep one, next to their function, named `*.samples.ts`. They belong to whichever track the change belongs to. They are the only assertion files that survive the retirement of unit tests.
+**Table-driven sample files are an explicit exception to "zero new files".** Keep them under the repository-level `samples/` directory, grouped by the source module they exercise and named `*.samples.ts`. They belong to whichever track the change belongs to. They are the only assertion files that survive the retirement of unit tests.
 
 **Commits.** One change, one commit. The message states what changed, the success check, and the result of running it. Branch off `main` for anything spanning more than one commit; commit to `main` directly only for mechanical changes. Milestone tags are agreed with the user, one per milestone — don't invent version numbers.
 

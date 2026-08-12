@@ -20,10 +20,10 @@
  * pasted. The combobox row is the one that matters: no accessible name, and its
  * only human-readable text is the current value after the colon.
  *
- * Run: npx tsx src/harness/perception/refResolution.samples.ts
+ * Run: npx tsx samples/perception/refResolution.samples.ts
  */
 
-import { describeRef } from './perception.js';
+import { describeRef } from '../../src/harness/perception/perception.js';
 
 /** Verbatim `snapshot -i --json`. Truncated only in `lifecycle`, unused here. */
 const ENVELOPE = `{"_boundary":{"nonce":"06853365e5437488bdd9b11c574fdf03","origin":"file:///C:/D%E7%9B%98/Project/sellgent/fixtures/pages/element-types.html"},"data":{"lifecycle":{"reused":true},"origin":"file:///C:/D%E7%9B%98/Project/sellgent/fixtures/pages/element-types.html","refs":{"e1":{"name":"Element types","role":"heading"},"e2":{"name":"Find","role":"searchbox"},"e3":{"name":"Notes","role":"textbox"},"e4":{"name":"Save","role":"button"},"e5":{"name":"","role":"combobox"},"e6":{"name":"自定义名称","role":"textbox"},"e7":{"name":"选择主色系","role":"option"},"e8":{"name":"黄蓝","role":"option"},"e9":{"name":"白色","role":"option"}},"snapshot":"- heading \\"Element types\\" [level=1, ref=e1]"},"error":null,"success":true}`;

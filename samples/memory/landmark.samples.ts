@@ -11,7 +11,7 @@
  *
  * Neither shows up as an error at runtime. Both show up here.
  *
- * Run: npx tsx src/harness/memory/landmark.samples.ts   (silent + exit 0 = all passed)
+ * Run: npx tsx samples/memory/landmark.samples.ts   (silent + exit 0 = all passed)
  */
 
 import {
@@ -20,7 +20,7 @@ import {
   pickLandmarks,
   checkLandmarks,
   type Landmark,
-} from './landmark.js';
+} from '../../src/harness/memory/retrieval/landmark.js';
 
 /** A snapshot in the shape agent-browser emits (see perception.ts:220). */
 const PRODUCT_PAGE = `

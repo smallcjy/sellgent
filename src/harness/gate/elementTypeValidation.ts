@@ -23,8 +23,8 @@
  * do not know, and "we do not know" is not evidence of a mismatch — so it
  * passes. That branch is also how this module failed silently once already:
  * `describe()` returned undefined for every ref, every call took the permissive
- * branch, and nothing appeared in any log. Hence `refResolution.samples.ts`
- * next to the resolver, and hence the debug line below.
+ * branch, and nothing appeared in any log. Hence the regression rows in
+ * `samples/perception/refResolution.samples.ts`, and hence the debug line below.
  */
 
 import type { Perception } from '../perception/perception.js';

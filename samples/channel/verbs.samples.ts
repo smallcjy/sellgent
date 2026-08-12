@@ -1,4 +1,4 @@
-import { classify, type VerbClass } from './verbs.js';
+import { classify, type VerbClass } from '../../src/harness/channel/verbs.js';
 
 /**
  * Table-driven samples for the write-verb classifier.

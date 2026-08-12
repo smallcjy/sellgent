@@ -2,7 +2,7 @@ import {
   classifySensitivity,
   type WriteSensitivity,
   type SensitivityReason,
-} from './sensitivity.js';
+} from '../../src/harness/gate/sensitivity.js';
 
 /**
  * Table-driven samples for the sensitivity classifier.
