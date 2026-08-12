@@ -30,7 +30,7 @@ R3-1 的核心不是“加一张 FTS 表”，而是建立一个安全、可重�
   相关边界位于：
 
   - src/memory/memoryStore.ts:121
-  - src/memory/memoryPort.ts:89
+  - src/memory/memoryService.ts:89
   - src/memory/templateStore.ts:454
 
   ## 二、统一检索单元怎么设计

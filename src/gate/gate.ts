@@ -1,4 +1,4 @@
-import type { Channel, ChannelOutcome } from '../channel/channel.js';
+import type { Channel, ChannelOutcome, VerifiedChannelOutcome } from '../channel/channel.js';
 import { CapabilityRuntime, type CapabilityInvocation } from '../capability/runtime.js';
 import { classify } from '../channel/verbs.js';
 import { parseRefMap, type Perception } from '../perception/perception.js';
@@ -12,7 +12,7 @@ import {
   type AskFn,
   type ConfirmStrength,
 } from './confirmation.js';
-import { judge, type Verdict } from '../kernel/judge.js';
+import { judge, type Verdict } from './judge.js';
 import { readbackTarget, readbackState } from './readback.js';
 import { classifySensitivity, type SensitivityReason } from './sensitivity.js';
 import { validateElementType, findNearbyTextboxes } from './elementTypeValidation.js';
@@ -188,7 +188,7 @@ export class Gate {
     commands: ReadonlyArray<readonly string[]>,
     purpose: string | undefined,
     signal?: AbortSignal,
-  ): Promise<ChannelOutcome[]> {
+  ): Promise<VerifiedChannelOutcome[]> {
     if (commands.length === 0) {
       return [];
     }
@@ -289,7 +289,7 @@ export class Gate {
 
     // Approved or auto-approved: issue one credential per item, execute, readback, judge.
     const pageDigest = await this.getPageDigest(signal);
-    const outcomes: ChannelOutcome[] = [];
+    const outcomes: VerifiedChannelOutcome[] = [];
 
     for (let i = 0; i < commands.length; i++) {
       const command = commands[i]!;
@@ -350,7 +350,7 @@ export class Gate {
     invocation: CapabilityInvocation,
     purpose: string | undefined,
     signal?: AbortSignal,
-  ): Promise<ChannelOutcome> {
+  ): Promise<VerifiedChannelOutcome> {
     const prepared = await this.capabilityRuntime.prepareCompositeWrite(invocation, signal);
     if (!prepared.ok) return { kind: 'refused', reason: 'capability-preflight-failed', message: prepared.message };
 
@@ -447,7 +447,7 @@ export class Gate {
     command: readonly string[],
     purpose: string | undefined,
     signal?: AbortSignal,
-  ): Promise<ChannelOutcome> {
+  ): Promise<VerifiedChannelOutcome> {
     if (command.length === 0) {
       return {
         kind: 'refused',
@@ -672,7 +672,7 @@ export class Gate {
     spec: ChooseSpec,
     purpose: string | undefined,
     signal?: AbortSignal,
-  ): Promise<ChannelOutcome> {
+  ): Promise<VerifiedChannelOutcome> {
     const trigger = spec.trigger.trim();
     if (!/^@?e\d+$/.test(trigger)) {
       return {
@@ -878,7 +878,7 @@ export class Gate {
     sensitivity: { level: 'ordinary' | 'sensitive'; reason?: SensitivityReason },
     role: string | undefined,
     signal?: AbortSignal,
-  ): Promise<ChannelOutcome> {
+  ): Promise<VerifiedChannelOutcome> {
     const credential = createCredential({
       target: boundTarget,
       pageDigest: await this.getPageDigest(signal),
@@ -975,7 +975,7 @@ export class Gate {
     steps: readonly string[],
     reason: string,
     signal?: AbortSignal,
-  ): Promise<ChannelOutcome> {
+  ): Promise<VerifiedChannelOutcome> {
     const done = steps.length > 0 ? `Completed: ${steps.join(' → ')}. ` : '';
     const fresh = await this.freshSnapshot(signal);
     return {

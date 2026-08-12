@@ -17,7 +17,6 @@ import type {
   WriteSensitivity,
 } from '../gate/sensitivity.js';
 import type { PermissionLevel } from '../config/config.js';
-import type { Verdict } from '../kernel/judge.js';
 
 /**
  * The channel's front door: classify, then run or refuse.
@@ -102,20 +101,27 @@ export interface WriteAudit {
  */
 const REDACTED = '<redacted: credential value>';
 
-export type ChannelOutcome =
-  | {
-      kind: 'ran';
-      verbClass: VerbClass;
-      result: ChannelResult;
-      audit?: WriteAudit;
-      /**
-       * How the page looked afterward. Present when something checked — the
-       * gate judges every write it executes. Absent on plain reads, where the
-       * output the model asked for is itself the observation.
-       */
-      verdict?: Verdict;
-    }
-  | { kind: 'refused'; reason?: string; message: string };
+export type FailureClass = 'perception' | 'location' | 'execution' | 'intent';
+
+export type Verdict =
+  | { ok: true; observed: string }
+  | { ok: false; failure: FailureClass; observed: string; nextStep: string };
+
+type RanChannelOutcome = {
+  kind: 'ran';
+  verbClass: VerbClass;
+  result: ChannelResult;
+  audit?: WriteAudit;
+};
+
+type RefusedChannelOutcome = { kind: 'refused'; reason?: string; message: string };
+
+export type ChannelOutcome = RanChannelOutcome | RefusedChannelOutcome;
+
+/** A write result whose effect was checked against the page afterward. */
+export type VerifiedChannelOutcome =
+  | (RanChannelOutcome & { verdict: Verdict })
+  | RefusedChannelOutcome;
 
 interface WindowedTextTarget {
   id: string;
@@ -399,7 +405,7 @@ export class Channel {
     plan: WindowedTextPlan,
     credential: ApprovalCredential,
     signal?: AbortSignal,
-  ): Promise<ChannelOutcome> {
+  ): Promise<VerifiedChannelOutcome> {
     if (!isWindowedTextPlan(plan)) {
       return { kind: 'refused', message: 'Invalid composite write manifest.' };
     }

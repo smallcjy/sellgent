@@ -954,7 +954,7 @@ R0 评估使用隔离目录 `memory/r0`，不包含日常目录下的 `memory/kn
 - 对 query、单文档和整批 token 设置有界输入；
 - 外部错误不回显正文，避免 memory/knowledge 泄露到日志。
 
-### 18.3 `src/memory/memoryPort.ts`
+### 18.3 `src/memory/memoryService.ts`
 
 - 主召回路径不再使用“最近 8 条”；
 - 按 type 分池检索并执行 scope 硬过滤；

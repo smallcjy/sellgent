@@ -1,4 +1,9 @@
-import type { Channel, ChannelOutcome, WindowedTextPlan } from '../channel/channel.js';
+import type {
+  Channel,
+  ChannelOutcome,
+  VerifiedChannelOutcome,
+  WindowedTextPlan,
+} from '../channel/channel.js';
 import type { ApprovalCredential } from '../gate/credential.js';
 import {
   pageProgramEvidence,
@@ -111,7 +116,7 @@ export class CapabilityRuntime {
     plan: WindowedTextPlan,
     credential: ApprovalCredential,
     signal?: AbortSignal,
-  ): Promise<ChannelOutcome> {
+  ): Promise<VerifiedChannelOutcome> {
     return this.channel.applyWindowedTextWrite(plan, credential, signal);
   }
 }

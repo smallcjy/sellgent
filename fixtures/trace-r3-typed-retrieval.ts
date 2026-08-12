@@ -9,7 +9,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteMemoryStore } from '../src/memory/jsonlMemoryStore.js';
-import { MemoryService } from '../src/memory/memoryPort.js';
+import { MemoryService } from '../src/memory/memoryService.js';
 import { TemplateStore } from '../src/memory/templateStore.js';
 import type { RerankCandidate, RerankProvider } from '../src/llm/client.js';
 

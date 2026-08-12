@@ -1,4 +1,5 @@
-import type { ChannelResult } from '../channel/channel.js';
+import type { ChannelResult, FailureClass, Verdict } from '../channel/channel.js';
+export type { FailureClass, Verdict } from '../channel/channel.js';
 
 /**
  * The fourth beat of the loop: observe → decide → act → **judge**.
@@ -24,12 +25,6 @@ import type { ChannelResult } from '../channel/channel.js';
  * caller that only looks at exit codes: the readonly-field case exits 0, prints
  * "✓ Done", reports `"success": true` — and blanks the field.
  */
-
-export type FailureClass = 'perception' | 'location' | 'execution' | 'intent';
-
-export type Verdict =
-  | { ok: true; observed: string }
-  | { ok: false; failure: FailureClass; observed: string; nextStep: string };
 
 /** What a write claimed it would do, carried over from the approval credential. */
 export interface WriteClaim {

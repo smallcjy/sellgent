@@ -11,12 +11,12 @@ import { join, resolve } from 'node:path';
 import type { ChatCompletionMessageParam } from 'openai/resources/chat/completions';
 import type { LlmClient, RerankProvider } from '../src/llm/client.js';
 import { SqliteMemoryStore } from '../src/memory/jsonlMemoryStore.js';
-import {
-  MemoryService,
-  type RetrievalAttributionTrace,
-  type RetrievalControllerDiagnostic,
-  type RetrievalStageName,
-} from '../src/memory/memoryPort.js';
+import { MemoryService } from '../src/memory/memoryService.js';
+import type {
+  RetrievalAttributionTrace,
+  RetrievalControllerDiagnostic,
+  RetrievalStageName,
+} from '../src/memory/retrievalController.js';
 import { TemplateStore } from '../src/memory/templateStore.js';
 
 const ORIGIN = 'https://admin.shopify.com';

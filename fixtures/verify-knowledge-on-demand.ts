@@ -121,7 +121,7 @@ async function main(): Promise<void> {
 
   // ── Exact reads defer size to the unified request packer ──────────────────
 
-  const { MemoryService } = await import('../src/memory/memoryPort.js');
+  const { MemoryService } = await import('../src/memory/memoryService.js');
   const budget = 24000;
 
   await writeFile(

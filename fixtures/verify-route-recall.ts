@@ -31,7 +31,7 @@ import { Kernel } from '../src/kernel/loop.js';
 import { systemPrompt } from '../src/kernel/prompt.js';
 import { Session } from '../src/session/session.js';
 import { JsonlMemoryStore } from '../src/memory/jsonlMemoryStore.js';
-import { MemoryService } from '../src/memory/memoryPort.js';
+import { MemoryService } from '../src/memory/memoryService.js';
 import { OperationLog } from '../src/logging/operationLog.js';
 
 const PORT = 8478;

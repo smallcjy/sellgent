@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { SqliteMemoryStore } from '../src/memory/jsonlMemoryStore.js';
-import { MemoryService } from '../src/memory/memoryPort.js';
+import { MemoryService } from '../src/memory/memoryService.js';
 import type { RerankCandidate, RerankProvider } from '../src/llm/client.js';
 
 const origin = 'https://admin.shopify.com';

@@ -5,9 +5,10 @@
  */
 import type { ChatCompletionMessageParam, ChatCompletionTool } from 'openai/resources/chat/completions';
 import { Session } from '../src/session/session.js';
-import { Kernel, type MemoryPort } from '../src/kernel/loop.js';
+import { Kernel } from '../src/kernel/loop.js';
+import type { MemoryPort } from '../src/memory/port.js';
 import type { LlmClient } from '../src/llm/client.js';
-import type { EvidencePack } from '../src/memory/memoryPort.js';
+import type { EvidencePack } from '../src/memory/evidencePack.js';
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);

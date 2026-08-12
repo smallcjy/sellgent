@@ -18,7 +18,7 @@ import { mkdtemp, rm, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { TemplateStore } from '../src/memory/templateStore.js';
-import { MemoryService } from '../src/memory/memoryPort.js';
+import { MemoryService } from '../src/memory/memoryService.js';
 import { JsonlMemoryStore } from '../src/memory/jsonlMemoryStore.js';
 import type { LlmClient } from '../src/llm/client.js';
 import type { Perception } from '../src/perception/perception.js';

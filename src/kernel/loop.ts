@@ -7,12 +7,17 @@ import {
   type ToolResultPacking,
 } from '../session/session.js';
 import type { SessionStore } from '../session/sessionStore.js';
-import type { Channel, ChannelOutcome } from '../channel/channel.js';
+import type {
+  Channel,
+  ChannelOutcome,
+  Verdict,
+  VerifiedChannelOutcome,
+} from '../channel/channel.js';
 import type { Perception } from '../perception/perception.js';
 import type { OperationLog } from '../logging/operationLog.js';
 import type { Gate } from '../gate/gate.js';
 import { isAbortError } from '../agent/interrupt.js';
-import { renderVerdict } from './judge.js';
+import { renderVerdict } from '../gate/judge.js';
 import {
   BROWSER_TOOL_NAME,
   BROWSER_BATCH_TOOL_NAME,
@@ -41,7 +46,8 @@ import {
   renderEvidencePack,
   renderEvidencePackVariants,
   type EvidencePack,
-} from '../memory/memoryPort.js';
+} from '../memory/evidencePack.js';
+import type { FinishedRun, MemoryPort } from '../memory/port.js';
 
 /**
  * The kernel loop: observe → decide → act → observe → judge.
@@ -64,35 +70,6 @@ export interface TurnResult {
   /** What the user is told. Absent when the turn was cut short. */
   summary?: string;
   rounds: number;
-}
-
-/**
- * A run that ended well, offered for keeping as a route.
- *
- * `snapshotBeforeLastWrite` is the evidence that matters: it is the page as it
- * was when the agent had arrived and was about to act, which is where the
- * landmarks proving "this is the right place" come from. Taken before the write
- * rather than after because the write may navigate away.
- */
-export interface FinishedRun {
-  instruction: string;
-  summary: string;
-  /** Purposes of the browser commands that ran, in order. */
-  steps: readonly string[];
-  /** How many writes went through the gate. Zero means there is no route here. */
-  writes: number;
-  snapshotBeforeLastWrite?: string;
-  /** URL at that same moment, so a later check can reject a different page first. */
-  urlBeforeLastWrite?: string;
-  /**
-   * Knowledge documents the model actually read during the run.
-   *
-   * Carried into distillation so the generated template references the
-   * documents this run turned on, and only those. A reference earned by having
-   * been used, rather than declared — a document nobody read is a document the
-   * template has no business pointing at.
-   */
-  knowledgeUsed: readonly string[];
 }
 
 /** What one turn did, accumulated as it runs so a `done` exit can offer it. */
@@ -150,84 +127,6 @@ export interface KernelDeps {
    * before, which is what the trace fixtures recorded.
    */
   memory?: MemoryPort;
-}
-
-/**
- * What the kernel needs from memory, and nothing more.
- *
- * Narrow on purpose. The loop asks "what do you know about this page" and says
- * "the user corrected me"; it does not know about stores, files, or distillers.
- */
-export interface MemoryPort {
-  /** Notes relevant to this request that apply to the page the browser is on right now. */
-  recallForCurrentPage(request: string, signal?: AbortSignal): Promise<string>;
-  /**
-   * One scoped semantic retrieval round over memory and knowledge.
-   *
-   * The kernel receives model-ready evidence and provenance only. Storage,
-   * ranking, chunk IDs, and index implementation stay behind this boundary.
-   */
-  retrieveEvidence?(
-    query: string,
-    task: string,
-    signal?: AbortSignal,
-  ): Promise<{
-    pack: EvidencePack;
-    knowledgeNames: string[];
-  }>;
-  /**
-   * A route for this request, if one is stored and code confirms the live page
-   * still matches the one it was recorded on. Returns '' when there is none —
-   * including when the page has moved on, which is not an error.
-   */
-  recallRoute?(request: string, signal?: AbortSignal): Promise<string>;
-  /**
-   * A task template invoked by name with user data.
-   *
-   * Templates are explicitly called (`/templateName <data>`), not recalled by
-   * goal matching. Returns the rendered context, or a reason it cannot be run:
-   * no such template, a knowledge reference that does not resolve, or knowledge
-   * too large for the context budget.
-   *
-   * The failure is a value rather than an empty string because the caller has
-   * to be able to stop. A template that silently renders to nothing leaves the
-   * loop running an instruction that says "use the template" with no template
-   * behind it, and the model fills that gap by inventing one.
-   */
-  recallTemplate?(
-    templateName: string,
-    data: string,
-    signal?: AbortSignal,
-  ): Promise<{ ok: true; text: string } | { ok: false; reason: string }>;
-  /**
-   * Read one knowledge document by name, for the `knowledge` tool.
-   *
-   * Returns the rendered document, or a reason it could not be read: no such
-   * document, or the turn's knowledge budget already spent. Both come back as
-   * tool results the model can act on.
-   */
-  loadKnowledge?(
-    name: string,
-    alreadyLoaded: readonly string[],
-    signal?: AbortSignal,
-  ): Promise<{ ok: true; text: string } | { ok: false; reason: string }>;
-  /**
-   * Offer a finished run for keeping as a route. The implementation asks the
-   * user; the loop only reports that a run ended well and what it did.
-   *
-   * Awaited, unlike `observeCorrection`: it puts a question on screen, and a
-   * prompt that appeared after the turn had visibly ended would be answered by
-   * whatever the user was already typing.
-   */
-  offerRoute?(run: FinishedRun, signal?: AbortSignal): Promise<void>;
-  /** Offer a correction for keeping. Implementations decide; failures are theirs to swallow. */
-  observeCorrection(correction: string, proposed: string): void;
-  /** Advance only evidence that actually crossed the final request boundary. */
-  recordEvidenceLifecycle?(
-    retrievalRunId: string,
-    phase: 'injected' | 'used',
-    evidenceIds: readonly string[],
-  ): void;
 }
 
 export class Kernel {
@@ -491,8 +390,7 @@ export class Kernel {
                 this.deps.ui.onProgress(purpose, command);
                 const outcome = await this.deps.channel.read(command, signal);
                 await withColumnLabels(command, outcome, this.deps.perception, signal);
-                const ok =
-                  outcome.kind === 'ran' && (outcome.verdict == null || outcome.verdict.ok);
+                const ok = outcome.kind === 'ran';
                 this.deps.ui.onProgressDone?.(ok);
                 debugRuntimeTiming({
                   turnRunId,
@@ -513,21 +411,8 @@ export class Kernel {
                 call.id,
                 outcome.kind === 'refused'
                   ? outcome.message
-                  : [
-                      renderResult(outcome.result),
-                      outcome.verdict ? renderVerdict(outcome.verdict) : '',
-                    ]
-                      .filter(Boolean)
-                      .join('\n\n'),
+                  : renderResult(outcome.result),
               );
-              if (outcome.kind === 'ran' && outcome.verdict?.ok === false) {
-                if (outcome.verdict.failure === 'intent') {
-                  this.deps.ui.onNotice(
-                    `The page did not end up as approved: ${outcome.verdict.observed}.`,
-                    'warning',
-                  );
-                }
-              }
             }
 
             continue; // All results added; fetch the next LLM response.
@@ -897,7 +782,8 @@ export class Kernel {
             : undefined;
 
           const browserStarted = Date.now();
-          let outcome = await this.deps.channel.read(parsed.command, signal);
+          let outcome: ChannelOutcome | VerifiedChannelOutcome =
+            await this.deps.channel.read(parsed.command, signal);
 
           let scrollEffect: ScrollEffect | undefined;
           if (anchor && outcome.kind === 'ran') {
@@ -944,7 +830,8 @@ export class Kernel {
           this.capabilityManager.observe(parsed.command, outcome);
 
           // Signal completion so the progress line can update its glyph.
-          const ok = outcome.kind === 'ran' && (outcome.verdict == null || outcome.verdict.ok);
+          const verdict = verificationOf(outcome);
+          const ok = outcome.kind === 'ran' && (verdict == null || verdict.ok);
           this.deps.ui.onProgressDone?.(ok);
           debugRuntimeTiming({
             turnRunId,
@@ -969,7 +856,7 @@ export class Kernel {
               ? outcome.message
               : [
                   renderResult(outcome.result),
-                  outcome.verdict ? renderVerdict(outcome.verdict) : '',
+                  verdict ? renderVerdict(verdict) : '',
                   scrollEffect ? renderScrollEffect(scrollEffect) : '',
                 ]
                   .filter(Boolean)
@@ -979,10 +866,10 @@ export class Kernel {
           // An intent failure means the page changed in a way nobody approved.
           // The model is told to stop and ask, but the user is the one who has
           // to act, so they are told directly rather than via the transcript.
-          if (outcome.kind === 'ran' && outcome.verdict?.ok === false) {
-            if (outcome.verdict.failure === 'intent') {
+          if (verdict?.ok === false) {
+            if (verdict.failure === 'intent') {
               this.deps.ui.onNotice(
-                `The page did not end up as approved: ${outcome.verdict.observed}.`,
+                `The page did not end up as approved: ${verdict.observed}.`,
                 'warning',
               );
             }
@@ -1119,14 +1006,14 @@ export class Kernel {
    */
   private async record(
     parsed: { command: string[]; purpose: string },
-    outcome: Awaited<ReturnType<Channel['read']>>,
+    outcome: ChannelOutcome | VerifiedChannelOutcome,
     instruction: string,
     knowledgeUsed: readonly string[] = [],
   ): Promise<void> {
     try {
       const isWrite = outcome.kind === 'ran' && outcome.verbClass === 'write';
       const audit = outcome.kind === 'ran' ? outcome.audit : undefined;
-      const verdict = outcome.kind === 'ran' ? outcome.verdict : undefined;
+      const verdict = verificationOf(outcome);
 
       await this.deps.log.append({
         recordType: 'write_operation',
@@ -1367,6 +1254,14 @@ function renderResult(result: {
     parts.push(`(exit code ${result.exitCode})`);
   }
   return parts.join('\n');
+}
+
+function verificationOf(
+  outcome: ChannelOutcome | VerifiedChannelOutcome,
+): Verdict | undefined {
+  return outcome.kind === 'ran' && 'verdict' in outcome
+    ? outcome.verdict
+    : undefined;
 }
 
 type ParsedBrowserCall =

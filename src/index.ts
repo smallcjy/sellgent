@@ -20,7 +20,7 @@ import { Session } from './session/session.js';
 import { JsonlSessionStore } from './session/jsonlSessionStore.js';
 import { migrateJsonlMemoryStore, SqliteMemoryStore } from './memory/jsonlMemoryStore.js';
 import { TemplateStore } from './memory/templateStore.js';
-import { MemoryService } from './memory/memoryPort.js';
+import { MemoryService } from './memory/memoryService.js';
 import { OperationLog } from './logging/operationLog.js';
 import { Cli } from './cli/cli.js';
 import { dim } from './cli/style.js';

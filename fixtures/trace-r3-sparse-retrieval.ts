@@ -15,7 +15,7 @@ import {
   type SparseCandidate,
   type SparseRetrievalRequest,
 } from '../src/memory/jsonlMemoryStore.js';
-import { MemoryService } from '../src/memory/memoryPort.js';
+import { MemoryService } from '../src/memory/memoryService.js';
 import { TemplateStore } from '../src/memory/templateStore.js';
 
 const r0Dir = resolve(process.cwd(), 'memory', 'r0');

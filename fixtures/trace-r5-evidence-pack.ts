@@ -12,11 +12,8 @@ import { join } from 'node:path';
 import type { ChatCompletionMessageParam } from 'openai/resources/chat/completions';
 import type { LlmClient, RerankProvider } from '../src/llm/client.js';
 import { SqliteMemoryStore } from '../src/memory/jsonlMemoryStore.js';
-import {
-  MemoryService,
-  renderEvidencePack,
-  type EvidencePack,
-} from '../src/memory/memoryPort.js';
+import { MemoryService } from '../src/memory/memoryService.js';
+import { renderEvidencePack, type EvidencePack } from '../src/memory/evidencePack.js';
 import { TemplateStore } from '../src/memory/templateStore.js';
 
 const ORIGIN = 'https://admin.shopify.com';

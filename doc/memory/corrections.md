@@ -80,7 +80,9 @@ src/memory/
 ├── jsonlMemoryStore.ts  JSONL 实现
 ├── distill.ts           蒸馏：一条纠正 → 一条记忆（或拒绝）
 ├── inject.ts            渲染：记忆列表 → prompt 段落
-└── memoryPort.ts        适配器：把 store+distiller+perception 接成 kernel 要的窄接口
+├── port.ts              Kernel 使用的窄接口
+├── retrievalController.ts 检索计划、召回、裁定与归因
+└── memoryService.ts     组合检索、存储、蒸馏与页面感知
 ```
 
 接口与实现分离的原因和 `SessionStore` 相同：换成 SQLite 或远程服务只改实现，循环和 CLI 不动。
@@ -194,7 +196,7 @@ onCorrection?: (correction: string, proposed: string) => void;
 ## 装配（index.ts）
 
 ```
-MemoryService（memoryPort.ts）
+MemoryService（memoryService.ts）
   ↳ JsonlMemoryStore   记忆的持久化
   ↳ Perception         拿当前页面 URL（确定 origin）
   ↳ LlmClient          蒸馏调用
