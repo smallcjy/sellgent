@@ -104,14 +104,6 @@ interface EvidenceLifecycleState {
   used: Map<string, Set<string>>;
 }
 
-interface TurnState {
-  round: number;
-  readonly runId: string;
-  readonly context: RecalledContextState;
-  readonly evidence: EvidenceLifecycleState;
-  readonly trajectory: Trajectory;
-}
-
 /** What the user sees while a turn runs. */
 export interface KernelUI {
   onTextDelta(delta: string): void;
@@ -215,32 +207,30 @@ export class Kernel {
       templateNotes = resolved.text;
     }
 
-    const state: TurnState = {
-      round: 0,
-      runId: randomUUID(),
-      // Recalled once per turn and reused every round. Route validation remains
-      // live until one applies because it depends on the page reached so far.
-      context: {
-        memoryLoaded: false,
-        standingPreference: '',
-        route: '',
-        routeApplied: false,
-      },
-      evidence: {
-        packedToolResults: new Map(),
-        packs: new Map(),
-        injected: new Map(),
-        used: new Map(),
-      },
-      // Purposes rather than argv: the route is prose about where things are,
-      // and `fill @e3 5499` says nothing a later session could use.
-      trajectory: { steps: [], writes: 0, knowledgeUsed: [] },
+    let round = 0;
+    const runId = randomUUID();
+    // Recalled once per turn and reused every round. Route validation remains
+    // live until one applies because it depends on the page reached so far.
+    const recalledContext: RecalledContextState = {
+      memoryLoaded: false,
+      standingPreference: '',
+      route: '',
+      routeApplied: false,
     };
+    const evidence: EvidenceLifecycleState = {
+      packedToolResults: new Map(),
+      packs: new Map(),
+      injected: new Map(),
+      used: new Map(),
+    };
+    // Purposes rather than argv: the route is prose about where things are,
+    // and `fill @e3 5499` says nothing a later session could use.
+    const trajectory: Trajectory = { steps: [], writes: 0, knowledgeUsed: [] };
 
     try {
-      while (state.round < this.deps.maxRounds) {
-        if (signal?.aborted) return this.stop(session, 'aborted', state.round);
-        state.round++;
+      while (round < this.deps.maxRounds) {
+        if (signal?.aborted) return this.stop(session, 'aborted', round);
+        round++;
 
         // Recall once the browser is actually somewhere. Before that there is no
         // origin to key on — the first round is usually the navigation that
@@ -261,10 +251,10 @@ export class Kernel {
         // Into the view, never into the session: memory is derived state, and
         // writing it into history would persist it as conversation and feed it
         // back into itself on the next restore.
-        if (this.deps.memory && state.round > 1) {
-          if (!state.context.memoryLoaded) {
-            state.context.memoryLoaded = true;
-            state.context.standingPreference = await this.recall(instruction, signal);
+        if (this.deps.memory && round > 1) {
+          if (!recalledContext.memoryLoaded) {
+            recalledContext.memoryLoaded = true;
+            recalledContext.standingPreference = await this.recall(instruction, signal);
           }
 
 
@@ -276,11 +266,11 @@ export class Kernel {
           //
           // Stops once applied: the route is directions to a place, and repeating
           // them after arrival is telling the model to start over.
-          if (!state.context.routeApplied) {
+          if (!recalledContext.routeApplied) {
             const hint = await this.recallRoute(instruction, signal);
             if (hint) {
-              state.context.route = hint;
-              state.context.routeApplied = true;
+              recalledContext.route = hint;
+              recalledContext.routeApplied = true;
             }
           }
 
@@ -316,23 +306,23 @@ export class Kernel {
             {
               tools,
               ...(templateNotes ? { template: templateNotes } : {}),
-              ...(state.context.route ? { route: state.context.route } : {}),
-              ...(state.context.standingPreference
-                ? { standingPreference: state.context.standingPreference }
+              ...(recalledContext.route ? { route: recalledContext.route } : {}),
+              ...(recalledContext.standingPreference
+                ? { standingPreference: recalledContext.standingPreference }
                 : {}),
               capabilityPrompts: capabilities.map(({ prompt }) => prompt),
-              toolResults: state.evidence.packedToolResults,
+              toolResults: evidence.packedToolResults,
             },
           );
         } catch (error) {
           if (!(error instanceof ContextBudgetError)) throw error;
           this.deps.ui.onNotice(error.message, 'warning');
-          return this.stop(session, 'blocked', state.round, error.message);
+          return this.stop(session, 'blocked', round, error.message);
         }
         debugLog(`[context-budget] ${JSON.stringify(packed.diagnostics)}`);
         markInjectedEvidence(
           this.deps.memory,
-          state.evidence,
+          evidence,
           packed.messages,
         );
 
@@ -343,16 +333,16 @@ export class Kernel {
           onTextDelta: (d) => this.deps.ui.onTextDelta(d),
         });
         debugRuntimeTiming({
-          turnRunId: state.runId,
+          turnRunId: runId,
           stage: 'main_agent',
-          round: state.round,
+          round,
           durationMs: Date.now() - agentStarted,
           status: 'ok',
           providerRetries: llmRetryCount(this.deps.llm) - agentRetriesBefore,
         });
         markUsedEvidence(
           this.deps.memory,
-          state.evidence,
+          evidence,
           response.text,
           response.toolCalls.map((call) => call.rawArguments),
         );
@@ -367,8 +357,8 @@ export class Kernel {
         // hang off both, or they only ever fire on the rarer path.
         if (response.toolCalls.length === 0) {
           const summary = response.text ?? undefined;
-          await this.maybeOfferRoute(state.trajectory, instruction, summary, signal);
-          return this.stop(session, 'done', state.round, summary);
+          await this.maybeOfferRoute(trajectory, instruction, summary, signal);
+          return this.stop(session, 'done', round, summary);
         }
 
         // Concurrent reads — when every call in this response is a browser read,
@@ -424,9 +414,9 @@ export class Kernel {
                 const ok = outcome.kind === 'ran';
                 this.deps.ui.onProgressDone?.(ok);
                 debugRuntimeTiming({
-                  turnRunId: state.runId,
+                  turnRunId: runId,
                   stage: 'browser',
-                  round: state.round,
+                  round,
                   durationMs: Date.now() - browserStarted,
                   status: ok ? 'ok' : 'error',
                   parallel: true,
@@ -437,7 +427,7 @@ export class Kernel {
 
             for (const { call, command, purpose, outcome } of settled) {
               this.capabilityManager.observe(command, outcome);
-              await this.record({ command, purpose }, outcome, instruction, state.trajectory.knowledgeUsed);
+              await this.record({ command, purpose }, outcome, instruction, trajectory.knowledgeUsed);
               session.addToolResult(
                 call.id,
                 outcome.kind === 'refused'
@@ -481,12 +471,12 @@ export class Kernel {
               const purpose = operation.progress;
               const command = ['capability', capability.id, operation.name];
               this.deps.ui.onProgress(purpose, command);
-              state.trajectory.steps.push(purpose);
+              trajectory.steps.push(purpose);
               const outcome = await this.capabilityRuntime.executeRead(resolved.invocation, signal);
               const ok = outcome.kind === 'ran' && outcome.result.exitCode === 0;
               this.deps.ui.onProgressDone?.(ok);
               await this.capabilityManager.recordVerifiedOperation(capability, call.name, outcome);
-              await this.record({ command, purpose }, outcome, instruction, state.trajectory.knowledgeUsed);
+              await this.record({ command, purpose }, outcome, instruction, trajectory.knowledgeUsed);
               session.addToolResult(
                 call.id,
                 capabilityTranscriptResult(
@@ -501,13 +491,13 @@ export class Kernel {
               const purpose = capabilityPurpose(resolved.invocation.input) || operation.progress;
               const command = ['capability', capability.id, operation.name];
               this.deps.ui.onProgress(purpose, command);
-              state.trajectory.steps.push(purpose);
+              trajectory.steps.push(purpose);
               const outcome = await this.deps.gate.requestCompositeWrite(resolved.invocation, purpose, signal);
-              if (outcome.kind === 'ran') state.trajectory.writes++;
+              if (outcome.kind === 'ran') trajectory.writes++;
               if (outcome.kind === 'ran') this.capabilityManager.invalidate();
               const ok = outcome.kind === 'ran' && (outcome.verdict == null || outcome.verdict.ok);
               this.deps.ui.onProgressDone?.(ok);
-              await this.record({ command, purpose }, outcome, instruction, state.trajectory.knowledgeUsed);
+              await this.record({ command, purpose }, outcome, instruction, trajectory.knowledgeUsed);
               session.addToolResult(
                 call.id,
                 capabilityTranscriptResult(
@@ -527,9 +517,9 @@ export class Kernel {
             const { outcome, summary } = parseFinish(call.rawArguments);
             session.addToolResult(call.id, 'acknowledged');
             if (outcome === 'done') {
-              await this.maybeOfferRoute(state.trajectory, instruction, summary, signal);
+              await this.maybeOfferRoute(trajectory, instruction, summary, signal);
             }
-            return this.stop(session, outcome, state.round, summary);
+            return this.stop(session, outcome, round, summary);
           }
 
           if (call.name === KNOWLEDGE_TOOL_NAME) {
@@ -560,8 +550,8 @@ export class Kernel {
               continue;
             }
 
-            if (!state.trajectory.knowledgeUsed.includes(name)) {
-              state.trajectory.knowledgeUsed.push(name);
+            if (!trajectory.knowledgeUsed.includes(name)) {
+              trajectory.knowledgeUsed.push(name);
             }
             session.addToolResult(call.id, loaded.text);
             continue;
@@ -589,9 +579,9 @@ export class Kernel {
               retrieved = await this.deps.memory.retrieveEvidence(query, instruction, signal);
             } catch {
               debugRuntimeTiming({
-                turnRunId: state.runId,
+                turnRunId: runId,
                 stage: 'controller',
-                round: state.round,
+                round,
                 durationMs: Date.now() - controllerStarted,
                 status: 'error',
               });
@@ -600,23 +590,23 @@ export class Kernel {
               continue;
             }
             debugRuntimeTiming({
-              turnRunId: state.runId,
+              turnRunId: runId,
               retrievalRunId: retrieved.pack.retrievalRunId,
               stage: 'controller',
-              round: state.round,
+              round,
               durationMs: Date.now() - controllerStarted,
               status: retrieved.pack.status,
             });
             this.deps.ui.onProgressDone?.(true);
             for (const name of retrieved.knowledgeNames) {
-              if (!state.trajectory.knowledgeUsed.includes(name)) state.trajectory.knowledgeUsed.push(name);
+              if (!trajectory.knowledgeUsed.includes(name)) trajectory.knowledgeUsed.push(name);
             }
-            state.evidence.packedToolResults.set(call.id, {
+            evidence.packedToolResults.set(call.id, {
               category: 'evidence',
               variants: renderEvidencePackVariants(retrieved.pack),
               required: retrieved.pack.status === 'conflict',
             });
-            state.evidence.packs.set(call.id, retrieved.pack);
+            evidence.packs.set(call.id, retrieved.pack);
             session.addToolResult(
               call.id,
               renderEvidencePack(retrieved.pack),
@@ -633,14 +623,14 @@ export class Kernel {
 
             const batchPurpose = parsed.purpose || `batch ${parsed.commands.length} writes`;
             this.deps.ui.onProgress(batchPurpose, ['batch', `${parsed.commands.length}`]);
-            state.trajectory.steps.push(batchPurpose);
+            trajectory.steps.push(batchPurpose);
 
             // Capture arrival snapshot once for the whole batch, before any write.
             if (this.deps.memory?.offerRoute) {
               const arrival = await this.captureArrival(signal);
               if (arrival) {
-                state.trajectory.snapshotBeforeLastWrite = arrival.snapshot;
-                state.trajectory.urlBeforeLastWrite = arrival.url;
+                trajectory.snapshotBeforeLastWrite = arrival.snapshot;
+                trajectory.urlBeforeLastWrite = arrival.url;
               }
             }
 
@@ -651,7 +641,7 @@ export class Kernel {
             );
 
             // Count writes that reached the gate (non-refused outcomes).
-            state.trajectory.writes += outcomes.filter((o) => o.kind === 'ran').length;
+            trajectory.writes += outcomes.filter((o) => o.kind === 'ran').length;
             if (outcomes.some((outcome) => outcome.kind === 'ran')) this.capabilityManager.invalidate();
 
             const allOk = outcomes.every(
@@ -667,7 +657,7 @@ export class Kernel {
                 { command: command as string[], purpose: batchPurpose },
                 outcome,
                 instruction,
-                state.trajectory.knowledgeUsed,
+                trajectory.knowledgeUsed,
               );
             }
 
@@ -710,7 +700,7 @@ export class Kernel {
             const choosePurpose =
               parsed.purpose || `choose ${parsed.spec.option} from ${parsed.spec.trigger}`;
             this.deps.ui.onProgress(choosePurpose, ['choose', parsed.spec.option]);
-            state.trajectory.steps.push(choosePurpose);
+            trajectory.steps.push(choosePurpose);
 
             // Arrival is captured once for the whole composite, before the
             // dropdown opens — the same reason as the batch: what a later
@@ -719,8 +709,8 @@ export class Kernel {
             if (this.deps.memory?.offerRoute) {
               const arrival = await this.captureArrival(signal);
               if (arrival) {
-                state.trajectory.snapshotBeforeLastWrite = arrival.snapshot;
-                state.trajectory.urlBeforeLastWrite = arrival.url;
+                trajectory.snapshotBeforeLastWrite = arrival.snapshot;
+                trajectory.urlBeforeLastWrite = arrival.url;
               }
             }
 
@@ -730,7 +720,7 @@ export class Kernel {
               signal,
             );
 
-            if (outcome.kind === 'ran') state.trajectory.writes++;
+            if (outcome.kind === 'ran') trajectory.writes++;
             if (outcome.kind === 'ran') this.capabilityManager.invalidate();
 
             const chooseOk =
@@ -741,7 +731,7 @@ export class Kernel {
               { command: ['choose', parsed.spec.trigger, parsed.spec.option], purpose: choosePurpose },
               outcome,
               instruction,
-              state.trajectory.knowledgeUsed,
+              trajectory.knowledgeUsed,
             );
 
             // The composite's own snapshots have renumbered every ref the model
@@ -789,7 +779,7 @@ export class Kernel {
           }
 
           this.deps.ui.onProgress(parsed.purpose, parsed.command);
-          state.trajectory.steps.push(parsed.purpose);
+          trajectory.steps.push(parsed.purpose);
 
           // Remember the ref before the command runs: it is what a later
           // page-level scroll measures itself against.
@@ -842,11 +832,11 @@ export class Kernel {
             if (this.deps.memory?.offerRoute) {
               const arrival = await this.captureArrival(signal);
               if (arrival) {
-                state.trajectory.snapshotBeforeLastWrite = arrival.snapshot;
-                state.trajectory.urlBeforeLastWrite = arrival.url;
+                trajectory.snapshotBeforeLastWrite = arrival.snapshot;
+                trajectory.urlBeforeLastWrite = arrival.url;
               }
             }
-            state.trajectory.writes++;
+            trajectory.writes++;
             outcome = await this.deps.gate.requestWrite(
               parsed.command,
               parsed.purpose,
@@ -861,15 +851,15 @@ export class Kernel {
           const ok = outcome.kind === 'ran' && (verdict == null || verdict.ok);
           this.deps.ui.onProgressDone?.(ok);
           debugRuntimeTiming({
-            turnRunId: state.runId,
+            turnRunId: runId,
             stage: 'browser',
-            round: state.round,
+            round,
             durationMs: Date.now() - browserStarted,
             status: ok ? 'ok' : 'error',
             parallel: false,
           });
 
-          await this.record(parsed, outcome, instruction, state.trajectory.knowledgeUsed);
+          await this.record(parsed, outcome, instruction, trajectory.knowledgeUsed);
 
           // Both branches go back as text the model reads. A refusal explains
           // itself, so the model can pick another route instead of retrying
@@ -903,13 +893,13 @@ export class Kernel {
           }
         }
       }
-      return this.stop(session, 'max_rounds', state.round);
+      return this.stop(session, 'max_rounds', round);
     } catch (error) {
       if (isAbortError(error)) {
         session.completePendingToolCalls(
           'This tool call was cancelled. Its effect is unknown; inspect the current page before doing anything else.',
         );
-        return this.stop(session, 'aborted', state.round);
+        return this.stop(session, 'aborted', round);
       }
       session.completePendingToolCalls(
         'This tool call did not complete because this turn stopped unexpectedly. Inspect the current page before deciding what to do next.',
@@ -918,7 +908,7 @@ export class Kernel {
         `This turn stopped on an error: ${error instanceof Error ? error.message : String(error)}`,
         'error',
       );
-      return this.stop(session, 'error', state.round);
+      return this.stop(session, 'error', round);
     }
   }
 
