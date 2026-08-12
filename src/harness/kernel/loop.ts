@@ -5,17 +5,12 @@ import { ContextBudgetError, type Session } from '../session/session.js';
 import type { SessionStore } from '../session/sessionStore.js';
 import type {
   Channel,
-  ChannelOutcome,
-  Verdict,
-  VerifiedChannelOutcome,
 } from '../channel/channel.js';
 import type { Perception } from '../perception/perception.js';
 import type { OperationLog } from '../../runtime/logging/operationLog.js';
 import type { Gate } from '../gate/gate.js';
 import { isAbortError } from '../../runtime/interrupt.js';
-import { renderVerdict } from '../gate/judge.js';
 import {
-  BROWSER_TOOL_NAME,
   PAGE_CAPABILITY_REGISTRY,
   toolsForCapabilities,
 } from './tools.js';
@@ -28,6 +23,7 @@ import { KnowledgeToolExecutor } from './knowledgeExecution.js';
 import { BrowserExecutor } from './browserExecution.js';
 import { CapabilityExecutor } from './capabilityExecution.js';
 import { ToolDispatcher, type Trajectory } from './toolDispatch.js';
+import { OperationRecorder } from './operationRecorder.js';
 
 /**
  * The kernel loop: observe → decide → act → observe → judge.
@@ -111,6 +107,7 @@ export class Kernel {
   private readonly capabilityRuntime: CapabilityRuntime;
   private readonly capabilityExecutor: CapabilityExecutor;
   private readonly browserExecutor: BrowserExecutor;
+  private readonly operationRecorder: OperationRecorder;
 
   constructor(private readonly deps: KernelDeps) {
     this.capabilityRuntime = new CapabilityRuntime(deps.channel);
@@ -131,6 +128,11 @@ export class Kernel {
       perception: deps.perception,
       ui: deps.ui,
       recordTiming: debugRuntimeTiming,
+    });
+    this.operationRecorder = new OperationRecorder({
+      log: deps.log,
+      gate: deps.gate,
+      ui: deps.ui,
     });
   }
 
@@ -194,7 +196,7 @@ export class Kernel {
       memory: this.deps.memory,
       ui: this.deps.ui,
       record: (parsed, outcome, rawInstruction, knowledgeUsed) => (
-        this.record(parsed, outcome, rawInstruction, knowledgeUsed)
+        this.operationRecorder.record(parsed, outcome, rawInstruction, knowledgeUsed)
       ),
     });
 
@@ -441,109 +443,6 @@ export class Kernel {
     }
   }
 
-  /**
-   * Append one channel call to the audit log.
-   *
-   * Every call is recorded, reads included. A log that only holds writes cannot
-   * answer "was this round all reads" — the absence of a gate step would be
-   * indistinguishable from an empty file. Recording reads is what makes the
-   * audit trail a snapshot that can be diffed.
-   *
-   * `before` / `after` are filled from the approval credential when a write was
-   * gated. Reads leave them as null.
-   *
-   * `verification` records what the page showed afterward. This is what makes
-   * the trail able to answer "did the approved change actually happen" — a
-   * status of 'executed' alone only ever meant "the command was accepted".
-   *
-   * Logging never breaks a turn. A failed append is reported to the user and
-   * the turn continues — losing the trail is bad, losing the task is worse.
-   */
-  private async record(
-    parsed: { command: string[]; purpose: string },
-    outcome: ChannelOutcome | VerifiedChannelOutcome,
-    instruction: string,
-    knowledgeUsed: readonly string[] = [],
-  ): Promise<void> {
-    try {
-      const isWrite = outcome.kind === 'ran' && outcome.verbClass === 'write';
-      const audit = outcome.kind === 'ran' ? outcome.audit : undefined;
-      const verdict = verificationOf(outcome);
-
-      await this.deps.log.append({
-        recordType: 'write_operation',
-        timestamp: new Date().toISOString(),
-        rawInstruction: instruction,
-        toolCall: { name: BROWSER_TOOL_NAME, args: parsed.command },
-        before: audit?.before ?? null,
-        after: audit?.after ?? null,
-        // What the model had in hand when it chose this. Without it, "the
-        // document was wrong" and "the model was wrong" leave identical traces.
-        ...(knowledgeUsed.length > 0 ? { knowledgeUsed: [...knowledgeUsed] } : {}),
-        // A refused command never reached the browser, so it is not a failure
-        // of the task — it is the channel declining. 'cancelled' says that
-        // without claiming anything was attempted.
-        //
-        // A write the page contradicts is recorded as 'failed', not 'executed'.
-        // Writing 'executed' for a value that never changed would put the one
-        // claim the trail exists to support — that approved changes happened —
-        // beyond checking.
-        status:
-          outcome.kind === 'refused'
-            ? 'cancelled'
-            : verdict?.ok === false
-              ? 'failed'
-              : 'executed',
-        ...(outcome.kind === 'refused'
-          ? { error: outcome.message }
-          : {
-              risk: isWrite ? this.deps.gate.classifyRisk(parsed.command) : ('low' as const),
-              // Read off the credential the gate issued, never re-derived here.
-              // The gate is the only thing that knows what it asked and what the
-              // user answered; a second classification at this call site could
-              // disagree with the first, and the log would record the wrong one.
-              ...(audit
-                ? {
-                    decision:
-                      audit.approvalMode === 'auto'
-                        ? ('auto_approve' as const)
-                        : audit.sensitivity === 'sensitive'
-                          ? ('double_confirm' as const)
-                          : ('confirm' as const),
-                    approval: {
-                      mode: audit.approvalMode,
-                      permissionLevel: audit.permissionLevel,
-                      sensitivity: audit.sensitivity,
-                      // Which binding the credential carried: with a column, or
-                      // role and name alone. Recorded only when a column was
-                      // actually bound, so the log does not grow a `false` on
-                      // every write on every page that has no table.
-                      ...(audit.columnVerified ? { columnVerified: true as const } : {}),
-                      ...(audit.sensitivityReason
-                        ? { sensitivityReason: audit.sensitivityReason }
-                        : {}),
-                    },
-                  }
-                : { decision: 'auto_approve' as const }),
-              ...(verdict
-                ? {
-                    verification: {
-                      checked: true,
-                      ok: verdict.ok,
-                      observed: verdict.observed,
-                      ...(verdict.ok ? {} : { failure: verdict.failure }),
-                    },
-                  }
-                : isWrite
-                  ? { verification: { checked: false } }
-                  : {}),
-            }),
-      });
-    } catch {
-      this.deps.ui.onNotice('This step could not be written to the audit log.', 'info');
-    }
-  }
-
   /** Persist this turn's new messages, then report. Append-only. */
   private async stop(
     session: Session,
@@ -584,14 +483,6 @@ function llmRetryCount(llm: LlmClient): number {
   return typeof llm.retryCount === 'number' && Number.isFinite(llm.retryCount)
     ? llm.retryCount
     : 0;
-}
-
-function verificationOf(
-  outcome: ChannelOutcome | VerifiedChannelOutcome,
-): Verdict | undefined {
-  return outcome.kind === 'ran' && 'verdict' in outcome
-    ? outcome.verdict
-    : undefined;
 }
 
 export type { ChatCompletionMessageParam };
