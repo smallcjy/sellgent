@@ -1,11 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { ChatCompletionMessageParam } from 'openai/resources/chat/completions';
 import type { LlmClient } from '../../runtime/llm/client.js';
-import {
-  ContextBudgetError,
-  type Session,
-  type ToolResultPacking,
-} from '../session/session.js';
+import { ContextBudgetError, type Session } from '../session/session.js';
 import type { SessionStore } from '../session/sessionStore.js';
 import type {
   Channel,
@@ -41,11 +37,7 @@ import {
   type ScrollEffect,
 } from '../perception/scrollEffect.js';
 import { debugLog } from '../../runtime/logging/debug.js';
-import {
-  renderEvidencePack,
-  renderEvidencePackVariants,
-  type EvidencePack,
-} from '../memory/retrieval/evidencePack.js';
+import { renderEvidencePack } from '../memory/retrieval/evidencePack.js';
 import type { MemoryPort } from '../memory/port.js';
 import {
   capabilityPurpose,
@@ -56,6 +48,7 @@ import {
   parseKnowledgeCall,
   parseRetrieveEvidenceCall,
 } from './toolProtocol.js';
+import { EvidenceLifecycle } from './evidenceLifecycle.js';
 
 /**
  * The kernel loop: observe → decide → act → observe → judge.
@@ -95,13 +88,6 @@ interface RecalledContextState {
   standingPreference: string;
   route: string;
   routeApplied: boolean;
-}
-
-interface EvidenceLifecycleState {
-  packedToolResults: Map<string, ToolResultPacking>;
-  packs: Map<string, EvidencePack>;
-  injected: Map<string, Set<string>>;
-  used: Map<string, Set<string>>;
 }
 
 /** What the user sees while a turn runs. */
@@ -217,12 +203,7 @@ export class Kernel {
       route: '',
       routeApplied: false,
     };
-    const evidence: EvidenceLifecycleState = {
-      packedToolResults: new Map(),
-      packs: new Map(),
-      injected: new Map(),
-      used: new Map(),
-    };
+    const evidence = new EvidenceLifecycle(this.deps.memory);
     // Purposes rather than argv: the route is prose about where things are,
     // and `fill @e3 5499` says nothing a later session could use.
     const trajectory: Trajectory = { steps: [], writes: 0, knowledgeUsed: [] };
@@ -311,7 +292,7 @@ export class Kernel {
                 ? { standingPreference: recalledContext.standingPreference }
                 : {}),
               capabilityPrompts: capabilities.map(({ prompt }) => prompt),
-              toolResults: evidence.packedToolResults,
+              toolResults: evidence.toolResults,
             },
           );
         } catch (error) {
@@ -320,11 +301,7 @@ export class Kernel {
           return this.stop(session, 'blocked', round, error.message);
         }
         debugLog(`[context-budget] ${JSON.stringify(packed.diagnostics)}`);
-        markInjectedEvidence(
-          this.deps.memory,
-          evidence,
-          packed.messages,
-        );
+        evidence.recordInjected(packed.messages);
 
         const agentStarted = Date.now();
         const agentRetriesBefore = llmRetryCount(this.deps.llm);
@@ -340,9 +317,7 @@ export class Kernel {
           status: 'ok',
           providerRetries: llmRetryCount(this.deps.llm) - agentRetriesBefore,
         });
-        markUsedEvidence(
-          this.deps.memory,
-          evidence,
+        evidence.recordUsed(
           response.text,
           response.toolCalls.map((call) => call.rawArguments),
         );
@@ -601,12 +576,7 @@ export class Kernel {
             for (const name of retrieved.knowledgeNames) {
               if (!trajectory.knowledgeUsed.includes(name)) trajectory.knowledgeUsed.push(name);
             }
-            evidence.packedToolResults.set(call.id, {
-              category: 'evidence',
-              variants: renderEvidencePackVariants(retrieved.pack),
-              required: retrieved.pack.status === 'conflict',
-            });
-            evidence.packs.set(call.id, retrieved.pack);
+            evidence.register(call.id, retrieved.pack);
             session.addToolResult(
               call.id,
               renderEvidencePack(retrieved.pack),
@@ -1124,67 +1094,6 @@ export class Kernel {
     return { stopReason, rounds, ...(summary ? { summary } : {}) };
   }
 
-}
-
-function markInjectedEvidence(
-  memory: MemoryPort | undefined,
-  evidence: EvidenceLifecycleState,
-  messages: readonly ChatCompletionMessageParam[],
-): void {
-  if (!memory?.recordEvidenceLifecycle) return;
-  const toolResults = new Map<string, string>();
-  for (const message of messages) {
-    if (message.role !== 'tool' || !('tool_call_id' in message)) continue;
-    toolResults.set(message.tool_call_id, messageContentText(message.content));
-  }
-  for (const [callId, pack] of evidence.packs) {
-    const body = toolResults.get(callId);
-    if (!body) continue;
-    const already = evidence.injected.get(pack.retrievalRunId) ?? new Set<string>();
-    const newlyInjected = pack.items.flatMap((item) => (
-      body.includes(item.evidenceId)
-        ? item.sourceEvidenceIds.filter((id) => !already.has(id))
-        : []
-    ));
-    if (newlyInjected.length === 0) continue;
-    memory.recordEvidenceLifecycle(pack.retrievalRunId, 'injected', newlyInjected);
-    for (const id of newlyInjected) already.add(id);
-    evidence.injected.set(pack.retrievalRunId, already);
-  }
-}
-
-function markUsedEvidence(
-  memory: MemoryPort | undefined,
-  evidence: EvidenceLifecycleState,
-  responseText: string | null,
-  toolArguments: readonly string[],
-): void {
-  if (!memory?.recordEvidenceLifecycle) return;
-  const explicitReferences = [responseText ?? '', ...toolArguments].join('\n');
-  for (const pack of evidence.packs.values()) {
-    const injectedIds = evidence.injected.get(pack.retrievalRunId);
-    if (!injectedIds) continue;
-    const already = evidence.used.get(pack.retrievalRunId) ?? new Set<string>();
-    const newlyUsed = pack.items.flatMap((item) => (
-      explicitReferences.includes(item.evidenceId)
-        ? item.sourceEvidenceIds.filter((id) => injectedIds.has(id) && !already.has(id))
-        : []
-    ));
-    if (newlyUsed.length === 0) continue;
-    memory.recordEvidenceLifecycle(pack.retrievalRunId, 'used', newlyUsed);
-    for (const id of newlyUsed) already.add(id);
-    evidence.used.set(pack.retrievalRunId, already);
-  }
-}
-
-function messageContentText(content: unknown): string {
-  if (typeof content === 'string') return content;
-  if (!Array.isArray(content)) return '';
-  return content.flatMap((part) => (
-    part && typeof part === 'object' && 'text' in part && typeof part.text === 'string'
-      ? [part.text]
-      : []
-  )).join('\n');
 }
 
 function debugRuntimeTiming(event: {
