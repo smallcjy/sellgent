@@ -16,36 +16,18 @@ import { isAbortError } from '../../runtime/interrupt.js';
 import { renderVerdict } from '../gate/judge.js';
 import {
   BROWSER_TOOL_NAME,
-  BROWSER_BATCH_TOOL_NAME,
-  BROWSER_CHOOSE_TOOL_NAME,
-  FINISH_TOOL_NAME,
-  KNOWLEDGE_TOOL_NAME,
-  RETRIEVE_EVIDENCE_TOOL_NAME,
   PAGE_CAPABILITY_REGISTRY,
   toolsForCapabilities,
 } from './tools.js';
 import { CapabilityManager } from '../memory/capability/manager.js';
 import { CapabilityRuntime } from '../memory/capability/runtime.js';
-import {
-  renderScrollEffect,
-} from '../perception/scrollEffect.js';
 import { debugLog } from '../../runtime/logging/debug.js';
 import type { MemoryPort } from '../memory/port.js';
-import {
-  parseBrowserBatchCall,
-  parseBrowserCall,
-  parseBrowserChooseCall,
-  parseFinish,
-  parseKnowledgeCall,
-  parseRetrieveEvidenceCall,
-} from './toolProtocol.js';
 import { EvidenceLifecycle } from './evidenceLifecycle.js';
 import { KnowledgeToolExecutor } from './knowledgeExecution.js';
-import {
-  BrowserExecutor,
-  renderResult,
-} from './browserExecution.js';
+import { BrowserExecutor } from './browserExecution.js';
 import { CapabilityExecutor } from './capabilityExecution.js';
+import { ToolDispatcher, type Trajectory } from './toolDispatch.js';
 
 /**
  * The kernel loop: observe → decide → act → observe → judge.
@@ -68,16 +50,6 @@ export interface TurnResult {
   /** What the user is told. Absent when the turn was cut short. */
   summary?: string;
   rounds: number;
-}
-
-/** What one turn did, accumulated as it runs so a `done` exit can offer it. */
-interface Trajectory {
-  steps: string[];
-  writes: number;
-  snapshotBeforeLastWrite?: string;
-  urlBeforeLastWrite?: string;
-  /** Names of knowledge documents read this turn, in order, no duplicates. */
-  knowledgeUsed: string[];
 }
 
 interface RecalledContextState {
@@ -213,6 +185,18 @@ export class Kernel {
     // Purposes rather than argv: the route is prose about where things are,
     // and `fill @e3 5499` says nothing a later session could use.
     const trajectory: Trajectory = { steps: [], writes: 0, knowledgeUsed: [] };
+    const dispatcher = new ToolDispatcher({
+      capabilityManager: this.capabilityManager,
+      capabilityExecutor: this.capabilityExecutor,
+      browser,
+      knowledge: knowledgeTools,
+      evidence,
+      memory: this.deps.memory,
+      ui: this.deps.ui,
+      record: (parsed, outcome, rawInstruction, knowledgeUsed) => (
+        this.record(parsed, outcome, rawInstruction, knowledgeUsed)
+      ),
+    });
 
     try {
       while (round < this.deps.maxRounds) {
@@ -342,235 +326,31 @@ export class Kernel {
           return this.stop(session, 'done', round, summary);
         }
 
-        const parallelReads = await browser.executeParallelReads(
+        const dispatched = await dispatcher.dispatch(
           response.toolCalls,
+          disclosure.active,
+          session,
+          trajectory,
+          instruction,
           runId,
           round,
           signal,
         );
-        if (parallelReads) {
-          for (const { call, command, purpose, outcome } of parallelReads) {
-            this.capabilityManager.observe(command, outcome);
-            await this.record({ command, purpose }, outcome, instruction, trajectory.knowledgeUsed);
-            session.addToolResult(
-              call.id,
-              outcome.kind === 'refused'
-                ? outcome.message
-                : renderResult(outcome.result),
-            );
-          }
-          continue;
-        }
-
-        for (const call of response.toolCalls) {
-          const capability = await this.capabilityExecutor.execute(
-            call,
-            disclosure.active,
-            signal,
-          );
-          if (capability.kind === 'rejected') {
-            session.addToolResult(call.id, capability.content);
-            continue;
-          }
-          if (capability.kind === 'executed') {
-            trajectory.steps.push(capability.purpose);
-            trajectory.writes += capability.writes;
-            await this.record(
-              { command: capability.command, purpose: capability.purpose },
-              capability.outcome,
+        if (dispatched.kind === 'stop') {
+          if (dispatched.outcome === 'done') {
+            await this.maybeOfferRoute(
+              trajectory,
               instruction,
-              trajectory.knowledgeUsed,
-            );
-            session.addToolResult(call.id, capability.content);
-            continue;
-          }
-
-          if (call.name === FINISH_TOOL_NAME) {
-            const { outcome, summary } = parseFinish(call.rawArguments);
-            session.addToolResult(call.id, 'acknowledged');
-            if (outcome === 'done') {
-              await this.maybeOfferRoute(trajectory, instruction, summary, signal);
-            }
-            return this.stop(session, outcome, round, summary);
-          }
-
-          if (call.name === KNOWLEDGE_TOOL_NAME) {
-            const name = parseKnowledgeCall(call.rawArguments);
-            if (!name) {
-              session.addToolResult(
-                call.id,
-                'Pass the exact document name supplied by the user or template as {"name": "..."}.',
-              );
-              continue;
-            }
-
-            const result = await knowledgeTools.load(name);
-            for (const knowledgeName of result.knowledgeNames) {
-              if (!trajectory.knowledgeUsed.includes(knowledgeName)) {
-                trajectory.knowledgeUsed.push(knowledgeName);
-              }
-            }
-            session.addToolResult(call.id, result.content);
-            continue;
-          }
-
-          if (call.name === RETRIEVE_EVIDENCE_TOOL_NAME) {
-            const query = parseRetrieveEvidenceCall(call.rawArguments);
-            if (!query) {
-              session.addToolResult(
-                call.id,
-                'Pass the evidence need as {"query": "..."}.',
-              );
-              continue;
-            }
-
-            const result = await knowledgeTools.retrieve(
-              query,
-              instruction,
-              runId,
-              round,
+              dispatched.summary,
               signal,
             );
-            for (const name of result.knowledgeNames) {
-              if (!trajectory.knowledgeUsed.includes(name)) trajectory.knowledgeUsed.push(name);
-            }
-            if (result.pack) evidence.register(call.id, result.pack);
-            session.addToolResult(call.id, result.content);
-            continue;
           }
-
-          if (call.name === BROWSER_BATCH_TOOL_NAME) {
-            const parsed = parseBrowserBatchCall(call.rawArguments);
-            if (!parsed.ok) {
-              session.addToolResult(call.id, parsed.message);
-              continue;
-            }
-
-            const executed = await browser.executeBatch(
-              parsed.commands,
-              parsed.purpose,
-              Boolean(this.deps.memory?.offerRoute),
-              signal,
-            );
-            trajectory.steps.push(executed.purpose);
-            trajectory.writes += executed.writes;
-            if (executed.arrival) {
-              trajectory.snapshotBeforeLastWrite = executed.arrival.snapshot;
-              trajectory.urlBeforeLastWrite = executed.arrival.url;
-            }
-            if (executed.writes > 0) this.capabilityManager.invalidate();
-
-            for (let i = 0; i < executed.outcomes.length; i++) {
-              const outcome = executed.outcomes[i]!;
-              const command = parsed.commands[i]!;
-              await this.record(
-                { command: command as string[], purpose: executed.purpose },
-                outcome,
-                instruction,
-                trajectory.knowledgeUsed,
-              );
-            }
-            session.addToolResult(call.id, executed.content);
-            continue;
-          }
-
-          if (call.name === BROWSER_CHOOSE_TOOL_NAME) {
-            const parsed = parseBrowserChooseCall(call.rawArguments);
-            if (!parsed.ok) {
-              session.addToolResult(call.id, parsed.message);
-              continue;
-            }
-
-            const executed = await browser.executeChoose(
-              parsed.spec,
-              parsed.purpose,
-              Boolean(this.deps.memory?.offerRoute),
-              signal,
-            );
-            trajectory.steps.push(executed.purpose);
-            trajectory.writes += executed.writes;
-            if (executed.arrival) {
-              trajectory.snapshotBeforeLastWrite = executed.arrival.snapshot;
-              trajectory.urlBeforeLastWrite = executed.arrival.url;
-            }
-            if (executed.writes > 0) this.capabilityManager.invalidate();
-            await this.record(
-              { command: executed.command, purpose: executed.purpose },
-              executed.outcome,
-              instruction,
-              trajectory.knowledgeUsed,
-            );
-            session.addToolResult(call.id, executed.content);
-            continue;
-          }
-
-          if (call.name !== BROWSER_TOOL_NAME) {
-            session.addToolResult(
-              call.id,
-              `There is no tool named "${call.name}". Use "${BROWSER_TOOL_NAME}", ` +
-                `"${BROWSER_BATCH_TOOL_NAME}", "${BROWSER_CHOOSE_TOOL_NAME}", ` +
-                `"${KNOWLEDGE_TOOL_NAME}", "${RETRIEVE_EVIDENCE_TOOL_NAME}", or "${FINISH_TOOL_NAME}".`,
-            );
-            continue;
-          }
-
-          const parsed = parseBrowserCall(call.rawArguments);
-          if (!parsed.ok) {
-            session.addToolResult(call.id, parsed.message);
-            continue;
-          }
-
-          trajectory.steps.push(parsed.purpose);
-          const executed = await browser.execute(
-            parsed.command,
-            parsed.purpose,
-            Boolean(this.deps.memory?.offerRoute),
-            runId,
+          return this.stop(
+            session,
+            dispatched.outcome,
             round,
-            signal,
+            dispatched.summary,
           );
-          const { outcome, scrollEffect } = executed;
-          trajectory.writes += executed.writes;
-          if (executed.arrival) {
-            trajectory.snapshotBeforeLastWrite = executed.arrival.snapshot;
-            trajectory.urlBeforeLastWrite = executed.arrival.url;
-          }
-
-          this.capabilityManager.observe(parsed.command, outcome);
-
-          const verdict = verificationOf(outcome);
-          await this.record(parsed, outcome, instruction, trajectory.knowledgeUsed);
-
-          // Both branches go back as text the model reads. A refusal explains
-          // itself, so the model can pick another route instead of retrying
-          // the same command against a wall. When something was judged, the
-          // verdict rides along: the browser's output says what the command
-          // reported, the verdict says what the page then showed, and on a
-          // failure it names the class and the next step that fits it.
-          session.addToolResult(
-            call.id,
-            outcome.kind === 'refused'
-              ? outcome.message
-              : [
-                  renderResult(outcome.result),
-                  verdict ? renderVerdict(verdict) : '',
-                  scrollEffect ? renderScrollEffect(scrollEffect) : '',
-                ]
-                  .filter(Boolean)
-                  .join('\n\n'),
-          );
-
-          // An intent failure means the page changed in a way nobody approved.
-          // The model is told to stop and ask, but the user is the one who has
-          // to act, so they are told directly rather than via the transcript.
-          if (verdict?.ok === false) {
-            if (verdict.failure === 'intent') {
-              this.deps.ui.onNotice(
-                `The page did not end up as approved: ${verdict.observed}.`,
-                'warning',
-              );
-            }
-          }
         }
       }
       return this.stop(session, 'max_rounds', round);
