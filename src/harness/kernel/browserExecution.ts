@@ -1,9 +1,20 @@
 import type { ToolCall } from '../../runtime/llm/types.js';
-import type { Channel, ChannelOutcome } from '../channel/channel.js';
+import type {
+  Channel,
+  ChannelOutcome,
+  VerifiedChannelOutcome,
+} from '../channel/channel.js';
 import { classify } from '../channel/verbs.js';
+import type { Gate } from '../gate/gate.js';
 import { annotateColumns, resolveColumns } from '../perception/columnLabels.js';
 import type { Perception } from '../perception/perception.js';
-import { isScroll } from '../perception/scrollEffect.js';
+import {
+  compareAnchor,
+  isScroll,
+  readAnchor,
+  scrollAnchor,
+  type ScrollEffect,
+} from '../perception/scrollEffect.js';
 import { BROWSER_TOOL_NAME } from './tools.js';
 import { parseBrowserCall } from './toolProtocol.js';
 
@@ -23,6 +34,7 @@ interface BrowserTiming {
 
 interface BrowserExecutionDeps {
   channel: Channel;
+  gate: Gate;
   perception: Perception;
   ui: BrowserExecutionUI;
   recordTiming(event: BrowserTiming): void;
@@ -35,7 +47,16 @@ export interface BrowserReadResult {
   outcome: ChannelOutcome;
 }
 
+export interface BrowserCommandResult {
+  outcome: ChannelOutcome | VerifiedChannelOutcome;
+  scrollEffect?: ScrollEffect;
+  arrival?: { snapshot: string; url: string };
+  writes: number;
+}
+
 export class BrowserExecutor {
+  private lastRef: string | undefined;
+
   constructor(private readonly deps: BrowserExecutionDeps) {}
 
   async executeParallelReads(
@@ -73,6 +94,86 @@ export class BrowserExecutor {
       });
       return { call, command, purpose, outcome };
     }));
+  }
+
+  async execute(
+    command: string[],
+    purpose: string,
+    captureArrival: boolean,
+    turnRunId: string,
+    round: number,
+    signal?: AbortSignal,
+  ): Promise<BrowserCommandResult> {
+    this.deps.ui.onProgress(purpose, command);
+
+    const targeted = command[1];
+    if (targeted && /^@?e\d+$/.test(targeted.trim())) {
+      this.lastRef = targeted.trim();
+    }
+
+    const anchor = isScroll(command)
+      ? scrollAnchor(command, this.lastRef)
+      : undefined;
+    const before = anchor
+      ? await readAnchor(this.deps.perception, anchor, signal)
+      : undefined;
+
+    const browserStarted = Date.now();
+    let outcome: ChannelOutcome | VerifiedChannelOutcome =
+      await this.deps.channel.read(command, signal);
+
+    let scrollEffect: ScrollEffect | undefined;
+    if (anchor && outcome.kind === 'ran') {
+      const after = await readAnchor(this.deps.perception, anchor, signal);
+      scrollEffect = compareAnchor(before, after, anchor);
+    }
+
+    if (outcome.kind === 'ran' && isSnapshot(command)) {
+      await this.deps.gate.witnessPage(signal);
+    }
+    await withColumnLabels(command, outcome, this.deps.perception, signal);
+
+    let arrival: { snapshot: string; url: string } | undefined;
+    let writes = 0;
+    if (outcome.kind === 'refused' && outcome.reason === 'write_needs_approval') {
+      if (captureArrival) arrival = await this.captureArrival(signal);
+      writes = 1;
+      outcome = await this.deps.gate.requestWrite(command, purpose, signal);
+    }
+
+    const verdict = outcome.kind === 'ran' && 'verdict' in outcome
+      ? outcome.verdict
+      : undefined;
+    const ok = outcome.kind === 'ran' && (verdict == null || verdict.ok);
+    this.deps.ui.onProgressDone?.(ok);
+    this.deps.recordTiming({
+      turnRunId,
+      stage: 'browser',
+      round,
+      durationMs: Date.now() - browserStarted,
+      status: ok ? 'ok' : 'error',
+      parallel: false,
+    });
+
+    return {
+      outcome,
+      writes,
+      ...(scrollEffect ? { scrollEffect } : {}),
+      ...(arrival ? { arrival } : {}),
+    };
+  }
+
+  async captureArrival(
+    signal?: AbortSignal,
+  ): Promise<{ snapshot: string; url: string } | undefined> {
+    try {
+      const structure = await this.deps.perception.structure(signal);
+      const url = await this.deps.perception.currentUrl(signal);
+      if (!structure.text.trim() || !url) return undefined;
+      return { snapshot: structure.text, url };
+    } catch {
+      return undefined;
+    }
   }
 }
 

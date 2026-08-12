@@ -27,12 +27,7 @@ import {
 import { CapabilityManager, capabilityForTool } from '../memory/capability/manager.js';
 import { CapabilityRuntime } from '../memory/capability/runtime.js';
 import {
-  compareAnchor,
-  isScroll,
-  readAnchor,
   renderScrollEffect,
-  scrollAnchor,
-  type ScrollEffect,
 } from '../perception/scrollEffect.js';
 import { debugLog } from '../../runtime/logging/debug.js';
 import type { MemoryPort } from '../memory/port.js';
@@ -49,9 +44,7 @@ import { EvidenceLifecycle } from './evidenceLifecycle.js';
 import { KnowledgeToolExecutor } from './knowledgeExecution.js';
 import {
   BrowserExecutor,
-  isSnapshot,
   renderResult,
-  withColumnLabels,
 } from './browserExecution.js';
 
 /**
@@ -142,20 +135,9 @@ export interface KernelDeps {
 }
 
 export class Kernel {
-  /**
-   * The last `@eN` the model acted on.
-   *
-   * A page-level scroll carries no selector, so there is nothing in the command
-   * itself to measure. The element the model was last working with is the best
-   * available stand-in: it is on the part of the page the model cares about, and
-   * if the page scrolled, its viewport position moved. Undefined until the model
-   * has targeted a ref, which only costs the check on a scroll issued before any
-   * other action.
-   */
-  private lastRef: string | undefined;
-
   private readonly capabilityManager: CapabilityManager;
   private readonly capabilityRuntime: CapabilityRuntime;
+  private readonly browserExecutor: BrowserExecutor;
 
   constructor(private readonly deps: KernelDeps) {
     this.capabilityRuntime = new CapabilityRuntime(deps.channel);
@@ -163,6 +145,13 @@ export class Kernel {
       runtime: this.capabilityRuntime,
       currentUrl: (signal) => deps.perception.currentUrl(signal),
       registry: PAGE_CAPABILITY_REGISTRY,
+    });
+    this.browserExecutor = new BrowserExecutor({
+      channel: deps.channel,
+      gate: deps.gate,
+      perception: deps.perception,
+      ui: deps.ui,
+      recordTiming: debugRuntimeTiming,
     });
   }
 
@@ -213,12 +202,7 @@ export class Kernel {
       ui: this.deps.ui,
       recordTiming: debugRuntimeTiming,
     });
-    const browser = new BrowserExecutor({
-      channel: this.deps.channel,
-      perception: this.deps.perception,
-      ui: this.deps.ui,
-      recordTiming: debugRuntimeTiming,
-    });
+    const browser = this.browserExecutor;
     // Purposes rather than argv: the route is prose about where things are,
     // and `fill @e3 5499` says nothing a later session could use.
     const trajectory: Trajectory = { steps: [], writes: 0, knowledgeUsed: [] };
@@ -511,7 +495,7 @@ export class Kernel {
 
             // Capture arrival snapshot once for the whole batch, before any write.
             if (this.deps.memory?.offerRoute) {
-              const arrival = await this.captureArrival(signal);
+              const arrival = await browser.captureArrival(signal);
               if (arrival) {
                 trajectory.snapshotBeforeLastWrite = arrival.snapshot;
                 trajectory.urlBeforeLastWrite = arrival.url;
@@ -591,7 +575,7 @@ export class Kernel {
             // session has to recognise is where the agent stood, not the
             // half-open dialog it passed through.
             if (this.deps.memory?.offerRoute) {
-              const arrival = await this.captureArrival(signal);
+              const arrival = await browser.captureArrival(signal);
               if (arrival) {
                 trajectory.snapshotBeforeLastWrite = arrival.snapshot;
                 trajectory.urlBeforeLastWrite = arrival.url;
@@ -662,87 +646,25 @@ export class Kernel {
             continue;
           }
 
-          this.deps.ui.onProgress(parsed.purpose, parsed.command);
           trajectory.steps.push(parsed.purpose);
-
-          // Remember the ref before the command runs: it is what a later
-          // page-level scroll measures itself against.
-          const targeted = parsed.command[1];
-          if (targeted && /^@?e\d+$/.test(targeted.trim())) {
-            this.lastRef = targeted.trim();
-          }
-
-          // A scroll reports success on dispatch, not on effect. Measure an
-          // anchor's viewport position on both sides so a page that ignored the
-          // command cannot come back as `✓ Done`. See scrollEffect.ts.
-          const anchor = isScroll(parsed.command)
-            ? scrollAnchor(parsed.command, this.lastRef)
-            : undefined;
-          const before = anchor
-            ? await readAnchor(this.deps.perception, anchor, signal)
-            : undefined;
-
-          const browserStarted = Date.now();
-          let outcome: ChannelOutcome | VerifiedChannelOutcome =
-            await this.deps.channel.read(parsed.command, signal);
-
-          let scrollEffect: ScrollEffect | undefined;
-          if (anchor && outcome.kind === 'ran') {
-            const after = await readAnchor(this.deps.perception, anchor, signal);
-            scrollEffect = compareAnchor(before, after, anchor);
-          }
-
-          // A snapshot is where the model gets its refs, so it marks what it
-          // believed each ref was. The gate re-reads the page itself rather
-          // than taking this output: both sides of its later comparison have
-          // to come from one snapshot form, or an untouched element compares
-          // unequal to itself. See Gate.witnessPage.
-          if (outcome.kind === 'ran' && isSnapshot(parsed.command)) {
-            await this.deps.gate.witnessPage(signal);
-          }
-
-          // Cells in a wide table are indistinguishable from each other in the
-          // snapshot — `textbox "请输入"`, twenty-one times. The column each one
-          // belongs to is what tells them apart, and it is the thing the model
-          // was otherwise reconstructing by counting positions.
-          await withColumnLabels(parsed.command, outcome, this.deps.perception, signal);
-
-          if (outcome.kind === 'refused' && outcome.reason === 'write_needs_approval') {
-            // The page as it stands right now is where the agent arrived, and
-            // that is what a later session has to recognise. Captured before the
-            // write because the write may navigate away, and only when a route
-            // could actually be offered — otherwise this is an extra page read
-            // per write for nothing.
-            if (this.deps.memory?.offerRoute) {
-              const arrival = await this.captureArrival(signal);
-              if (arrival) {
-                trajectory.snapshotBeforeLastWrite = arrival.snapshot;
-                trajectory.urlBeforeLastWrite = arrival.url;
-              }
-            }
-            trajectory.writes++;
-            outcome = await this.deps.gate.requestWrite(
-              parsed.command,
-              parsed.purpose,
-              signal,
-            );
+          const executed = await browser.execute(
+            parsed.command,
+            parsed.purpose,
+            Boolean(this.deps.memory?.offerRoute),
+            runId,
+            round,
+            signal,
+          );
+          const { outcome, scrollEffect } = executed;
+          trajectory.writes += executed.writes;
+          if (executed.arrival) {
+            trajectory.snapshotBeforeLastWrite = executed.arrival.snapshot;
+            trajectory.urlBeforeLastWrite = executed.arrival.url;
           }
 
           this.capabilityManager.observe(parsed.command, outcome);
 
-          // Signal completion so the progress line can update its glyph.
           const verdict = verificationOf(outcome);
-          const ok = outcome.kind === 'ran' && (verdict == null || verdict.ok);
-          this.deps.ui.onProgressDone?.(ok);
-          debugRuntimeTiming({
-            turnRunId: runId,
-            stage: 'browser',
-            round,
-            durationMs: Date.now() - browserStarted,
-            status: ok ? 'ok' : 'error',
-            parallel: false,
-          });
-
           await this.record(parsed, outcome, instruction, trajectory.knowledgeUsed);
 
           // Both branches go back as text the model reads. A refusal explains
@@ -802,28 +724,6 @@ export class Kernel {
    * Never breaks a turn. Memory is an accelerant, not a dependency: if recall
    * fails the task still runs, exactly as it did before there was memory.
    */
-  /**
-   * The page the agent had reached when it was about to write.
-   *
-   * A probe, not a read: the model did not ask for this look, memory took it.
-   * Returns undefined on any failure — bookkeeping never interrupts a write the
-   * user is waiting on.
-   */
-  private async captureArrival(
-    signal?: AbortSignal,
-  ): Promise<{ snapshot: string; url: string } | undefined> {
-    try {
-      // Serial, not Promise.all: the channel runs one browser command at a
-      // time, and firing two at once gets one of them refused.
-      const structure = await this.deps.perception.structure(signal);
-      const url = await this.deps.perception.currentUrl(signal);
-      if (!structure.text.trim() || !url) return undefined;
-      return { snapshot: structure.text, url };
-    } catch {
-      return undefined;
-    }
-  }
-
   /**
    * Offer a run that ended well as a route.
    *
