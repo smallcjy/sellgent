@@ -90,7 +90,7 @@ async function main(): Promise<void> {
   const memoryService = new MemoryService({
     store: memoryStore,
     templateStore,
-    perception,
+    pageContext: perception,
     llm,
     account,
     ask: async (prompt: string) => {
@@ -177,7 +177,7 @@ async function main(): Promise<void> {
   const memoryService2 = new MemoryService({
     store: memoryStore,
     templateStore,
-    perception,
+    pageContext: perception,
     llm,
     account: 'test-account-2',
     ask: async (prompt: string) => {
@@ -207,7 +207,7 @@ async function main(): Promise<void> {
   const memoryService3 = new MemoryService({
     store: memoryStore,
     templateStore,
-    perception,
+    pageContext: perception,
     llm,
     account: 'test-account-3',
     ask: async () => {

@@ -101,7 +101,7 @@ async function main(): Promise<void> {
   const store = new JsonlMemoryStore(memoryFile);
   const memory = new MemoryService({
     store,
-    perception,
+    pageContext: perception,
     llm,
     account,
     ask,

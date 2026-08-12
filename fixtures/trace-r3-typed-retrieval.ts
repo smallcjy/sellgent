@@ -74,7 +74,7 @@ async function main(): Promise<void> {
       memoryDir: root,
       budget: 32_000,
       charsPerToken: 4,
-      perception: {
+      pageContext: {
         currentUrl: async () => `${origin}/store/${account}/products`,
         structure: async () => ({ text: 'Products page without synthetic route landmarks.' }),
       } as never,

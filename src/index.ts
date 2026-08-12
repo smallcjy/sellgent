@@ -176,7 +176,7 @@ async function main(): Promise<void> {
     memoryDir: config.memoryDir,
     budget: contextBudget(config.session),
     charsPerToken: config.session.charsPerToken,
-    perception,
+    pageContext: perception,
     llm,
     account: profile,
     onNotice: (message) => ui.onNotice(message),

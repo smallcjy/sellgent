@@ -81,7 +81,7 @@ async function main(): Promise<void> {
       store,
       searchIndex: store,
       account: productTask.scope.account,
-      perception: {
+      pageContext: {
         currentUrl: async () => `${productTask.scope.origin}/store/agent-dev-001/products`,
       } as never,
       llm: {} as never,

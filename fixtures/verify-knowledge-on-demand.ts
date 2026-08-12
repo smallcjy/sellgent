@@ -141,7 +141,7 @@ async function main(): Promise<void> {
     memoryDir: dir,
     budget,
     charsPerToken: 4,
-    perception: {} as never,
+    pageContext: {} as never,
     llm: {} as never,
     account: 'test',
   });

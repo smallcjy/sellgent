@@ -8,7 +8,7 @@ import type { EvidencePack } from './retrieval/evidencePack.js';
  * landmarks proving "this is the right place" come from. Taken before the write
  * rather than after because the write may navigate away.
  */
-export interface FinishedRun {
+export interface RouteLearningCandidate {
   instruction: string;
   summary: string;
   /** Purposes of the browser commands that ran, in order. */
@@ -42,7 +42,7 @@ export interface MemoryPort {
   loadKnowledge?(
     name: string,
   ): Promise<{ ok: true; text: string } | { ok: false; reason: string }>;
-  offerRoute?(run: FinishedRun, signal?: AbortSignal): Promise<void>;
+  offerRoute?(run: RouteLearningCandidate, signal?: AbortSignal): Promise<void>;
   observeCorrection(correction: string, proposed: string): void;
   recordEvidenceLifecycle?(
     retrievalRunId: string,

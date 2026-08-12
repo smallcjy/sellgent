@@ -119,7 +119,7 @@ async function runTurn(
 
   const memory = new MemoryService({
     store: new JsonlMemoryStore(memoryFile),
-    perception,
+    pageContext: perception,
     llm,
     account: ACCOUNT,
     ask,

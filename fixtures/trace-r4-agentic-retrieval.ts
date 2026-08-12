@@ -203,7 +203,7 @@ async function main(): Promise<void> {
       store, searchIndex: store, reranker,
       rerankPolicy: { candidateLimit: 32, minScore: 0.6, maxResults: 4 },
       account, templateStore: knowledge, memoryDir: root, budget: 32_000, charsPerToken: 4,
-      perception: {
+      pageContext: {
         currentUrl: async () => `${origin}/store/${account}/products`,
         structure: async () => ({ text: 'Products page without the stored route landmark.' }),
       } as never,

@@ -1,12 +1,14 @@
 import { randomUUID } from 'node:crypto';
-import type { FinishedRun, MemoryPort } from './port.js';
+import type { LlmClient, RerankProvider } from '../../runtime/llm/client.js';
+import type { RouteLearningCandidate, MemoryPort } from './port.js';
 import {
   RetrievalController,
   originOf,
   retrievalScope,
   retrievalScopeKey,
   type CachedRouteCandidate,
-  type RetrievalControllerDeps,
+  type RetrievalAttributionTrace,
+  type RetrievalControllerDiagnostic,
   type RetrievalControllerResult,
   type RetrievalStageSpan,
 } from './retrieval/controller.js';
@@ -14,6 +16,11 @@ import { sha256 } from './retrieval/protocol.js';
 import { distillCorrection } from './distillation/correction.js';
 import { distillRoute } from './distillation/route.js';
 import { checkLandmarks, pickLandmarks } from './retrieval/landmark.js';
+import type { PageMemoryContext } from './pageContext.js';
+import type { MemoryStore } from './storage/memoryStore.js';
+import type { MemorySearchIndex } from './storage/memorySearchIndex.js';
+import type { DenseEmbeddingProvider } from './storage/retrievalTypes.js';
+import type { TemplateStore } from './knowledge/templateStore.js';
 import {
   renderMemories,
   renderRoute,
@@ -22,7 +29,19 @@ import {
   renderLoadedKnowledge,
 } from './knowledge/render.js';
 
-export interface MemoryServiceDeps extends RetrievalControllerDeps {
+export interface MemoryServiceDeps {
+  store: MemoryStore;
+  searchIndex?: MemorySearchIndex;
+  embedding?: DenseEmbeddingProvider;
+  reranker?: RerankProvider;
+  rerankPolicy?: { candidateLimit: number; minScore: number; maxResults: number };
+  templateStore?: TemplateStore;
+  pageContext: PageMemoryContext;
+  llm: LlmClient;
+  account?: string;
+  onDebug?: (message: string) => void;
+  onRetrievalDiagnostic?: (diagnostic: RetrievalControllerDiagnostic) => void;
+  onRetrievalAttribution?: (trace: RetrievalAttributionTrace) => void;
   /**
    * Memory base directory, used to resolve `[[name]]` knowledge references.
    * Required alongside `templateStore` for templates that reference knowledge.
@@ -62,13 +81,26 @@ export class MemoryService implements MemoryPort {
   private readonly retrieval: RetrievalController;
 
   constructor(private readonly deps: MemoryServiceDeps) {
-    this.retrieval = new RetrievalController(deps, (candidate) => {
+    this.retrieval = new RetrievalController({
+      store: deps.store,
+      pageContext: deps.pageContext,
+      llm: deps.llm,
+      ...(deps.searchIndex ? { searchIndex: deps.searchIndex } : {}),
+      ...(deps.embedding ? { embedding: deps.embedding } : {}),
+      ...(deps.reranker ? { reranker: deps.reranker } : {}),
+      ...(deps.rerankPolicy ? { rerankPolicy: deps.rerankPolicy } : {}),
+      ...(deps.templateStore ? { templateStore: deps.templateStore } : {}),
+      ...(deps.account ? { account: deps.account } : {}),
+      ...(deps.onDebug ? { onDebug: deps.onDebug } : {}),
+      ...(deps.onRetrievalDiagnostic ? { onRetrievalDiagnostic: deps.onRetrievalDiagnostic } : {}),
+      ...(deps.onRetrievalAttribution ? { onRetrievalAttribution: deps.onRetrievalAttribution } : {}),
+    }, (candidate) => {
       this.lastRouteCandidate = candidate;
     });
   }
 
   async recallForCurrentPage(request: string, signal?: AbortSignal): Promise<string> {
-    const url = await this.deps.perception.currentUrl(signal);
+    const url = await this.deps.pageContext.currentUrl(signal);
     const origin = originOf(url);
     if (!origin) return '';
 
@@ -129,7 +161,7 @@ export class MemoryService implements MemoryPort {
   async recallRoute(request: string, signal?: AbortSignal): Promise<string> {
     if (!this.deps.account) return '';
 
-    const url = await this.deps.perception.currentUrl(signal);
+    const url = await this.deps.pageContext.currentUrl(signal);
     const origin = originOf(url);
     if (!origin) return '';
 
@@ -180,7 +212,7 @@ export class MemoryService implements MemoryPort {
       return '';
     }
 
-    const structure = await this.deps.perception.structure(signal);
+    const structure = await this.deps.pageContext.structure(signal);
     if (!checkLandmarks(structure.text, route.landmarks)) {
       this.lastRejectedAt = url;
       recordValidation('fallback', 'route_landmark_expired');
@@ -222,7 +254,7 @@ export class MemoryService implements MemoryPort {
    * Failures are silent too: a route that doesn't distill cleanly just doesn't
    * get stored, and the next run explores from scratch as it would have anyway.
    */
-  async offerRoute(run: FinishedRun, signal?: AbortSignal): Promise<void> {
+  async offerRoute(run: RouteLearningCandidate, signal?: AbortSignal): Promise<void> {
     // No landmarks means no expiry check, and a route hint without one is the
     // thing this design exists to prevent. Each skip reason is logged for
     // debugging, but never surfaces to the user.
@@ -369,7 +401,7 @@ export class MemoryService implements MemoryPort {
   }
 
   private async learn(correction: string, proposed: string): Promise<void> {
-    const url = await this.deps.perception.currentUrl();
+    const url = await this.deps.pageContext.currentUrl();
     const origin = originOf(url);
     if (!origin) return;
 

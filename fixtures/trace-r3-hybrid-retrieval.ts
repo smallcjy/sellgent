@@ -121,7 +121,7 @@ async function main(): Promise<void> {
       searchIndex: store,
       embedding: provider,
       account: scope.account,
-      perception: {
+      pageContext: {
         currentUrl: async () => `${scope.origin}/store/${scope.account}/products`,
       } as never,
       llm: {} as never,

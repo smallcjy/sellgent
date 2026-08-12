@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
 import type { LlmClient, RerankProvider } from '../../../runtime/llm/client.js';
-import type { Perception } from '../../perception/perception.js';
 import type { EvidencePack, RetrievalOutcomeStatus } from './evidencePack.js';
 import { debugLog } from '../../../runtime/logging/debug.js';
 import type { MemoryEntry, MemoryStore } from '../storage/memoryStore.js';
@@ -11,6 +10,7 @@ import type {
   SparseRetrievalRequest,
 } from '../storage/retrievalTypes.js';
 import type { KnowledgeEvidenceChunk, TemplateStore } from '../knowledge/templateStore.js';
+import type { PageMemoryContext } from '../pageContext.js';
 import {
   candidateStageCounts,
   candidateDiagnostic,
@@ -71,7 +71,7 @@ export interface RetrievalControllerDeps {
   reranker?: RerankProvider;
   rerankPolicy?: { candidateLimit: number; minScore: number; maxResults: number };
   templateStore?: TemplateStore;
-  perception: Perception;
+  pageContext: PageMemoryContext;
   llm: LlmClient;
   account?: string;
   onDebug?: (message: string) => void;
@@ -132,7 +132,7 @@ export class RetrievalController {
     signal?: AbortSignal,
   ): Promise<RetrievalControllerResult> {
     const trace = this.beginAttribution(query);
-    const url = await this.deps.perception.currentUrl(signal);
+    const url = await this.deps.pageContext.currentUrl(signal);
     const origin = originOf(url);
     if (!origin) {
       this.finishAttribution(trace, 'no_reliable_evidence', 1, 'origin_unavailable');

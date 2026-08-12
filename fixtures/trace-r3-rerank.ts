@@ -68,7 +68,7 @@ async function main(): Promise<void> {
       reranker,
       rerankPolicy: policy,
       account,
-      perception: { currentUrl: async () => `${origin}/store/${account}/products` } as never,
+      pageContext: { currentUrl: async () => `${origin}/store/${account}/products` } as never,
       llm: {} as never,
     });
 
@@ -92,7 +92,7 @@ async function main(): Promise<void> {
       reranker: failingReranker,
       rerankPolicy: policy,
       account,
-      perception: { currentUrl: async () => `${origin}/store/${account}/products` } as never,
+      pageContext: { currentUrl: async () => `${origin}/store/${account}/products` } as never,
       llm: {} as never,
     });
     const unavailable = await failingService.recallForCurrentPage('failure-only catalogue task');
@@ -103,7 +103,7 @@ async function main(): Promise<void> {
       searchIndex: store,
       reranker,
       rerankPolicy: policy,
-      perception: { currentUrl: async () => `${origin}/store/${account}/products` } as never,
+      pageContext: { currentUrl: async () => `${origin}/store/${account}/products` } as never,
       llm: {} as never,
     });
     assert(await unscopedService.recallForCurrentPage('orion catalogue operation') === '', 'Account-scoped memory crossed an unavailable account boundary.');

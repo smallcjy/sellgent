@@ -47,7 +47,7 @@ import {
   renderEvidencePackVariants,
   type EvidencePack,
 } from '../memory/retrieval/evidencePack.js';
-import type { FinishedRun, MemoryPort } from '../memory/port.js';
+import type { MemoryPort } from '../memory/port.js';
 
 /**
  * The kernel loop: observe → decide → act → observe → judge.
