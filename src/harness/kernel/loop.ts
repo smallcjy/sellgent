@@ -24,7 +24,7 @@ import {
   PAGE_CAPABILITY_REGISTRY,
   toolsForCapabilities,
 } from './tools.js';
-import { CapabilityManager, capabilityForTool } from '../memory/capability/manager.js';
+import { CapabilityManager } from '../memory/capability/manager.js';
 import { CapabilityRuntime } from '../memory/capability/runtime.js';
 import {
   renderScrollEffect,
@@ -32,7 +32,6 @@ import {
 import { debugLog } from '../../runtime/logging/debug.js';
 import type { MemoryPort } from '../memory/port.js';
 import {
-  capabilityPurpose,
   parseBrowserBatchCall,
   parseBrowserCall,
   parseBrowserChooseCall,
@@ -46,6 +45,7 @@ import {
   BrowserExecutor,
   renderResult,
 } from './browserExecution.js';
+import { CapabilityExecutor } from './capabilityExecution.js';
 
 /**
  * The kernel loop: observe → decide → act → observe → judge.
@@ -137,6 +137,7 @@ export interface KernelDeps {
 export class Kernel {
   private readonly capabilityManager: CapabilityManager;
   private readonly capabilityRuntime: CapabilityRuntime;
+  private readonly capabilityExecutor: CapabilityExecutor;
   private readonly browserExecutor: BrowserExecutor;
 
   constructor(private readonly deps: KernelDeps) {
@@ -145,6 +146,12 @@ export class Kernel {
       runtime: this.capabilityRuntime,
       currentUrl: (signal) => deps.perception.currentUrl(signal),
       registry: PAGE_CAPABILITY_REGISTRY,
+    });
+    this.capabilityExecutor = new CapabilityExecutor({
+      manager: this.capabilityManager,
+      runtime: this.capabilityRuntime,
+      gate: deps.gate,
+      ui: deps.ui,
     });
     this.browserExecutor = new BrowserExecutor({
       channel: deps.channel,
@@ -356,76 +363,26 @@ export class Kernel {
         }
 
         for (const call of response.toolCalls) {
-          // Tool availability is a model affordance, not authority. Re-check
-          // the live page at dispatch so a navigation in the same response, or
-          // a hallucinated tool name, cannot run a stale page capability.
-          const capability = capabilityForTool(call.name, disclosure.active.capabilities);
-          if (
-            capability
-            && !(await this.capabilityManager.allows(disclosure.active, call.name, signal))
-          ) {
-            session.addToolResult(
-              call.id,
-              `The ${capability.id} page capability is not active on the current page. Navigate to a page where it is supported, then inspect it before trying again.`,
-            );
+          const capability = await this.capabilityExecutor.execute(
+            call,
+            disclosure.active,
+            signal,
+          );
+          if (capability.kind === 'rejected') {
+            session.addToolResult(call.id, capability.content);
             continue;
           }
-
-          if (capability) {
-            const resolved = this.capabilityRuntime.resolve(
-              capability,
-              call.name,
-              call.rawArguments,
+          if (capability.kind === 'executed') {
+            trajectory.steps.push(capability.purpose);
+            trajectory.writes += capability.writes;
+            await this.record(
+              { command: capability.command, purpose: capability.purpose },
+              capability.outcome,
+              instruction,
+              trajectory.knowledgeUsed,
             );
-            if (!resolved.ok) {
-              session.addToolResult(call.id, resolved.message);
-              continue;
-            }
-            if (resolved.invocation.operation.effect === 'read') {
-              const { operation } = resolved.invocation;
-              const purpose = operation.progress;
-              const command = ['capability', capability.id, operation.name];
-              this.deps.ui.onProgress(purpose, command);
-              trajectory.steps.push(purpose);
-              const outcome = await this.capabilityRuntime.executeRead(resolved.invocation, signal);
-              const ok = outcome.kind === 'ran' && outcome.result.exitCode === 0;
-              this.deps.ui.onProgressDone?.(ok);
-              await this.capabilityManager.recordVerifiedOperation(capability, call.name, outcome);
-              await this.record({ command, purpose }, outcome, instruction, trajectory.knowledgeUsed);
-              session.addToolResult(
-                call.id,
-                capabilityTranscriptResult(
-                  capability.id,
-                  outcome.kind === 'refused' ? outcome.message : renderResult(outcome.result),
-                ),
-              );
-              continue;
-            }
-            if (resolved.invocation.operation.effect === 'composite-write') {
-              const { operation } = resolved.invocation;
-              const purpose = capabilityPurpose(resolved.invocation.input) || operation.progress;
-              const command = ['capability', capability.id, operation.name];
-              this.deps.ui.onProgress(purpose, command);
-              trajectory.steps.push(purpose);
-              const outcome = await this.deps.gate.requestCompositeWrite(resolved.invocation, purpose, signal);
-              if (outcome.kind === 'ran') trajectory.writes++;
-              if (outcome.kind === 'ran') this.capabilityManager.invalidate();
-              const ok = outcome.kind === 'ran' && (outcome.verdict == null || outcome.verdict.ok);
-              this.deps.ui.onProgressDone?.(ok);
-              await this.record({ command, purpose }, outcome, instruction, trajectory.knowledgeUsed);
-              session.addToolResult(
-                call.id,
-                capabilityTranscriptResult(
-                  capability.id,
-                  outcome.kind === 'refused'
-                    ? outcome.message
-                    : [renderResult(outcome.result), outcome.verdict ? renderVerdict(outcome.verdict) : '']
-                      .filter(Boolean)
-                      .join('\n\n'),
-                ),
-              );
-              continue;
-            }
+            session.addToolResult(call.id, capability.content);
+            continue;
           }
 
           if (call.name === FINISH_TOOL_NAME) {
@@ -855,12 +812,6 @@ function verificationOf(
   return outcome.kind === 'ran' && 'verdict' in outcome
     ? outcome.verdict
     : undefined;
-}
-
-/** Persist execution provenance with a tool result so later template distillation
- * can recover the capability id without trusting model prose or tool names. */
-function capabilityTranscriptResult(capabilityId: string, content: string): string {
-  return `[sellgent-capability: ${capabilityId}]\n${content}`;
 }
 
 export type { ChatCompletionMessageParam };
