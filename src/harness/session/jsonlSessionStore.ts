@@ -3,7 +3,7 @@ import { appendFile, mkdir, readdir, readFile, rename, stat } from 'node:fs/prom
 import { dirname, join } from 'node:path';
 import type { ChatCompletionMessageParam } from 'openai/resources/chat/completions';
 import type { SessionHandle, SessionMeta, SessionStore } from './sessionStore.js';
-import { dropTrailingIncompleteTurn } from './session.js';
+import { dropTrailingIncompleteTurn } from './historyRepair.js';
 import { splitTurns } from './tokenEstimate.js';
 
 /** 派生名截断长度（首条用户指令前 N 字，确定性截断，不引 LLM）。 */
