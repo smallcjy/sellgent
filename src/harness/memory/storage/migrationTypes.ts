@@ -5,4 +5,3 @@ export interface JsonlMigrationResult {
   existing: number;
   skipped: boolean;
 }
-
