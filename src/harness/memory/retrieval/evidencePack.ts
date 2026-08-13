@@ -3,7 +3,7 @@ export type RetrievalOutcomeStatus =
   | 'conflict'
   | 'no_reliable_evidence';
 
-/** Materialized reference content that may cross the memory/kernel boundary. */
+/** 已实体化、允许跨越 Memory → Kernel 边界的引用内容；检索用 indexText 不在此类型中。 */
 export interface EvidenceItem {
   evidenceId: string;
   kind: 'site_knowledge' | 'working_strategy' | 'knowledge';
@@ -21,7 +21,7 @@ export interface EvidenceItem {
   ordinalRange?: { start: number; end: number };
 }
 
-/** Route metadata is path-free until its live landmark gate passes. */
+/** route 在实时 landmark 校验通过前只暴露身份元数据，不泄露可能过期的路径。 */
 export interface EvidenceRouteCandidate {
   evidenceId: string;
   source: string;
@@ -36,7 +36,7 @@ export interface EvidenceConflictGroup {
   reason: string;
 }
 
-/** The retrieval delivery contract visible to the kernel. */
+/** 主动 evidence retrieval 向 Kernel 交付结构化结果的契约。 */
 export interface EvidencePack {
   retrievalRunId: string;
   status: RetrievalOutcomeStatus;
@@ -46,7 +46,11 @@ export interface EvidencePack {
   routeCandidate?: EvidenceRouteCandidate;
 }
 
-/** Render an EvidencePack only at the kernel boundary, with fixed safety framing. */
+/**
+ * 仅在 Kernel 边界将 EvidencePack 渲染给模型，并统一附加“不可信参考材料”安全框架。
+ * 调用方不能绕过此处直接拼接 evidence 正文，否则模型可能把参考材料误当作当前指令；
+ * 浏览器写入仍独立受 Gate 约束。
+ */
 export function renderEvidencePack(pack: EvidencePack): string {
   const lines = [
     `Evidence outcome: ${pack.status}`,
@@ -88,9 +92,8 @@ export function renderEvidencePack(pack: EvidencePack): string {
 }
 
 /**
- * Full-to-small model renderings. The context packer may choose among these,
- * but it never slices an item's Markdown body. Conflict members are one atomic
- * unit, so a tight budget cannot quietly leave only one side of a dispute.
+ * 从完整到精简生成离散渲染版本，供 context packer 按预算整项选择。单条 Markdown 正文
+ * 永不截断；冲突组视为原子集合，预算不足时不能静默只保留争议的一方。
  */
 export function renderEvidencePackVariants(pack: EvidencePack): string[] {
   if (pack.items.length === 0) return [renderEvidencePack(pack)];

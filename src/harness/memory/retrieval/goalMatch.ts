@@ -1,41 +1,19 @@
 /**
- * Which stored route, if any, is the one being asked for now.
- *
- * One site holds several routes — list a product, issue a refund, adjust stock —
- * so origin scoping is not enough to retrieve one. This is the first place in
- * memory that needs to match on *what the user wants*, not on where they are.
- *
- * Word overlap, not embeddings. Two reasons, in order of weight:
- *
- * 1. Retrieval is where memory systems fail (11-46% of the time), while failing
- *    to *use* what was retrieved is rare (4-8%) — Diagnosing Retrieval vs.
- *    Utilization (2603.02473). So the thing to get right is precision, and the
- *    cheap fix for precision is to return one route or none, never a spread of
- *    candidates for the model to sort out. Handing it five routes when one fits
- *    is handing it four wrong maps.
- * 2. Tuning an embedding index against a corpus of three routes is fitting
- *    parameters to noise. Stage 6 revisits this once there is a real corpus;
- *    the measured ceiling there is 77.2% for hybrid + rerank against 57.1% for
- *    keyword alone, so this is a floor being accepted knowingly, not a claim
- *    that overlap is as good.
+ * route 不能只按 origin 召回：同一站点可能同时存在上架、退款、改库存等多条路径，必须继续
+ * 匹配用户目标。本地 route 语料很小时采用确定性词重叠，并且只返回一条或不返回；误召回会
+ * 给真实账号一张错误地图，漏召回则只是让 Agent 重新探索，两种代价并不对称。
  */
 
 import type { MemoryEntry } from '../storage/memoryStore.js';
 
 /**
- * Minimum share of a goal's content words that the request has to cover.
- *
- * Deliberately high. A near-miss recall costs the model a wrong map on a real
- * account; a miss costs it the exploration it would have done anyway. Those are
- * not symmetric, so the threshold sits where it produces misses rather than
- * near-misses.
+ * 请求必须覆盖的目标实词比例。阈值刻意偏高，使边界情况倾向漏召回而非误召回；前者只增加
+ * 一次页面探索，后者可能让 Agent 在真实账号上沿错误路径行动。
  */
 const MIN_SCORE = 0.4;
 
 /**
- * Words carrying no retrieval signal. Short, and only words that would inflate
- * a score without narrowing anything: if "the" counted, every goal would match
- * every request a little.
+ * 不携带目标区分度的停用词。列表刻意保持短小，只排除会抬高所有候选分数的通用词。
  */
 const STOPWORDS = new Set([
   'a', 'an', 'the', 'and', 'or', 'to', 'of', 'in', 'on', 'at', 'for', 'with',
@@ -45,21 +23,16 @@ const STOPWORDS = new Set([
 ]);
 
 /**
- * Split text into comparable tokens.
- *
- * Latin runs stay whole words; CJK is split per character, because it is written
- * without spaces and a whole clause would be one token that matches nothing.
- * Per-character is crude — it scores "上品" against "上新品" as a partial hit —
- * but crude and working beats correct and absent, and the alternative is a
- * segmentation dependency for a corpus this small.
+ * 将文本拆成可比较 token。拉丁字母和数字保留完整词，CJK 按单字切分；后者会产生部分误中，
+ * 但对当前小型 route 语料足够确定，也避免为了有限语料引入分词依赖。
  */
 export function tokenize(text: string): string[] {
   const out: string[] = [];
-  // Latin/digit runs, or single CJK characters.
+  // 拉丁字母/数字连续片段，或单个 CJK 字符。
   const pattern = /[a-z0-9]+|[一-鿿]/gi;
   for (const match of text.toLowerCase().matchAll(pattern)) {
     const token = match[0];
-    if (token.length === 1 && /[a-z0-9]/i.test(token)) continue; // stray letters
+    if (token.length === 1 && /[a-z0-9]/i.test(token)) continue; // 单个拉丁字符通常没有检索意义。
     if (STOPWORDS.has(token)) continue;
     out.push(token);
   }
@@ -67,12 +40,8 @@ export function tokenize(text: string): string[] {
 }
 
 /**
- * How well a request covers a stored goal, from 0 to 1.
- *
- * Measured against the goal's tokens rather than the request's: the request
- * carries this run's specifics ("set it to 5499") which the goal deliberately
- * does not, so scoring over the request's tokens would penalise a route for
- * every value the user happened to mention.
+ * 计算请求对已存目标的覆盖率，范围为 0–1。分母使用目标 token，而非请求 token：请求会携带
+ * “改为 5499”等本轮具体值，route 目标刻意不保存这些值，不能因此被降低匹配分数。
  */
 export function goalScore(request: string, goal: string): number {
   const goalTokens = new Set(tokenize(goal));
@@ -87,16 +56,8 @@ export function goalScore(request: string, goal: string): number {
 }
 
 /**
- * The best-matching route for this request, or undefined when none is close
- * enough.
- *
- * One route, not a ranked list. Two routes for one goal are two maps, and the
- * model has no way to tell which is current — the design note asked for up to
- * two and running it made the case against: whatever is second is, by
- * construction, the less likely one to be right.
- *
- * Ties break toward the more recent entry, since `all()` returns newest first
- * and a re-taught route replaces its predecessor's landmarks.
+ * 返回唯一最佳 route；没有候选达到阈值时返回 undefined。不给模型一组相互竞争的地图；
+ * 同分时依赖 Store 的最新优先顺序，使重新教授的 landmark 优先于旧记录。
  */
 export function bestRoute(
   request: string,

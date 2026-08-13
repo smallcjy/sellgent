@@ -409,10 +409,8 @@ export function parseEvidenceAssessment(
 }
 
 /**
- * The judge owns semantic conflict detection. This narrow deterministic
- * fallback covers only an unambiguous textual case: two independently sourced
- * knowledge lines assigned to the same intent differ solely by an auxiliary
- * verb's `not`. It cannot infer domain meaning or resolve the conflict.
+ * 语义冲突的主要判断权属于 judge；这里的确定性兜底只覆盖无歧义文本：同一 intent 下两个
+ * 独立来源的知识句仅相差助动词后的 `not`。它不推断领域含义，也不尝试裁决哪一方正确。
  */
 export function addExplicitNegationConflicts(
   assessment: EvidenceAssessment,

@@ -34,6 +34,7 @@ export function mergeControllerEvidence(items: readonly ControllerEvidence[]): C
   return [...merged.values()];
 }
 
+/** 创建显式“无可靠证据”结果；空结果也必须携带 retrievalRunId，供生命周期归因闭合。 */
 export function emptyEvidencePack(retrievalRunId: string): EvidencePack {
   return {
     retrievalRunId,
@@ -44,6 +45,10 @@ export function emptyEvidencePack(retrievalRunId: string): EvidencePack {
   };
 }
 
+/**
+ * 将 Controller 内部候选实体化为 Kernel 可见的 EvidencePack。route 正文在此刻意分离，
+ * 只有后续实时 landmark 校验通过后才可注入；相邻知识块仅在不跨冲突边界时合并。
+ */
 export function buildEvidencePack(
   retrievalRunId: string,
   selected: readonly ControllerEvidence[],
@@ -161,6 +166,7 @@ function mergeAdjacentKnowledgeItems(
   right: EvidenceItem,
   conflictIds: ReadonlySet<string>,
 ): EvidenceItem | undefined {
+  // 只有同文档、连续序号、相同标题路径且未参与冲突的块才可合并，避免改变证据语义边界。
   if (
     left.kind !== 'knowledge' || right.kind !== 'knowledge' ||
     left.source !== right.source || left.documentName !== right.documentName ||

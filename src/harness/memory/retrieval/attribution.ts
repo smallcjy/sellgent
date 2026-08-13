@@ -22,7 +22,10 @@ export interface AttributionContext {
   intentId: string;
 }
 
-/** Owns bounded retrieval attribution state and lifecycle transitions. */
+/**
+ * 持有进程内有界的检索归因状态，并记录 evidence 从候选、返回、注入到实际使用的生命周期。
+ * 对外回调始终收到快照，避免日志消费者反向修改正在运行的 trace。
+ */
 export class RetrievalAttribution {
   private readonly traces = new Map<string, RetrievalAttributionTrace>();
 

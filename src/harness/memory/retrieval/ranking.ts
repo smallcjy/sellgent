@@ -45,6 +45,7 @@ const TYPE_RESULT_LIMITS: Record<RetrievalCandidate['kind'], number> = {
   route: 1,
 };
 
+/** 将 provider 返回分数转换为稳定全局顺序；结果集合不完整时显式失败，不能静默漏掉候选。 */
 export function rankScores(
   candidates: readonly RetrievalCandidate[],
   ranked: readonly RerankResult[],
@@ -63,6 +64,10 @@ export function rankScores(
   return new Map(sorted.map((result, index) => [result.unitId, { rank: index + 1, score: result.score }]));
 }
 
+/**
+ * 在统一 rerank 顺序上施加类型配额、Memory 总量和可信来源限制。reranker 不可用时全部拒绝，
+ * 不退回未经语义判断的 sparse/dense 候选注入模型。
+ */
 export function selectTypedCandidates(
   candidates: readonly RetrievalCandidate[],
   scores: ReadonlyMap<string, { rank: number; score: number }>,
@@ -110,6 +115,7 @@ export function selectTypedCandidates(
   });
 }
 
+/** 按类型权重确定候选池配额；余数使用稳定类型顺序分配，保证相同输入得到相同结果。 */
 export function typePoolLimits(
   total: number,
   kinds: readonly RetrievalCandidate['kind'][],
@@ -155,6 +161,10 @@ export function evidenceIdForCandidate(candidate: RetrievalCandidate): string {
 
 const PROFILED_RRF_K = 60;
 
+/**
+ * 使用固定 k 的 Reciprocal Rank Fusion 合并 sparse 与 dense 名次。只融合顺序而不比较两种
+ * score 的数值尺度；并列时先看任一通道的最佳名次，再用稳定 ID 收敛。
+ */
 export function fuseProfiledCandidates(
   lexical: readonly SparseCandidate[],
   dense: readonly DenseCandidate[],
