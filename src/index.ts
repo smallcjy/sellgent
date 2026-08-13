@@ -26,6 +26,7 @@ import { KnowledgeStore } from './harness/memory/knowledge/knowledgeStore.js';
 import { MemoryService } from './harness/memory/memoryService.js';
 import { OperationLog } from './runtime/logging/operationLog.js';
 import { Cli } from './cli/cli.js';
+import { TerminalSurface } from './cli/terminalSurface.js';
 import { setEnv } from './runtime/env/writer.js';
 
 async function main(): Promise<void> {
@@ -43,13 +44,6 @@ async function main(): Promise<void> {
   }
 
   const binary = resolveBrowserBinary();
-
-  // The gate owns the permission level; the CLI reads and sets it through this
-  // adapter. Assembly order forces the indirection — the CLI is built first
-  // because the gate needs its `ask` — and the indirection is right anyway: the
-  // terminal surface should not hold the object that issues approval credentials.
-  let gate: Gate;
-  let channel: Channel;
 
   const llm = new OpenAiClient({
     apiKey: config.llm.apiKey,
@@ -96,47 +90,6 @@ async function main(): Promise<void> {
   const templateStore = new TemplateStore(config.memoryDir);
   const knowledgeStore = new KnowledgeStore(config.memoryDir, config.memoryDbFile);
   await knowledgeStore.ensureDerivedIndexes();
-  const cli = new Cli(
-    config.ctrlCExitWindowMs,
-    config.session.inputHistoryFile,
-    {
-      current: () => gate.getPermissionLevel(),
-      describe: (level) => gate.describeLevel(level),
-      set: (level) => {
-        gate.setPermissionLevel(level);
-        // Persist for the next startup, the same way /profile does. Without this
-        // the level lived only in this process: the gate was switched, the .env
-        // was not, and the next loadConfig read PERMISSION_LEVEL back as absent
-        // — so the level silently reverted to `default` on every restart.
-        // A failed write must not take the session down, but it must not pass
-        // for success either: the user is owed the knowledge that the level
-        // they just set is not the one they will get next time.
-        void setEnv('PERMISSION_LEVEL', level).catch(() => {
-          ui.onNotice('Could not save the permission level — it will reset to default on restart.');
-        });
-      },
-    },
-    memoryStore,
-    {
-      current: () => profile,
-      set: (path) => {
-        // Resolve "default" to the actual default path
-        const resolvedPath = path === 'default'
-          ? join(getBaseDir(), '.sellgent', 'chrome-profile')
-          : path;
-
-        profile = resolvedPath;
-        // Update the channel's session profile so it takes effect immediately
-        channel['sessionProfile'] = resolvedPath;
-        // Persist to .env for next startup
-        setEnv('BROWSER_PROFILE_PATH', resolvedPath);
-      },
-    },
-    templateStore,
-    llm,
-    profile, // account parameter
-  );
-  const ui = cli.buildUI();
 
   // One browser session per profile. Deriving the session name from the profile
   // path ensures multiple runs reuse the same daemon instead of spawning new ones
@@ -144,7 +97,7 @@ async function main(): Promise<void> {
   // profile (cookies, localStorage), not the session name.
   const sessionName = `sellgent-${createHash('sha256').update(profile).digest('hex').slice(0, 8)}`;
 
-  channel = new Channel({
+  const channel = new Channel({
     binaryPath: binary.path,
     sessionName,
     timeoutMs: config.browser?.commandTimeout ?? 30_000,
@@ -158,6 +111,8 @@ async function main(): Promise<void> {
   // reader on stdin — the CLI holds stdin in raw mode, and a second reader
   // swallows the keystrokes and leaves the terminal unusable afterwards.
   const perception = new Perception(channel);
+  const terminal = new TerminalSurface(config.session.inputHistoryFile);
+  const ui = terminal.buildUI();
 
   // Memory is assembled before the gate because the gate reports corrections to
   // it. It only ever adds context and files away corrections — every write still
@@ -187,16 +142,46 @@ async function main(): Promise<void> {
     onNotice: (message) => ui.onNotice(message),
   });
 
-  gate = new Gate({
+  const gate = new Gate({
     channel,
     perception,
-    ask: cli.ask,
-    onBeforeAsk: cli.stopSpinner,
+    ask: (prompt) => terminal.ask(prompt),
+    onBeforeAsk: () => terminal.stopSpinner(),
     // A write that ran without asking still gets said out loud. The user gave up
     // the question, not the right to know what happened on their account.
     onAutoApproved: (summary) => ui.onNotice(`${summary}  (auto-approved)`),
     onCorrection: (correction, proposed) => memory.observeCorrection(correction, proposed),
     permissionLevel: config.gate.permissionLevel,
+  });
+
+  const cli = new Cli({
+    terminal,
+    exitWindowMs: config.ctrlCExitWindowMs,
+    permissions: {
+      current: () => gate.getPermissionLevel(),
+      describe: (level) => gate.describeLevel(level),
+      set: (level) => {
+        gate.setPermissionLevel(level);
+        void setEnv('PERMISSION_LEVEL', level).catch(() => {
+          ui.onNotice('Could not save the permission level — it will reset to default on restart.');
+        });
+      },
+    },
+    memory: memoryStore,
+    profile: {
+      current: () => profile,
+      set: (path) => {
+        const resolvedPath = path === 'default'
+          ? join(getBaseDir(), '.sellgent', 'chrome-profile')
+          : path;
+        profile = resolvedPath;
+        channel.setProfile(resolvedPath);
+        void setEnv('BROWSER_PROFILE_PATH', resolvedPath);
+      },
+    },
+    templateStore,
+    llm,
+    account: profile,
   });
 
   const sessionStore = new JsonlSessionStore(config.session.sessionFile);

@@ -180,6 +180,11 @@ export class Channel {
     return this.config.sessionName;
   }
 
+  /** Update the profile used by subsequent browser commands. */
+  setProfile(profile: string | undefined): void {
+    this.sessionProfile = profile;
+  }
+
   /**
    * Run a read. Writes cannot reach this method — `classify` sends them to the
    * refusal branch, and there is no argument here that could carry approval.
