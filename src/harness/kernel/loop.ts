@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { ChatCompletionMessageParam } from 'openai/resources/chat/completions';
-import type { LlmClient } from '../../runtime/llm/client.js';
+import type { LlmClient } from '../../runtime/llm/types.js';
 import type { Session } from '../session/session.js';
 import type { SessionStore } from '../session/sessionStore.js';
 import type {

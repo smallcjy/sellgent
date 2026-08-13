@@ -15,7 +15,7 @@ import { InputHistory } from './lineEditor.js';
 import type { MemoryStore } from '../harness/memory/storage/memoryStore.js';
 import type { TemplateStore } from '../harness/memory/knowledge/templateStore.js';
 import type { SessionStore } from '../harness/session/sessionStore.js';
-import type { LlmClient } from '../runtime/llm/client.js';
+import type { LlmClient } from '../runtime/llm/types.js';
 
 /**
  * The terminal surface: one conversation, nothing else.

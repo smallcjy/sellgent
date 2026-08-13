@@ -3,9 +3,15 @@ import type {
   ChatCompletionMessageParam,
   ChatCompletionTool,
 } from 'openai/resources/chat/completions';
-import type { ToolCall } from './types.js';
+import type {
+  ChatOptions,
+  LlmClient,
+  LlmResponse,
+} from './types.js';
 import { withRetry, type RetryConfig, type RetryInfo } from './retry.js';
 import { consumeStream } from './streamAccumulator.js';
+
+export type { ChatOptions, LlmClient, LlmResponse } from './types.js';
 
 /** Compatibility contract for one dense vector space. Never contains credentials. */
 export interface DenseEmbeddingContract {
@@ -23,40 +29,6 @@ export interface DenseEmbeddingProvider {
   readonly contract: DenseEmbeddingContract;
   embedDocuments(texts: readonly string[], signal?: AbortSignal): Promise<readonly Float32Array[]>;
   embedQuery(text: string, signal?: AbortSignal): Promise<Float32Array>;
-}
-
-/** LLM 一次返回：文字回复与/或工具调用。 */
-export interface LlmResponse {
-  /** 文字回复（可能为空）。 */
-  text: string | null;
-  /** 请求的工具调用（可能为空数组）。 */
-  toolCalls: ToolCall[];
-  /** 原始 assistant message，回写历史用。 */
-  raw: ChatCompletionMessageParam;
-}
-
-/**
- * 一次 chat 的可选回调 —— 让流式文字与重试进度对用户可见。
- * 全部可选：不传则行为与一次性返回完整响应等价。
- */
-export interface ChatOptions {
-  /** 取消信号；透传给 SDK 请求级取消 + withRetry 每次 attempt 前检查。 */
-  signal?: AbortSignal;
-  /** 流式文字 delta，边到边推给 UI。 */
-  onTextDelta?: (delta: string) => void;
-  /** 每次重试前的进度信息。 */
-  onRetry?: (info: RetryInfo) => void;
-}
-
-/** LLM 客户端接口 —— 便于循环以打桩实现做集成测，不消耗真实 token。 */
-export interface LlmClient {
-  /** Monotonic metadata counter used to attribute retry overhead without logging prompts. */
-  readonly retryCount?: number;
-  chat(
-    messages: ChatCompletionMessageParam[],
-    tools: ChatCompletionTool[],
-    opts?: ChatOptions,
-  ): Promise<LlmResponse>;
 }
 
 /** OpenAiClient 构造参数。base_url / apiKey / model 全从配置注入，不绑定厂商。 */
