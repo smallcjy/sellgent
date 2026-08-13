@@ -19,16 +19,16 @@ export interface CapabilityOperation {
   readonly name: string;
   readonly tool: CapabilityTool;
   readonly effect: CapabilityEffect;
-  /** A read operation is exactly one fixed page program. */
+  /** read 操作只能对应一个随 artifact 安装的固定页面程序。 */
   readonly program?: string;
-  /** Optional single JSON-literal placeholder supplied from validated tool arguments. */
+  /** 可选的单一 JSON literal 占位符，其值只能来自已校验的工具参数。 */
   readonly inputToken?: string;
   readonly programs: readonly string[];
   readonly windowedText?: WindowedTextRuntime;
   readonly progress: string;
 }
 
-/** Generic virtual-window text manifest protocol, with all DOM knowledge in the artifact. */
+/** 通用虚拟窗口文本协议；DOM 选择与页面知识全部留在 artifact 程序中。 */
 export interface WindowedTextRuntime {
   readonly kind: 'windowed-text';
   readonly scan: string;
@@ -50,11 +50,11 @@ export interface CapabilityVerification {
   readonly facts: Readonly<Record<string, string>>;
 }
 
-/** A trusted, filesystem-backed page capability. */
+/** 从受信任本地文件系统加载并完成结构校验的页面 Capability。 */
 export interface InstalledPageCapability {
   readonly id: string;
   readonly fingerprint: string;
-  /** Legacy manifest field; runtime-owned and equal to the content fingerprint. */
+  /** 兼容旧 manifest 的版本字段；由 runtime 生成并始终等于内容指纹。 */
   readonly version: string;
   readonly description: string;
   readonly prompt: string;

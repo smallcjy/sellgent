@@ -296,6 +296,10 @@ export function capabilityDigest(parts: readonly string[]): string {
   return hash.digest('hex');
 }
 
+/**
+ * 将一个 Capability 目录加载成不可变运行时对象。CAPABILITY.md 与所有固定程序共同参与
+ * fingerprint；程序必须留在自身目录内、通过 JavaScript 语法检查，动态输入位置也必须唯一。
+ */
 export function loadCapability(dir: string, document: string): InstalledPageCapability {
   let parsed: ReturnType<typeof parseFrontmatter>;
   try {
@@ -407,7 +411,7 @@ export function pageProgramEvidence(
   return pageProgramCandidates(value).find((candidate) => matchesAssertions(candidate, expected));
 }
 
-/** Agent-browser may wrap eval output once (or encode it as a JSON string). */
+/** agent-browser 可能为 eval 结果增加包装层，或把 JSON 再编码为字符串。 */
 function pageProgramCandidates(value: JsonValue, seen = new Set<JsonValue>()): readonly JsonValue[] {
   if (seen.has(value)) return [];
   seen.add(value);
@@ -416,7 +420,7 @@ function pageProgramCandidates(value: JsonValue, seen = new Set<JsonValue>()): r
     try {
       candidates.push(...pageProgramCandidates(jsonValue(JSON.parse(value), 'nested page-program result'), seen));
     } catch {
-      // A normal non-JSON page-program string is still a legitimate result.
+      // 普通非 JSON 字符串也是合法页面程序结果，解析失败不等于执行失败。
     }
   } else if (isRecord(value)) {
     for (const key of ['data', 'result', 'value']) {
@@ -428,9 +432,8 @@ function pageProgramCandidates(value: JsonValue, seen = new Set<JsonValue>()): r
 }
 
 /**
- * Convert one completed operation into a compact, externally verified
- * experience. The evaluator consumes the operation outcome, not model prose,
- * so a claimed completion can never become evidence by itself.
+ * 将已完成操作转换为紧凑、可外部验证的经验记录。验证只消费页面程序的实际 outcome，
+ * 不读取模型自述，因此模型声称“已完成”本身永远不能成为经验事实。
  */
 export function evaluateCapabilityOperation(
   capability: Pick<
@@ -466,14 +469,17 @@ export function evaluateCapabilityOperation(
   };
 }
 
-/** Append verified procedural experience outside the immutable capability artifact. */
+/** 将已验证程序性经验追加到 artifact 之外；安装内容保持不可变，运行经验可独立演进。 */
 export async function appendCapabilityExperience(experience: CapabilityExperience): Promise<void> {
   const filePath = join(getBaseDir(), 'memory', 'capability-experience.jsonl');
   await mkdir(dirname(filePath), { recursive: true });
   await appendFile(filePath, JSON.stringify(experience) + '\n', 'utf8');
 }
 
-/** Render one fixed installed program with JSON literals supplied by deterministic code. */
+/**
+ * 将确定性代码提供的值以 JSON literal 填入已安装固定程序。每个 token 必须恰好出现一次，
+ * 避免遗漏替换或同一输入意外控制多个程序位置。
+ */
 export function renderCapabilityProgram(
   capability: InstalledPageCapability,
   path: string,

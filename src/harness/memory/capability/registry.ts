@@ -28,9 +28,9 @@ interface CapabilityDiscovery {
 }
 
 /**
- * A local Capability directory is the installation boundary. Refreshing reads
- * disk truth again; one malformed artifact becomes a diagnostic, never a
- * process-start failure or a reason to hide the other capabilities.
+ * 本地 Capability 目录是安装边界。每次 refresh 都重新读取磁盘真相；单个 artifact 损坏
+ * 只产生诊断，不能阻止进程启动，也不能隐藏其他有效 Capability。只有内容签名变化时才推进
+ * generation，使同一模型回合可继续绑定原来的不可变 snapshot。
  */
 export class FilesystemCapabilityRegistry implements CapabilityRegistry {
   private snapshot: CapabilityRegistrySnapshot = Object.freeze({

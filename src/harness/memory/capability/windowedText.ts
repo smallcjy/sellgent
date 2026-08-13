@@ -19,7 +19,7 @@ interface WindowedTextTarget {
   slot: number;
   before: string;
   after: string;
-  /** Exact model-selected cells must remain individually visible on the card. */
+  /** 模型明确点选的单元格必须逐项显示在确认卡上，不能被 uniform 汇总。 */
   exact?: boolean;
 }
 
@@ -30,7 +30,10 @@ interface WindowedTextSkip {
 
 const WINDOWED_TEXT_PLAN = Symbol('WindowedTextPlan');
 
-/** A preflighted capability manifest. Only the capability runtime can create a valid value. */
+/**
+ * 已完成预检并绑定页面身份的复合写清单。未导出的 Symbol 品牌在类型层阻止普通调用方
+ * 自行构造；它不是安全凭证，真正执行仍必须携带 Gate 签发的一次性 credential。
+ */
 export interface WindowedTextPlan {
   readonly [WINDOWED_TEXT_PLAN]: true;
   readonly capability: InstalledPageCapability;
@@ -48,7 +51,10 @@ export interface WindowedTextPlan {
 export class WindowedTextExecutor {
   constructor(private readonly channel: Channel) {}
 
-  /** Build a complete, stable manifest for one artifact-declared virtual text grid. */
+  /**
+   * 遍历 artifact 声明的虚拟文本表格，生成完整且稳定的写入清单。prepare 只读取页面，
+   * 任何歧义、缺行或页面身份变化都在 Gate 确认前 fail-closed。
+   */
   async prepare(
     capability: InstalledPageCapability,
     operation: string,
@@ -104,10 +110,8 @@ export class WindowedTextExecutor {
     if (firstProblem) return { ok: false, message: firstProblem };
 
     const rendered = Math.max(1, firstWindow.window.rows.length);
-    // Preflight does not know the complete row order yet, so it cannot seek a
-    // missing row by name. Sample at half-window intervals to ensure adjacent
-    // virtual windows overlap substantially; execution can then use the row
-    // order collected here for exact pending-row seeks.
+    // 预检尚不知道完整行顺序，不能按行名 seek 尚未见过的目标。以半窗口间隔采样，使相邻
+    // 虚拟窗口充分重叠；收集到稳定 rowOrder 后，执行阶段才能精确 seek 待处理行。
     const windows = Math.max(1, Math.ceil(first.totalRows / Math.max(1, Math.floor(rendered / 2))));
     for (let step = 1; step <= windows && rows.size < first.totalRows; step++) {
       const moved = await run(windowedProgram(capability, runtime, 'scroll', { __SELLGENT_FRACTION__: step / windows }), signal);
@@ -159,7 +163,10 @@ export class WindowedTextExecutor {
     };
   }
 
-  /** Execute an approved manifest, then independently read every target back. */
+  /**
+   * 执行已批准清单，并独立回读每个目标。credential 同时绑定 manifest 内容和页面 URL，
+   * 且在获得固定程序 runner 前即被消费，避免批准后替换目标或重放。
+   */
   async apply(
     plan: WindowedTextPlan,
     credential: ApprovalCredential,
@@ -348,12 +355,9 @@ export class WindowedTextExecutor {
   }
 
   /**
-   * Keep the page program below the operating system's argv limit.
-   *
-   * Grid targets are data embedded in the closed program, not separate CLI
-   * arguments. A large exact-cell request can therefore make one `eval`
-   * argument too large for spawn. Batching changes only transport: every
-   * target still comes from the approved manifest and is read back separately.
+   * 将页面程序保持在操作系统 argv 限制以内。表格目标作为数据嵌入封闭程序，而非独立 CLI
+   * 参数；大量精确单元格会使单个 eval 参数过大。分批只改变传输，不改变批准范围：每个目标
+   * 仍来自同一 manifest，并在写后逐项回读。
    */
   private async runWindowedTextPrograms(
     capability: InstalledPageCapability,
@@ -586,8 +590,8 @@ function windowedManifestBinding(
   skips: readonly WindowedTextSkip[],
   intentionalSkips: readonly string[],
 ): string {
-  // This is an identity binding, not a secrecy boundary. JSON is used instead
-  // of an ad-hoc joined string so row labels cannot make two manifests collide.
+  // 这是身份绑定而非保密边界。使用结构化 JSON 而非手工拼接，避免行名中的分隔符让两份
+  // 不同 manifest 产生相同绑定文本。
   return JSON.stringify({
     capability: { id: capability.id, version: capability.version, operation },
     url,
@@ -665,9 +669,8 @@ function isWindowedTextSkip(value: unknown): value is WindowedTextSkip {
     && typeof (value as Record<string, unknown>).reason === 'string';
 }
 
-// Windows imposes a 32 KiB command-line limit and other platforms have their
-// own argv budgets. Leave room for the browser binary's global flags and the
-// environment rather than depending on the current machine's larger limit.
+// Windows 命令行上限为 32 KiB，其他平台也有各自 argv 预算。保留浏览器全局参数与环境空间，
+// 不能依赖当前开发机更宽松的上限。
 const MAX_WINDOWED_TEXT_EVAL_BYTES = 24 * 1024;
 
 function windowedTextProgramChunks<T extends WindowedTextRequestedValue | WindowedTextTarget>(
@@ -757,4 +760,3 @@ function pause(ms: number, signal?: AbortSignal): Promise<void> {
     }, { once: true });
   });
 }
-
