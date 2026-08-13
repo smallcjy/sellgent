@@ -148,6 +148,11 @@ function windowedTextRuntime(value: unknown, field: string): WindowedTextRuntime
   };
 }
 
+/**
+ * 将 CAPABILITY.md 的 YAML 边界收窄为运行时支持的声明式协议。
+ * 操作名、tool 名、程序类型、JSON Pointer 和 verification 在加载期一次性校验，
+ * 使后续执行不必信任未经验证的 artifact 结构。
+ */
 function parseFrontmatter(content: string): { frontmatter: CapabilityFrontmatter; prompt: string } {
   const match = /^---\r?\n([\s\S]+?)\r?\n---\r?\n?/.exec(content);
   if (!match) throw new Error('Capability must start with YAML frontmatter.');

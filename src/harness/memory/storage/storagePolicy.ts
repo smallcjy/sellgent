@@ -14,9 +14,9 @@ export function shouldRecallMemory(entry: MemoryEntry): boolean {
   const failure = entry.failureCount ?? 0;
   const total = success + failure;
 
-  if (total < 3) return true; // New memory, give it chances
+  if (total < 3) return true;
   const failureRate = failure / total;
-  return failureRate < 0.5; // Stop recalling if it fails more than it succeeds
+  return failureRate < 0.5;
 }
 
 /** 记录必须包含召回所依赖的字段，否则不可使用。 */

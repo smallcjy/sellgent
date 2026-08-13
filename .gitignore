@@ -24,9 +24,6 @@ sea-config.json
 sellgent.exe
 vendor/agent-browser/target/
 
-# 软件著作权申请资料（与代码仓库内容无关的业务文件）
-软件著作权申请资料/
-
 # 编辑器 / 系统
 .DS_Store
 .idea/

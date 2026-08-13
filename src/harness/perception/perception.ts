@@ -54,6 +54,10 @@ export interface Observation {
   exitCode: number | null;
 }
 
+/**
+ * 将 Channel 的原始浏览器事实组织为渐进式读取接口，并为 Gate 提供与模型观察分离的 probe。
+ * 不可读取的值以 undefined 或空结果表达“未知”，不推断为失败、false 或页面未变化。
+ */
 export class Perception {
   constructor(private readonly channel: Channel) {}
 

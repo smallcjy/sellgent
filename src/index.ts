@@ -29,6 +29,10 @@ import { Cli } from './cli/cli.js';
 import { TerminalSurface } from './cli/terminalSurface.js';
 import { setEnv } from './runtime/env/writer.js';
 
+/**
+ * 装配单进程运行所需的 Channel、Gate、Kernel、Memory 与 CLI，并统一管理资源生命周期。
+ * 启动只创建新 Session；恢复必须由用户显式触发，退出前等待后台蒸馏并关闭浏览器 daemon。
+ */
 async function main(): Promise<void> {
   let config;
   try {

@@ -6,6 +6,10 @@ import {
   type EvidencePack,
 } from '../memory/retrieval/evidencePack.js';
 
+/**
+ * 跟踪 evidence 从返回、实际注入到模型显式使用的生命周期。只有进入最终 packed messages
+ * 的完整 evidence 才算 injected；只有响应正文或工具参数引用其 ID 才算 used，不能按相关性推断。
+ */
 export class EvidenceLifecycle {
   readonly toolResults = new Map<string, ToolResultPacking>();
 

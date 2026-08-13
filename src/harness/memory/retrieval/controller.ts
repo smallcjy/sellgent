@@ -101,8 +101,9 @@ export interface CachedRouteCandidate {
 }
 
 /**
- * 持有有界的 planner → retrieve → judge 策略及其检索状态。route/template 持久化和
- * 纠正蒸馏仍由 MemoryService 负责。
+ * 持有有界的 planner → retrieve → judge 策略及其检索状态。首轮证据不足时仅允许一次
+ * 实质不同的 retry；planner 不可用时退回原查询，judge 不可用时 fail-closed。
+ * route/template 持久化和纠正蒸馏仍由 MemoryService 负责。
  */
 export class RetrievalController {
   /** dense 索引不得阻塞浏览器回合。 */
@@ -118,6 +119,10 @@ export class RetrievalController {
     this.attribution = new RetrievalAttribution(deps.onRetrievalAttribution);
   }
 
+  /**
+   * 执行完整 evidence controller：规划最多三个 intent、并发检索、judge 评估，并在证据不足时
+   * 最多追加一轮实质不同的查询。最终只返回 judge 选中的 evidence；不可评估时不注入候选。
+   */
   async retrieveEvidence(
     query: string,
     task: string,
@@ -363,6 +368,10 @@ export class RetrievalController {
       });
   }
 
+  /**
+   * 在已解析的 origin/account 作用域内组合 sparse、可选 dense 与 rerank，再施加类型配额。
+   * dense 尚未就绪时回退 BM25；配置了 reranker 但调用失败时拒绝注入未经语义筛选的 Memory。
+   */
   async retrieveTyped(
     query: string,
     scope: SparseRetrievalRequest['scope'],
@@ -445,6 +454,7 @@ export class RetrievalController {
     }
   }
 
+  /** sparse 与 dense 可用时并发查询并以 RRF 融合；dense 缺失时保持纯 sparse 顺序。 */
   private async searchCandidates(
     request: SparseRetrievalRequest,
     dense: { contract: DenseEmbeddingProvider['contract']; vector: Float32Array } | undefined,
@@ -486,6 +496,10 @@ export class RetrievalController {
     return fused;
   }
 
+  /**
+   * 按 query、作用域、provider 策略及候选内容 hash 缓存 rerank 结果。
+   * cache 有界且只保存排名元数据；provider 故障返回显式 unavailable 状态，由选择层 fail-closed。
+   */
   private async rerankCandidates(
     query: string,
     scope: SparseRetrievalRequest['scope'],

@@ -30,8 +30,8 @@ function renderNotice(message: string, kind: 'warning' | 'error' | 'info'): stri
 }
 
 /**
- * The terminal-only boundary: raw input, transient progress, confirmations,
- * input history, and the Kernel's user-facing callbacks.
+ * 终端专属边界：统一持有 raw input、临时进度、确认交互、输入历史，以及 Kernel
+ * 面向用户的回调，避免多个 stdin 读取器争用同一终端状态。
  */
 export class TerminalSurface {
   private readonly input = new RawInput();
@@ -161,7 +161,7 @@ export class TerminalSurface {
         'utf-8',
       );
     } catch {
-      // History persistence is a convenience; never block exit on it.
+      // 输入历史只是便利功能；保存失败不得阻止终端退出。
     }
   }
 }

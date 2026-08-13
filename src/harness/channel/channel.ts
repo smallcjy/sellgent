@@ -106,6 +106,11 @@ export type ApprovedFixedProgramResult<T> =
   | { ok: true; value: T; audit: WriteAudit }
   | { ok: false; reason: 'invalid_credential' | 'binding_mismatch' };
 
+/**
+ * Channel 对 Kernel 暴露统一的浏览器执行边界，将模型请求限制为已分类的 argv，
+ * 并隔离只读、已批准写入和内部 probe。
+ * Channel 不决定是否向用户确认；它只验证 Gate 签发的 credential、消费后执行，并返回原始浏览器事实。
+ */
 export class Channel {
   /** 构造时设置或随后通过 set-profile 更新的 profile。 */
   private sessionProfile: string | undefined;

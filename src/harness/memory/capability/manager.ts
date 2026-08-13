@@ -56,6 +56,11 @@ export class CapabilityManager {
     this.registry = deps.registry;
   }
 
+  /**
+   * 为当前 URL 和 registry generation 解析可用 Capability，并缓存本次解析集合。
+   * probe 故障返回空集合而不阻塞浏览器；候选尚未全部激活时标记 settling，
+   * 让后续页面观察有机会推进 generation 并重新验证。
+   */
   async resolve(signal?: AbortSignal): Promise<CapabilityResolution> {
     const registry = this.registry.refresh();
     let url: string | undefined;

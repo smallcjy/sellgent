@@ -48,6 +48,10 @@ export interface WindowedTextPlan {
   readonly intentionalSkips: readonly string[];
 }
 
+/**
+ * 在虚拟表格上实现两阶段复合写：先遍历所有窗口生成稳定 manifest，再在批准后按语义行定位
+ * 执行并逐格回读。DOM 细节全部由 artifact 固定程序拥有，本类只维护完整性、绑定和停止条件。
+ */
 export class WindowedTextExecutor {
   constructor(private readonly channel: Channel) {}
 
@@ -209,6 +213,11 @@ export class WindowedTextExecutor {
       : { ...approved.value, audit: approved.audit };
   }
 
+  /**
+   * 在已消费 credential 的短生命周期 runner 内完成写入与回读。
+   * 每轮优先 seek 尚未完成的语义行；连续三次没有进展即停止，部分写入返回 intent failure，
+   * 禁止在未确认表格状态下继续扩大操作。
+   */
   private async executeApproved(
     plan: WindowedTextPlan,
     run: FixedProgramRunner,
@@ -478,6 +487,10 @@ interface WindowedTextWindow {
   message?: string;
 }
 
+/**
+ * 将 uniform、精确 cell 与 matrix 三种输入归一化为无重叠目标，并验证列、slot 和重复项。
+ * 返回的 exactIds 决定确认卡展示粒度，skipColumns 只表达用户明确要求保持不动的列。
+ */
 function requestedWindowedValues(
   input: JsonValue,
   columns: readonly WindowedColumn[],
@@ -708,6 +721,7 @@ function windowedTextProgramSize(
   }), 'utf8');
 }
 
+/** 合并传输分块结果；URL 或总行数变化时拒绝把不同表格窗口拼成同一份事实。 */
 function mergeWindowedTextWindows(windows: readonly WindowedTextWindow[]): WindowedTextWindow {
   const first = windows[0];
   if (!first) throw new Error('A grid read produced no windows.');

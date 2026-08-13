@@ -66,9 +66,6 @@ export function branch(lines: string[]): string {
   return [head, ...rest].join('\n');
 }
 
-// ── 闭合输入框渲染（配合 lineEditor 的 raw-mode 自绘输入器）──────────────
-// 全四边闭合、宽度自适应终端、随内容多行折行。由自绘输入器每次按键整块重绘（见 lineEditor.ts）。
-
 /** ANSI SGR 转义序列匹配（用于按「可见宽度」而非字节长度对齐边框）。 */
 // eslint-disable-next-line no-control-regex
 const ANSI_RE = /\x1b\[[0-9;]*m/g;

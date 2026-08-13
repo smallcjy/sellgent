@@ -24,6 +24,10 @@ export interface MemoryCommandDeps {
   signal?: AbortSignal;
 }
 
+/**
+ * 处理 `/memory` 命令族并报告是否已消费输入。
+ * Memory 不可用也视为已处理，避免同一命令继续落入模板或 Agent 执行路径。
+ */
 export async function handleMemoryCommand(
   instruction: string,
   deps: MemoryCommandDeps,
@@ -129,6 +133,10 @@ async function listSessions(sessionStore: SessionStore | undefined): Promise<voi
   console.log(dim('\n  Template one with /memory template <id>.\n'));
 }
 
+/**
+ * 从当前或指定历史 Session 蒸馏模板。先在预算内压缩 transcript，再要求模型给出可验证
+ * 的模板候选；询问最终名称后写入 TemplateStore。
+ */
 async function createTemplate(sessionId: string, deps: MemoryCommandDeps): Promise<void> {
   if (!deps.templateStore || !deps.llm || !deps.account) {
     console.log(dim('\nTemplate creation requires template store, LLM, and account.\n'));
@@ -139,8 +147,7 @@ async function createTemplate(sessionId: string, deps: MemoryCommandDeps): Promi
 
   const { compressTranscript } = await import('../../harness/memory/distillation/transcript.js');
   const { distillTemplate } = await import('../../harness/memory/distillation/template.js');
-  // The distiller also carries its own prompt, so a full turn budget would not
-  // leave room for the model to produce the template.
+  // 蒸馏器还要注入自己的 Prompt 并生成模板，因此 transcript 最多占用半个回合预算。
   const compressed = compressTranscript(messages, {
     budget: Math.floor(deps.contextBudget / 2),
     charsPerToken: deps.charsPerToken,

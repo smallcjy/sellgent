@@ -1,14 +1,12 @@
 /**
- * The browser capability document injected into the base system prompt.
+ * 注入基础 system prompt 的浏览器能力文档。
  *
- * This describes **the sellgent channel**, not the underlying browser CLI. The
- * upstream tool ships a 500-line skill document, and injecting it would teach
- * the model a pile of commands this channel refuses — `eval`, `cookies set`,
- * `state load` — costing tokens every round to produce requests we reject.
+ * 这里描述的是 **sellgent channel**，而不是底层 browser CLI。直接注入上游完整 Skill
+ * 会让模型学到 `eval`、`cookies set`、`state load` 等本 channel 拒绝的命令，既浪费
+ * 每轮 token，也会诱导必然失败的调用。
  *
- * It is prose on purpose. Capability descriptions live in a document, not in
- * code, so keeping up with upstream is an edit rather than six new files
- * (tool definition, schema, gate rule, preview, result mapping, test) per verb.
+ * 能力面刻意以文档表达；上游命令变化时只需维护这份契约，不必为每个 verb 扩展 tool、
+ * schema、Gate 规则、预览和结果映射等代码路径。
  */
 export const BROWSER_CAPABILITIES = `
 ## The browser channel

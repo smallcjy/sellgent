@@ -192,6 +192,8 @@ export class Kernel {
           response.text,
           response.toolCalls.map((call) => call.rawArguments),
         );
+        // 先保存包含 tool_calls 的 assistant message；dispatcher 随后追加的每个 tool result
+        // 才有合法且顺序一致的配对对象。
         session.addAssistant(response.raw);
 
         // 无工具调用表示模型已用正文作答，应直接结束而不是强迫它再调用 finish。
@@ -232,11 +234,14 @@ export class Kernel {
       return this.stop(session, 'max_rounds', round);
     } catch (error) {
       if (isAbortError(error)) {
+        // abort 可能发生在副作用发出后、tool result 返回前；补齐 unknown 结果既保持协议合法，
+        // 也迫使下一轮先检查当前页面，而不是把取消误当成未执行。
         session.completePendingToolCalls(
           'This tool call was cancelled. Its effect is unknown; inspect the current page before doing anything else.',
         );
         return this.stop(session, 'aborted', round);
       }
+      // 未处理异常同样不能留下悬空 tool_calls，否则下一轮会在到达模型前被协议拒绝。
       session.completePendingToolCalls(
         'This tool call did not complete because this turn stopped unexpectedly. Inspect the current page before deciding what to do next.',
       );
@@ -284,7 +289,7 @@ export class Kernel {
     }
   }
 
-  /** 以 append-only 方式持久化本轮新增消息，再返回结果。 */
+  /** 尝试以 append-only 方式保存本轮新增消息；保存失败只通知 UI，不改写本轮结果。 */
   private async stop(
     session: Session,
     stopReason: StopReason,

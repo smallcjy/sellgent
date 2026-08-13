@@ -51,9 +51,10 @@ export class JsonlSessionStore implements SessionStore {
     return randomUUID();
   }
 
-  // ── 迁移（首次升级）──
-  // 幂等判据不靠「索引是否存在」（已无索引），改为「旧 last.jsonl 是否仍在」——
-  // rename 后旧文件消失，天然幂等，不会重复迁移。
+  /**
+   * 首次访问时把旧 last.jsonl 原子迁移为具名会话文件。幂等判据是旧文件是否仍存在；
+   * rename 后无需额外索引或迁移标记落盘。
+   */
   private async migrateIfNeeded(): Promise<void> {
     if (this.migrated) return;
     this.migrated = true;
@@ -110,8 +111,6 @@ export class JsonlSessionStore implements SessionStore {
       this.activeId = null; // 归档后回到「无活跃会话」，下次 append/load 前须新建
     }
   }
-
-  // ── v0.4.1 新增三方法 ──
 
   async list(): Promise<SessionMeta[]> {
     await this.migrateIfNeeded();
@@ -192,7 +191,10 @@ export class JsonlSessionStore implements SessionStore {
     return null;
   }
 
-  // ── 私有：既有解析路径（逐行容错 + 尾部不成对丢弃），load() / loadById() 共用，字节不改 ──
+  /**
+   * 逐行容错读取 JSONL，并丢弃尾部不完整回合；load 与 loadById 共用该恢复语义。
+   * metadata、坏行和半写入尾行不会进入 Session，历史文件本身保持不变。
+   */
   private async parseHistoryFile(path: string): Promise<ChatCompletionMessageParam[] | null> {
     let raw: string;
     try {

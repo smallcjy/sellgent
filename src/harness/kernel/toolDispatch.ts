@@ -59,9 +59,18 @@ export type DispatchResult =
   | { kind: 'continue' }
   | { kind: 'stop'; outcome: 'done' | 'blocked'; summary: string };
 
+/**
+ * 按 assistant message 中的顺序分发 tool_calls，并把每个已处理 call 的结果追加到 Session。
+ * 只有整组均为非 scroll 读取时才并发；写入、Capability、Memory 和 finish 保持顺序执行，
+ * 以维持页面状态、审计记录和 OpenAI tool call/result 配对协议的一致性。
+ */
 export class ToolDispatcher {
   constructor(private readonly deps: ToolDispatcherDeps) {}
 
+  /**
+   * 分发一轮 tool_calls，并累计可用于 route 学习的语义轨迹。
+ * 参数错误和未知工具也写成 tool result 交回模型；finish 会立即终止其后的分发。
+   */
   async dispatch(
     calls: readonly ToolCall[],
     capabilities: ActiveCapabilitySet,

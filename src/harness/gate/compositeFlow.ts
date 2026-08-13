@@ -51,6 +51,11 @@ interface ElementIdentity {
   name: string;
 }
 
+/**
+ * 将 Capability 生成的多单元格 manifest 作为一个人类决策处理，同时把每个目标的旧值、
+ * 新值和 sensitivity 展示在确认卡中。批准后必须重新生成并比对 manifest，页面或 artifact
+ * 身份变化时整批拒绝，避免按过期计划执行固定程序。
+ */
 export async function requestCompositeWrite(
   deps: CompositeFlowDeps,
   invocation: CapabilityInvocation,
@@ -171,6 +176,11 @@ export async function requestCompositeWrite(
   return deps.capabilityRuntime.applyCompositeWrite(plan, credential, signal);
 }
 
+/**
+ * 执行“打开下拉框、选择选项、可选确认”的复合交互。
+ * 一次人工确认覆盖语义意图，但每次 click 都绑定当时页面并消费独立 credential；
+ * 中途失败会返回已完成步骤和最新页面事实，不把部分执行伪装成原子成功。
+ */
 export async function requestChoose(
   deps: CompositeFlowDeps,
   spec: ChooseSpec,

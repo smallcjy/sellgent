@@ -1,3 +1,7 @@
+/**
+ * 定义 Retrieval planner、deterministic retrieval 与 evidence judge 之间的有界协议，
+ * 并集中执行外部模型输出的解析、去重、长度限制和 fail-closed 降级。
+ */
 import { createHash } from 'node:crypto';
 import type { MemoryEntry } from '../storage/memoryStore.js';
 import type { RetrievalOutcomeStatus } from './evidencePack.js';

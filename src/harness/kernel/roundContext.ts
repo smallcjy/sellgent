@@ -29,6 +29,10 @@ export type PreparedRound =
   | { ok: true; disclosure: CapabilityResolution; packed: PackedRound }
   | { ok: false; message: string };
 
+/**
+ * 组装每轮模型可见的临时 Context：召回 Memory、解析页面 Capability，并在统一预算内完成 packing。
+ * 派生内容只进入本轮视图，不写回 Session；稳定偏好至多加载一次，route 可在导航后继续尝试命中。
+ */
 export class RoundContext {
   private memoryLoaded = false;
   private standingPreference = '';
@@ -47,6 +51,10 @@ export class RoundContext {
     return this.deps.memory.recallTemplate(templateContext.name, templateContext.data, signal);
   }
 
+  /**
+   * 先解析本轮派生上下文和可用工具，再交给 Session 统一裁剪并登记真正注入的 evidence。
+   * 预算不足转为可展示的 blocked 结果，其他异常保持原样交给 Kernel 的恢复路径。
+   */
   async prepare(
     session: Session,
     instruction: string,

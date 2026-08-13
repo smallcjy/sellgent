@@ -46,6 +46,11 @@ export class Cli {
     this.exitWindowMs = deps.exitWindowMs ?? 1000;
   }
 
+  /**
+   * 独占终端输入并持续处理内建命令、模板调用与普通 Agent 指令。
+   * 每次普通指令使用独立 AbortController；退出路径统一关闭 TerminalSurface，
+   * 模板 Context 只在当前 CLI 生命周期内保留，不写入 Session。
+   */
   async start(
     kernel: Kernel,
     session: Session,

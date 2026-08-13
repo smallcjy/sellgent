@@ -32,6 +32,11 @@ export interface WriteFlowDeps {
   issueCredential: (request: CredentialRequest) => ApprovalCredential;
 }
 
+/**
+ * 以一次确认处理一组值写入，但为每条命令保留独立的 credential、执行结果和写后验证。
+ * 任一预检在确认前失败则整批不触达页面；执行开始后遇到首个拒绝或验证失败即停止，
+ * 已完成的写入不自动回滚，避免在未知页面状态上扩大副作用。
+ */
 export async function requestBatchWrite(
   deps: WriteFlowDeps,
   commands: ReadonlyArray<readonly string[]>,
@@ -40,8 +45,8 @@ export async function requestBatchWrite(
 ): Promise<VerifiedChannelOutcome[]> {
   if (commands.length === 0) return [];
 
-  // Batch the human decision, never the binding: only value verbs proven not
-  // to restructure the DOM are accepted, and each command gets one credential.
+  // 批量操作只合并人工决策，不合并 credential 绑定：仅允许不会重构 DOM 的值写入，
+  // 且每条命令仍单独签发并消费 credential。
   for (const command of commands) {
     const verb = command[0];
     if (!verb || !VALUE_WRITING_VERBS.has(verb)) {
@@ -54,8 +59,8 @@ export async function requestBatchWrite(
     }
   }
 
-  // Finish every freshness/type/intent check before showing one approval card.
-  // A later preflight refusal must not leave an ambiguously partial approval.
+  // 展示统一确认卡前先完成全部 freshness、元素类型和 intent 检查，避免后续预检拒绝
+  // 让用户面对“部分已批准、部分未检查”的含糊状态。
   const intents: WriteIntent[] = [];
   for (const command of commands) {
     const refusal = await preflightWrite(deps, command, signal);
@@ -132,6 +137,10 @@ export async function requestBatchWrite(
   return outcomes;
 }
 
+/**
+ * 完成单条浏览器写入的完整 Gate 流程：验证 ref 与元素类型、构造可读 intent、按权限确认，
+ * 再签发一次性 credential 并执行写后回读。进程成功仅表示命令已运行，最终语义由 judge 判定。
+ */
 export async function requestWrite(
   deps: WriteFlowDeps,
   command: readonly string[],

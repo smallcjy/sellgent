@@ -73,11 +73,19 @@ export interface BrowserChooseResult {
   writes: number;
 }
 
+/**
+ * 将浏览器类 tool call 适配到 Channel/Gate，并补充进度、计时、列标签、scroll 效果和到达页证据。
+ * 本层不复制准入规则：Channel 拒绝写命令后才转交 Gate，验证结论也沿用 Gate 返回值。
+ */
 export class BrowserExecutor {
   private lastRef: string | undefined;
 
   constructor(private readonly deps: BrowserExecutionDeps) {}
 
+  /**
+   * 并发资格沿用 Channel 的 read 分类并额外排除 scroll；该分类仍包含会移动页面或
+   * Session 状态的导航命令，调用方不得据此推断操作无副作用。写入及混合工具保持串行。
+   */
   async executeParallelReads(
     calls: readonly ToolCall[],
     turnRunId: string,
@@ -115,6 +123,10 @@ export class BrowserExecutor {
     }));
   }
 
+  /**
+   * 执行单条浏览器命令。读取直接进入 Channel；被识别为写入的拒绝结果才升级到 Gate。
+   * snapshot 会刷新 ref witness，写入前可选捕获 route 到达页，返回值保留实际写入次数。
+   */
   async execute(
     command: string[],
     purpose: string,
@@ -195,6 +207,7 @@ export class BrowserExecutor {
     }
   }
 
+  /** 执行批量写并逐项呈现验证结果；writes 只统计真正到达浏览器的项目。 */
   async executeBatch(
     commands: ReadonlyArray<readonly string[]>,
     purpose: string | undefined,
@@ -243,6 +256,7 @@ export class BrowserExecutor {
     };
   }
 
+  /** 执行下拉复合写入，并把整段交互作为一次语义操作返回给 ToolDispatcher。 */
   async executeChoose(
     spec: ChooseSpec,
     purpose: string | undefined,

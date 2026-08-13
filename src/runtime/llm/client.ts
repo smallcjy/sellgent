@@ -332,7 +332,7 @@ export class DashscopeRerankClient implements RerankProvider {
  * 重试只包裹 LLM 请求，绝不包裹工具执行。
  */
 export class OpenAiClient implements LlmClient {
-  /** Monotonic metadata counter; callers record only a per-operation delta. */
+  /** 单调递增的观测计数；调用方只记录一次操作前后的差值，不能把累计值归因给单轮。 */
   retryCount = 0;
   private client: OpenAI;
 
@@ -457,9 +457,8 @@ function parseRerankResults(response: unknown, candidates: readonly RerankCandid
 }
 
 /**
- * qwen3-rerank accepts at most 4,000 tokens per item and a bounded request
- * total. Retrieval text is internal-only, so this conservative multilingual
- * estimate is a transport guard, not a second retrieval representation.
+ * qwen3-rerank 对单项和整次请求都有 token 上限。检索文本只在内部流转，因此这里的
+ * 保守多语言估算仅保护传输边界，不构成第二套持久化或检索表示。
  */
 function boundedRerankInput(
   query: string,

@@ -87,6 +87,10 @@ export class SqliteMemoryStore implements MemoryStore {
     this.backfillMemoryMetadata();
   }
 
+  /**
+   * 在单个 SQLite transaction 中完成去重、route 证据替换或跨账号策略提升。
+   * 只有全新记录分配 ID；影响检索内容的更新随后刷新 content hash 与 index 状态。
+   */
   async remember(entry: NewMemoryEntry): Promise<void> {
     this.transaction(() => {
       const existing = this.readAll();

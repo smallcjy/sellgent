@@ -93,6 +93,10 @@ interface SessionPackingState {
   restored: boolean;
 }
 
+/**
+ * 构造只包含持久历史的兼容视图：先折叠过期页面观察，超预算时再按完整回合从旧到新淘汰。
+ * 该入口不计入动态 Prompt 和 tool schema；完整运行时请求应使用 packLlmView。
+ */
 export function buildLlmView(
   state: SessionPackingState,
   opts: ViewOptions): LlmView {
@@ -131,6 +135,11 @@ export function buildLlmView(
     };
 }
 
+/**
+ * 在单一 token 预算内组装历史、最新页面事实、动态 Context、evidence 和 tool schema。
+ * 当前用户回合与最新页面观察属于强制集合；其余内容按完整语义单元逐级降级，
+ * 连最小强制集合也无法容纳时抛出 ContextBudgetError，绝不发送截断协议。
+ */
 export function packLlmView(
   state: SessionPackingState,
   opts: ViewOptions, runtime: LlmRuntimeContext): PackedLlmView {

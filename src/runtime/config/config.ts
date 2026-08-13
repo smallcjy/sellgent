@@ -205,6 +205,7 @@ function requiredPositiveInteger(name: string): number {
   return value;
 }
 
+/** 启用 embedding 时严格校验向量空间契约；关闭时不要求任何关联凭证。 */
 function loadEmbeddingConfig(): Pick<Config, 'embedding'> {
   if (!boolEnv('EMBEDDING_ENABLED', false)) return {};
   const provider = required('EMBEDDING_PROVIDER');
@@ -239,6 +240,7 @@ function requiredScore(name: string): number {
   return value;
 }
 
+/** 启用 rerank 时校验专用 endpoint、模型和候选上限之间的约束。 */
 function loadRerankConfig(): Pick<Config, 'rerank'> {
   if (!boolEnv('RERANK_ENABLED', false)) return {};
   const provider = required('RERANK_PROVIDER');
@@ -295,6 +297,10 @@ export function parsePermissionLevel(raw: string | undefined): PermissionLevel {
 }
 
 
+/**
+ * 从环境变量构造一次启动配置。安全关键的 LLM 凭证缺失时抛错；可选功能仅在显式启用时
+ * 才读取并严格校验其契约，普通数值型调优项非法时回退到各自默认值。
+ */
 export function loadConfig(): Config {
   const memoryDir = process.env.MEMORY_DIR ?? join(getBaseDir(), 'memory');
 

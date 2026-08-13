@@ -71,6 +71,10 @@ export class FilesystemCapabilityRegistry implements CapabilityRegistry {
   }
 }
 
+/**
+ * 扫描安装目录并隔离无效 artifact。重复 Capability ID、重复 tool 名或与内建工具冲突时，
+ * 所有冲突方都被拒绝；诊断和源内容共同形成签名，保证 registry generation 只随事实变化。
+ */
 function discoverCapabilities(
   root: string,
   reservedToolNames: ReadonlySet<string>,

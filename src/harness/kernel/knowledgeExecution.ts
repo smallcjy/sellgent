@@ -31,6 +31,10 @@ export interface KnowledgeToolResult {
   pack?: EvidencePack;
 }
 
+/**
+ * 将 Memory 能力适配为 Kernel 工具结果。检索暂时不可用时返回可供模型处理的失败内容，
+ * 不让可选知识层的故障直接终止 Agent 主循环。
+ */
 export class KnowledgeToolExecutor {
   constructor(private readonly deps: KnowledgeExecutionDeps) {}
 

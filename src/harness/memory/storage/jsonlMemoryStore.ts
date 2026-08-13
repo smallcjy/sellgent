@@ -14,6 +14,10 @@ const DEFAULT_RECALL_LIMIT = 8;
 export class JsonlMemoryStore implements MemoryStore {
   constructor(private readonly filePath: string) {}
 
+  /**
+   * 保存新 Memory，并在同一作用域内折叠近重复项。重复 route 用最新 landmark 替换旧证据；
+   * 同一 working_strategy 在第二个账号重复出现时才提升为跨账号 site_knowledge。
+   */
   async remember(entry: NewMemoryEntry): Promise<void> {
     const existing = await this.all();
 
