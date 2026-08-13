@@ -2,10 +2,10 @@ import type { ChatCompletionMessageParam } from 'openai/resources/chat/completio
 import { splitTurns } from './tokenEstimate.js';
 
 /**
- * 修复旧版本可能落盘的中断 tool call。
+ * 将旧会话中的 tool result 重新放到发起它的 assistant 消息之后，并补齐缺失结果。
  *
- * tool 消息必须紧跟发起它的 assistant 消息；将已有结果移回对应位置，并为缺失结果
- * 补入失败消息，可在不丢弃后续用户消息的前提下恢复合法协议序列。
+ * Chat API 要求 assistant tool call 按声明顺序紧邻对应结果。补入的失败结果明确要求
+ * 下一轮重新观察页面，避免把中断期间未知的副作用误判为未执行；后续完整回合会保留。
  */
 export function repairToolCallPairs(
   messages: ChatCompletionMessageParam[],
@@ -21,7 +21,6 @@ export function repairToolCallPairs(
   const repaired: ChatCompletionMessageParam[] = [];
   for (const message of messages) {
     if (message.role === 'tool' && 'tool_call_id' in message) {
-      // tool 结果统一在对应 assistant 后写入，原位置不再保留。
       continue;
     }
     repaired.push(message);
@@ -44,12 +43,10 @@ export function repairToolCallPairs(
   return repaired;
 }
 /**
- * 丢弃尾部「不成对」的回合。
+ * 丢弃恢复历史末尾所有包含未回答 tool call 的完整回合。
  *
- * 逐行 parse 已把半截最后一行跳过；但若崩溃发生在「assistant 发了 tool_calls、
- * tool 结果还没全写完」之间，恢复出的尾部会是不成对回合（缺对应 tool 结果），
- * 直接发 LLM 会被 API 拒。故按回合校验：尾部回合若有 tool_call 缺对应结果，整回合丢弃
- * （按回合、不拆，从源头杜绝拆对）。
+ * JSONL 半写入可能留下语法合法但协议不完整的末尾。恢复边界按回合而非单条消息裁剪，
+ * 因而不会把 assistant tool call 与已有结果拆开；更早的完整回合和 system 消息原样保留。
  */
 export function dropTrailingIncompleteTurn(
   msgs: ChatCompletionMessageParam[],
@@ -73,7 +70,7 @@ export function dropTrailingIncompleteTurn(
     }
     const complete = [...needIds].every((id) => haveIds.has(id));
     if (complete) break;
-    turns.pop(); // 尾部回合不成对 → 整段丢
+    turns.pop();
   }
 
   return [...systemMsgs, ...turns.flat()];

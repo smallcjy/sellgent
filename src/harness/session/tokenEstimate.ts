@@ -4,43 +4,38 @@ import type {
 } from 'openai/resources/chat/completions';
 
 /**
- * token 估算与回合切分 —— 纯函数，服务于「按 token 预算裁剪发往 LLM 的视图」。
+ * 为上下文 packing 提供跨模型的保守 token 估算与协议安全的回合切分。
  *
- * 裁剪是「这一轮发多少给模型」的粗粒度决策，不是计费——粗略字符折算足矣，
- * 不引精确 tokenizer（跨厂商 tokenizer 本就不一致，没必要为估算精确到字节）。
+ * 估算只用于决定本轮携带哪些完整语义单元，不作为计费值。字符折算避免绑定单一厂商
+ * tokenizer，并通过统一安全余量降低真实上下文溢出的概率。
  */
 
-/** 字符折算系数默认值（约 4 字符 / token，仿 OpenHarness / openclaw）。 */
+/** 未配置模型特定比例时采用的保守字符/token 默认值。 */
 export const DEFAULT_CHARS_PER_TOKEN = 4;
 
 /**
- * 安全余量系数：估算值上浮 33%（仿 OpenHarness TOKEN_ESTIMATION_PADDING = 4/3）。
- * 字符折算偏乐观会导致裁剪触发偏晚、突破真实窗口；保守高估更安全。
+ * 对字符折算结果上浮三分之一；估算偏高只会更早裁剪，偏低则可能使请求超过模型窗口。
  */
 export const SAFETY_PADDING = 4 / 3;
 
-/** 估算参数（系数可配，见 config.ts；本版只实现字符折算一种估算）。 */
+/** 单一模型请求内必须保持一致的字符折算配置。 */
 export interface EstimateOptions {
   charsPerToken: number;
 }
 
-/**
- * 单条消息的字符量：content 文本 + tool_calls 的参数 JSON。
- * 覆盖 tool_calls：写批场景 assistant 的 tool_calls 参数不小，漏算会显著低估。
- */
+/** 把已知字符量转换为带安全余量的 token 估算值。 */
 function paddedTokens(chars: number, opts: EstimateOptions): number {
   const perToken = opts.charsPerToken > 0 ? opts.charsPerToken : DEFAULT_CHARS_PER_TOKEN;
   return Math.ceil((chars / perToken) * SAFETY_PADDING);
 }
 
+/** 序列化完整协议对象，确保 role、call id、工具名和参数都计入预算。 */
 function messageChars(m: ChatCompletionMessageParam): number {
-  // 序列化完整协议对象而非只算 content；role、tool_call_id、名称和参数都会消耗 token。
   return JSON.stringify(m).length;
 }
 
 /**
- * 粗略估算一段消息序列的 token 量（字符折算 × 安全余量）。
- * @param opts 折算系数，缺省用 DEFAULT_CHARS_PER_TOKEN。
+ * 按统一字符折算和安全余量估算一段完整消息协议的 token 成本。
  */
 export function estimateTokens(
   messages: ChatCompletionMessageParam[],
@@ -50,7 +45,7 @@ export function estimateTokens(
   return paddedTokens(chars, opts);
 }
 
-/** 保守估算随消息一并发送的工具定义成本。 */
+/** 估算随消息一并发送的完整工具 schema 成本。 */
 export function estimateToolTokens(
   tools: readonly ChatCompletionTool[],
   opts: EstimateOptions = { charsPerToken: DEFAULT_CHARS_PER_TOKEN },
@@ -58,7 +53,7 @@ export function estimateToolTokens(
   return paddedTokens(JSON.stringify(tools).length, opts);
 }
 
-/** 模型请求的统一预算口径：消息与工具定义之和。 */
+/** 以消息协议与工具 schema 之和计算模型请求的统一预算口径。 */
 export function estimateRequestTokens(
   messages: ChatCompletionMessageParam[],
   tools: readonly ChatCompletionTool[],
@@ -68,12 +63,10 @@ export function estimateRequestTokens(
 }
 
 /**
- * 把全量历史切成「回合」数组。
- * 一个回合 = 一个 user 消息到下一个 user 消息之间的全部消息（含多轮工具往返）。
- * system 不计入任何回合（由 viewForLlm 单独永久保留）。
+ * 将全量历史按用户消息切成不可再分的协议回合。
  *
- * 以回合为最小单元，保证一个回合内 assistant 的 tool_calls 与其 tool 结果消息
- * 整段保留或整段丢弃，永不被拆散。
+ * 每个回合包含一个 user 消息及下一个 user 消息前的全部 assistant/tool 往返；system
+ * 由调用方单独保留。首个用户消息前的孤立 assistant/tool 消息无法配对，会被安全忽略。
  */
 export function splitTurns(
   full: ChatCompletionMessageParam[],
@@ -82,12 +75,10 @@ export function splitTurns(
   for (const m of full) {
     if (m.role === 'system') continue;
     if (m.role === 'user') {
-      turns.push([m]); // 新回合起点
+      turns.push([m]);
     } else if (turns.length > 0) {
-      turns[turns.length - 1].push(m); // 归入当前回合（assistant / tool）
+      turns[turns.length - 1].push(m);
     }
-    // 注意：若历史以非 user 消息开头（异常恢复），在出现首个 user 前的 assistant/tool
-    // 消息会被忽略——它们必然是不成对的孤儿，丢弃是安全方向。
   }
   return turns.filter((t) => t.length > 0);
 }

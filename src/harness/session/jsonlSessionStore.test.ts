@@ -7,8 +7,8 @@ import type { ChatCompletionMessageParam } from 'openai/resources/chat/completio
 import { JsonlSessionStore } from './jsonlSessionStore.js';
 
 /**
- * list/loadById/create 三方法 + 旧单文件迁移单测。
- * 既有 exists/load/append/archive 行为由本文件其余案例复检不回归。
+ * 覆盖多会话所有权、旧单文件迁移和损坏 JSONL 的安全降级语义。
+ * 每个案例使用独立临时目录，避免活跃会话状态和 mtime 排序相互污染。
  */
 
 function sys(content: string): ChatCompletionMessageParam {
@@ -74,14 +74,13 @@ test('list()：多个会话按 lastActiveAt（mtime）倒序返回', async () =>
   const store = new JsonlSessionStore(file);
   const h1 = await store.create('first');
   await store.append([sys('S'), user('u1'), asstText('a1')]);
-  // 确保 mtime 有可分辨差异。
   await new Promise((r) => setTimeout(r, 20));
   const h2 = await store.create('second');
   await store.append([sys('S'), user('u2'), asstText('a2')]);
 
   const metas = await store.list();
   assert.equal(metas.length, 2);
-  assert.equal(metas[0].id, h2.id); // 最近创建/活动的排最前
+  assert.equal(metas[0].id, h2.id);
   assert.equal(metas[1].id, h1.id);
   await rm(dir, { recursive: true, force: true });
 });
@@ -92,18 +91,12 @@ test('list()：个别会话文件损坏时跳过该条，不整体中断', async
   const good = await store.create('good session');
   await store.append([sys('S'), user('u1'), asstText('a1')]);
 
-  // 手工写一个「损坏」会话文件（全部行都不是合法 JSON，parseHistoryFile 返回 null，
-  // 但文件本身可读——list() 仍应把它列出（turnCount=0），而非跳过；
-  // 真正验证「跳过」的是文件不可读的情况（如权限问题），此处改用不可读路径模拟：
-  // 用一个会以 .jsonl 结尾但 stat 会抛错的场景不易在跨平台单测稳定构造，
-  // 故改为验证「损坏内容不致整体 list() 抛错」这一核心保证。
+  // 可读但无法解析的文件仍有可派生的文件元信息，因此保留条目并将回合数降级为 0。
   const badId = 'corrupt-session-id';
   await writeFile(join(dir, `${badId}.jsonl`), '{not valid json\n{also not valid\n', 'utf-8');
 
   const metas = await store.list();
-  // 不整体崩：good session 仍在列表中。
   assert.ok(metas.some((m) => m.id === good.id));
-  // 损坏文件本身可读（parseHistoryFile 内部安全降级为 null），仍会被列出，turnCount=0。
   const badMeta = metas.find((m) => m.id === badId);
   assert.ok(badMeta);
   assert.equal(badMeta!.turnCount, 0);
@@ -112,7 +105,7 @@ test('list()：个别会话文件损坏时跳过该条，不整体中断', async
 
 test('list()：目录不存在 → 返回空列表（不抛错，成功态空列表）', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'session-empty-'));
-  const file = join(dir, 'nested', 'last.jsonl'); // 'nested' 目录不存在
+  const file = join(dir, 'nested', 'last.jsonl');
   const store = new JsonlSessionStore(file);
   const metas = await store.list();
   assert.deepEqual(metas, []);
@@ -126,7 +119,6 @@ test('迁移：注入非空旧 last.jsonl → list() 含迁移出的会话、loa
   await writeFile(file, oldMsgs.map((m) => JSON.stringify(m)).join('\n') + '\n', 'utf-8');
 
   const store = new JsonlSessionStore(file);
-  // 触发迁移（任一公开方法都会先 migrateIfNeeded）。
   const metas = await store.list();
   assert.equal(metas.length, 1);
   const migratedId = metas[0].id;
@@ -134,12 +126,9 @@ test('迁移：注入非空旧 last.jsonl → list() 含迁移出的会话、loa
   const loaded = await store.loadById(migratedId);
   assert.deepEqual(loaded, oldMsgs);
 
-  // 既有 load()（无参，操作「当前活跃会话」）在迁移后也应能取出同一段历史
-  // （迁移把旧文件设为当前活跃会话，延续既有单会话续接语义）。
   const viaLoad = await store.load();
   assert.deepEqual(viaLoad, oldMsgs);
 
-  // 原 last.jsonl 已被 rename 走，不再存在。
   const files = await readdir(dir);
   assert.ok(!files.includes('last.jsonl'));
 
@@ -160,11 +149,11 @@ test('迁移：幂等——重复触发 migrateIfNeeded 不重复迁移（同一
   await writeFile(file, JSON.stringify(sys('S')) + '\n' + JSON.stringify(user('hi')) + '\n', 'utf-8');
 
   const store = new JsonlSessionStore(file);
-  await store.list(); // 第一次触发迁移
+  await store.list();
   const afterFirst = await store.list();
   assert.equal(afterFirst.length, 1);
 
-  await store.list(); // 第二次调用：migrated 标志已置位，不应再尝试 rename（不存在的文件）报错
+  await store.list();
   const afterSecond = await store.list();
   assert.equal(afterSecond.length, 1);
   assert.equal(afterSecond[0].id, afterFirst[0].id);

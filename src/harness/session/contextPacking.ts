@@ -14,36 +14,42 @@ import {
   parseCommandArgv,
 } from './observationLifecycle.js';
 
-/** 裁剪结果：发往 LLM 的视图 + 是否发生过裁剪。 */
+/** 仅基于持久历史构造的兼容视图；新请求应优先使用包含运行时上下文的 `PackedLlmView`。 */
 export interface LlmView {
+  /** 保持 Chat API 消息协议完整的模型输入。 */
   view: ChatCompletionMessageParam[];
+  /** 是否因预算丢弃过完整历史回合。 */
   trimmed: boolean;
-  /** 被折叠的过期观察条数（见 collapseSupersededObservations）。 */
+  /** 被替换为失效索引行的旧页面观察数。 */
   collapsed: number;
 }
-/** viewForLlm 的裁剪参数。 */
+
+/** Session 组装单轮模型输入时使用的预算策略。 */
 export interface ViewOptions {
-  /** 上下文 token 预算（= 窗口 − 输出安全余量，见 config.ts）。 */
+  /** 扣除输出安全余量后，整份请求可使用的 token 上限。 */
   budget: number;
-  /** 至少保留最近回合数（兜底：即便单回合超预算也保，避免发空）。 */
+  /** 兼容视图至少保留的最近回合数；可能因此容忍单回合超预算。 */
   minKeepTurns: number;
-  /** 字符折算系数（透传给 estimateTokens）。 */
+  /** 传给统一估算器的字符/token 比例。 */
   charsPerToken: number;
 }
 
+/** 诊断中记录的上下文淘汰原因；用于区分预算降级和页面观察失效。 */
 export type ContextDropReason =
   | 'insufficient_remaining_budget'
   | 'older_turn'
   | 'superseded_observation';
 
+/** 同一工具结果从完整到精简的原子候选表示。 */
 export interface ToolResultPacking {
-  /** 从完整到精简的候选表示；每一种都必须保留完整语义项，不能从中截断。 */
+  /** 按信息量递减排序；packing 只能整项选用，不能截断候选字符串。 */
   variants: readonly string[];
   category: 'evidence' | 'knowledge';
-  /** 冲突组或精确文档不能降级为空结果。 */
+  /** 为 true 时，所有候选都放不下必须中止请求，不能静默丢弃。 */
   required?: boolean;
 }
 
+/** 只对当前模型请求有效、不得写回 Session 的派生上下文。 */
 export interface LlmRuntimeContext {
   tools: readonly ChatCompletionTool[];
   template?: string;
@@ -53,6 +59,7 @@ export interface LlmRuntimeContext {
   toolResults?: ReadonlyMap<string, ToolResultPacking>;
 }
 
+/** 最终请求的预算归因与降级记录，用于观察 packing 决策而非持久化恢复。 */
 export interface ContextBudgetDiagnostics {
   budget: number;
   tokens: {
@@ -74,12 +81,14 @@ export interface ContextBudgetDiagnostics {
   knowledgeCatalogueInjected: false;
 }
 
+/** 已完成预算裁剪、可直接交给模型客户端的单轮请求。 */
 export interface PackedLlmView {
   messages: ChatCompletionMessageParam[];
   tools: ChatCompletionTool[];
   diagnostics: ContextBudgetDiagnostics;
 }
 
+/** 最小必需上下文或显式要求的原子内容无法完整装入预算。 */
 export class ContextBudgetError extends Error {
   constructor(message: string) {
     super(message);
@@ -87,6 +96,7 @@ export class ContextBudgetError extends Error {
   }
 }
 
+/** Session 交给纯 packing 逻辑的持久状态快照。 */
 interface SessionPackingState {
   messages: ChatCompletionMessageParam[];
   systemPrompt: string;
@@ -302,6 +312,7 @@ interface ToolCallInfo {
   argv?: readonly string[];
 }
 
+/** 从 assistant 消息重建工具调用索引，供结果消息识别观察类型与目标。 */
 function toolCallInfo(messages: readonly ChatCompletionMessageParam[]): Map<string, ToolCallInfo> {
   const info = new Map<string, ToolCallInfo>();
   for (const message of messages) {
@@ -320,6 +331,7 @@ function toolCallInfo(messages: readonly ChatCompletionMessageParam[]): Map<stri
   return info;
 }
 
+/** 查找最后一次可折叠页面观察；非浏览器工具结果不参与页面新鲜度判断。 */
 function latestPageObservationId(
   messages: readonly ChatCompletionMessageParam[],
   calls: ReadonlyMap<string, ToolCallInfo>,
@@ -333,6 +345,10 @@ function latestPageObservationId(
   return latest;
 }
 
+/**
+ * 为必保留回合选择工具结果变体，并把其中非最新的页面观察替换为失效占位符。
+ * 替换只发生在派生请求中，不改写 Session 保存的历史事实。
+ */
 function prepareMandatoryTurn(
   turn: readonly ChatCompletionMessageParam[],
   calls: ReadonlyMap<string, ToolCallInfo>,
@@ -354,6 +370,7 @@ function prepareMandatoryTurn(
   });
 }
 
+/** 工具结果候选变化后，重新生成受影响的必保留回合。 */
 function refreshPreparedTurns(
   prepared: ChatCompletionMessageParam[][],
   mandatory: ReadonlySet<number>,
@@ -368,10 +385,12 @@ function refreshPreparedTurns(
   }
 }
 
+/** 按 evidence 渲染协议中的三级标题统计完整语义项数量。 */
 function evidenceItemCount(content: string): number {
   return content.match(/^###\s+\S+/gmu)?.length ?? 0;
 }
 
+/** 按互斥类别归因最终请求成本，并记录被折叠或因预算舍弃的内容。 */
 function contextDiagnostics(input: {
   budget: number;
   messages: ChatCompletionMessageParam[];
@@ -488,7 +507,7 @@ function resumedBrowserBoundary(): ChatCompletionMessageParam[] {
   }];
 }
 
-/** 将仅本轮有效的上下文插入已保存的 system prompt 之后。 */
+/** 将仅本轮有效的系统上下文插入首条持久 system 消息之后。 */
 function insertAfterSystem(
   messages: ChatCompletionMessageParam[],
   extra: ChatCompletionMessageParam[],

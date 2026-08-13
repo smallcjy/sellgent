@@ -1,8 +1,8 @@
 import type { ChatCompletionMessageParam } from 'openai/resources/chat/completions';
 
 /**
- * 页面观察生命周期：同一页面对象有新版本后，用索引行替代其旧的大段渲染。
- * 身份从已保存的工具调用中派生，因此无需写入额外会话数据，也不依赖当前浏览器游标。
+ * 页面观察的派生生命周期规则：同一观察对象出现新版本后，旧的大段渲染只保留失效索引。
+ * 身份完全从已保存的浏览器调用重建，不新增持久字段，也不依赖当前进程的浏览器状态。
  */
 
 const COLLAPSIBLE_SHAPES: ReadonlyArray<{ verb: string; sub?: string }> = [
@@ -17,8 +17,10 @@ const COLLAPSIBLE_SHAPES: ReadonlyArray<{ verb: string; sub?: string }> = [
 const COLLAPSE_MIN_CHARS = 400;
 
 /**
- * 页面渲染的稳定身份由 verb、可选 subcommand 和 target 组成。flag 故意不参与，
- * 因而 `snapshot -i` 与 `snapshot` 属于同一观察；不可折叠时返回 undefined。
+ * 从只读浏览器命令派生跨轮次稳定的观察身份。
+ *
+ * 身份只包含 verb、可选 subcommand 与 target；展示 flag 不参与，因此同一目标的
+ * `snapshot -i` 和 `snapshot` 会互相 supersede。写命令或未知形状返回 `undefined`。
  */
 export function observationKey(argv: readonly string[]): string | undefined {
   const verb = argv[0]?.toLowerCase();
@@ -47,8 +49,8 @@ function collapsedLine(
 }
 
 /**
- * 用索引行替换非最新的大段渲染，但不改变消息顺序或 tool-call 配对；写入结果属于
- * 历史事实，永不参与折叠。
+ * 在模型视图中用失效索引替换同一观察对象的非最新大段渲染。
+ * 消息顺序与 tool-call 配对保持不变；短结果和写操作结果属于历史事实，不参与折叠。
  */
 export function collapseSupersededObservations(
   messages: ChatCompletionMessageParam[],
@@ -98,7 +100,8 @@ export function collapseSupersededObservations(
 }
 
 /**
- * 无异常地解析浏览器命令契约；解析失败时保留原消息，避免误删无法识别的观察。
+ * 保守解析持久化的浏览器 argv 协议。
+ * 非法 JSON、空命令或非字符串参数返回 `undefined`，使无法确认身份的结果保持原样。
  */
 export function parseCommandArgv(raw: string): readonly string[] | undefined {
   try {
@@ -112,7 +115,6 @@ export function parseCommandArgv(raw: string): readonly string[] | undefined {
       return command;
     }
   } catch {
-    // 非法工具 JSON 原样保留，采取保守方向。
   }
   return undefined;
 }

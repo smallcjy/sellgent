@@ -29,43 +29,30 @@ export type {
 export { dropTrailingIncompleteTurn } from './historyRepair.js';
 
 /**
- * 有边界的会话状态对象。
+ * 持有一段 Agent 会话的完整消息历史，并派生每轮可发送给模型的预算视图。
  *
- * 职责：
- *  - 维护**全量会话历史** `full`（system + 历次回合），它是落盘对象、绝不被裁剪改动；
- *  - 提供**发往 LLM 的视图** `viewForLlm`：按 token 预算裁剪后的协议合法消息序列（纯函数，不改 full）；
- *  - 暴露 `snapshot` 供存储层落盘、`pendingAppend` 供循环每轮取「本轮新增」追加落盘。
- *
- * 关键不变量：
- *  1. 裁剪只作用于「发往 LLM 的视图」，`viewForLlm` 绝不 mutate `full`。
- *  2. 裁剪以「回合」为最小单元，tool_call 与其 tool 结果永不被拆散。
- *
- * 循环对历史的使用方式（addUser / addAssistant / addToolResult / all）与裁剪、
- * 持久化的内部细节无关，互不影响。
+ * `full` 是内存中的权威历史；观察折叠、运行时 Memory 与预算淘汰只存在于派生视图，
+ * 不得反向污染历史。消息追加由 Kernel 串行驱动，assistant tool call 必须由对应的
+ * tool result 补齐，异常和恢复路径也维持这一协议不变量。
  */
 export class Session {
   private full: ChatCompletionMessageParam[] = [];
   private readonly systemPrompt: string;
-  /** 仅当历史由新 CLI 进程从磁盘恢复时为 true。 */
+  /** 是否跨浏览器进程恢复；决定是否动态注入旧页面引用失效提示。 */
   private readonly restored: boolean;
-  /** 落盘游标：full 中已落盘的消息数；append 之后前移。 */
+  /** 增量保存游标；此前消息视为无需由当前 Session 实例再次追加。 */
   private persistedCount = 0;
 
+  /**
+   * 恢复时保留历史自带的 system prompt，使旧消息仍在其原始协议语境下解释；
+   * 当前 prompt 只在旧数据缺少 system 消息时兜底。
+   */
   private constructor(
     systemPrompt: string,
     restored?: ChatCompletionMessageParam[],
   ) {
     this.restored = Boolean(restored && restored.length > 0);
     if (restored && restored.length > 0) {
-      // 恢复路径：保留会话自己存下来的 system prompt。
-      //
-      // 这里原本用当前 systemPrompt 覆盖历史里的那条，理由是「防版本间 system 变更」——
-      // 但效果正好相反：一段历史是在旧 prompt 下产生的，用新 prompt 重放它，模型读到的
-      // 规则和它当初依据的规则不是同一份。工具名换了、能力面收窄了，历史里的调用就变成
-      // 了「按现在的规则不该发生的事」，而模型看不到这个落差。
-      //
-      // 恢复即忠于原样：存下来的 system 是这段历史的一部分。只有历史里根本没有 system
-      // 时才用当前的兜底。
       const storedSystem = restored.find((m) => m.role === 'system');
       const sys: ChatCompletionMessageParam = storedSystem ?? {
         role: 'system',
@@ -79,18 +66,17 @@ export class Session {
       this.systemPrompt = systemPrompt;
       this.full.push({ role: 'system', content: systemPrompt });
     }
-    // 恢复进来的历史视为「已落盘」，避免续接时把旧历史重复写盘。
     this.persistedCount = this.full.length;
   }
 
-  /** 新建空会话（仅 system）。 */
+  /** 创建仅含当前 system prompt、尚无用户回合的新会话。 */
   static create(systemPrompt: string): Session {
     return new Session(systemPrompt);
   }
 
   /**
-   * 从盘恢复（messages 已由 SessionStore 逐行解析 + 尾部不成对回合丢弃）。
-   * 保留历史里存下来的 system；历史无 system 时才用传入的 systemPrompt 兜底。
+   * 从存储层已容错解析的消息恢复会话，并再次修复旧数据中的 tool-call 配对。
+   * 输入历史视为已经持久化，后续增量保存不会重复追加这些消息。
    */
   static restore(
     systemPrompt: string,
@@ -99,16 +85,17 @@ export class Session {
     return new Session(systemPrompt, messages);
   }
 
+  /** 追加一个新用户回合的起点；持久化由 Kernel 在回合停止时统一触发。 */
   addUser(content: string): void {
     this.full.push({ role: 'user', content });
   }
 
-  /** 追加 LLM 返回的原始 assistant message（含 tool_calls）。 */
+  /** 保存模型返回的原始 assistant 协议消息，包括尚待回答的 tool calls。 */
   addAssistant(message: ChatCompletionMessageParam): void {
     this.full.push(message);
   }
 
-  /** 追加工具结果，对应某次 tool_call。 */
+  /** 追加与指定 assistant tool call 配对的结果；调用方负责使用真实 call id。 */
   addToolResult(toolCallId: string, content: string): void {
     this.full.push({ role: 'tool', tool_call_id: toolCallId, content });
   }
@@ -141,24 +128,26 @@ export class Session {
     return completed;
   }
 
-  /** 全量历史（测试 / 审视用；循环改走 viewForLlm，不再直接发它）。 */
+  /** 返回内部全量历史引用，仅供测试和审视；生产调用方不得据此修改 Session。 */
   all(): ChatCompletionMessageParam[] {
     return this.full;
   }
 
-  /** 全量历史快照，供 SessionStore 落盘（不含凭证）。 */
+  /** 返回可交给存储层的浅拷贝；packing 产生的临时上下文不在其中。 */
   snapshot(): ChatCompletionMessageParam[] {
     return [...this.full];
   }
 
-  /** 已累积的回合数（CLI 提示用）。system 不计入。 */
+  /** 返回已累积的用户回合数；system 和首个用户消息前的孤立消息不计入。 */
   turnCount(): number {
     return splitTurns(this.full).length;
   }
 
   /**
-   * 取「本轮新增、尚未落盘」的消息并前移落盘游标。
-   * 循环每轮结束调用一次，把返回值交给 SessionStore.append（append-only）。
+   * 取得增量保存游标之后的消息，并立即前移游标。
+   *
+   * 调用方应紧接着执行 append-only 写入；若写入失败，本进程不会自动重试该增量，
+   * 但 `full` 仍保留完整内存历史。
    */
   pendingAppend(): ChatCompletionMessageParam[] {
     const pending = this.full.slice(this.persistedCount);
@@ -167,16 +156,10 @@ export class Session {
   }
 
   /**
-   * 发往 LLM 的视图（裁剪发生处，纯函数，绝不改 full）。
+   * 从持久历史派生兼容模型视图，绝不修改 `full`。
    *
-   * 两级，顺序有意义：
-   *
-   *  1. **折叠过期观察**（生命周期）——同一观察对象的旧版本换成一行索引。
-   *     无条件执行，不看预算：它首先是**正确性**修复，不是省 token 的手段。带死
-   *     ref 的旧快照即便塞得进预算也不该发给模型（见 collapseSupersededObservations）。
-   *  2. **按预算淘汰回合**（兜底）——折叠完还是超预算，才开始丢最旧的整回合。
-   *
-   * 反过来的顺序会先把可能仍有用的事实丢掉，再去压根本不该留的过期快照。
+   * 先折叠带失效 ref 的旧页面观察，再在超预算时淘汰最旧的完整回合；该顺序优先
+   * 保证观察新鲜度，且避免为错误历史占用预算。此入口不计动态上下文和工具 schema。
    */
   viewForLlm(opts: ViewOptions): LlmView {
     return buildLlmView({
@@ -187,8 +170,8 @@ export class Session {
   }
 
   /**
-   * 在同一预算内组装完整模型请求。运行时上下文和工具 schema 必须在此参与计费，
-   * 防止 Kernel 在历史裁剪后追加未计入预算的内容。
+   * 在统一预算内组装历史、临时运行时上下文与工具 schema。
+   * 最小协议集合放不下时抛出 `ContextBudgetError`，不会发送被截断的请求。
    */
   packForLlm(opts: ViewOptions, runtime: LlmRuntimeContext): PackedLlmView {
     return packLlmView({

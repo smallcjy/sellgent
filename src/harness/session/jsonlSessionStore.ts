@@ -6,28 +6,18 @@ import type { SessionHandle, SessionMeta, SessionStore } from './sessionStore.js
 import { dropTrailingIncompleteTurn } from './historyRepair.js';
 import { splitTurns } from './tokenEstimate.js';
 
-/** 派生名截断长度（首条用户指令前 N 字，确定性截断，不引 LLM）。 */
+/** 派生展示名允许保留的最大字符数。 */
 const DERIVED_NAME_MAX_CHARS = 60;
 
 /**
- * 会话存储的本地 JSONL 实现（每会话一个文件）。
+ * 以单消息单行的 JSONL 文件保存具名会话，每个会话拥有独立文件。
  *
- * - 格式：JSONL，逐消息一行（仿 openclaw / claude-code transcript），历史文件字节格式不变。
- * - 存储组织：每会话一文件 `sessions/<id>.jsonl`；**无中央索引**——`list()` 扫目录 +
- *   逐文件懒派生元信息。不维护中央 sidecar 索引，是因为索引会与实际 transcript 漂移。
- * - 迁移：首次升级时旧单文件 `last.jsonl`（`filePath` 构造参数指向的路径）若仍存在，
- *   原子 `rename` 为一个具名会话文件——保留全部字节、不丢历史；rename 后旧文件消失，
- *   幂等判据天然是「`last.jsonl` 是否仍在」，不靠索引。
- * - 恢复：逐行 JSON.parse，坏行 / 半截尾行跳过；空 / 全损坏返回 null；
- *   尾部不成对回合丢弃，保证恢复出的历史每个 tool_call 成对。
- *   `load()` 与 `loadById()` 共用同一段解析逻辑（私有 `parseHistoryFile`），字节不改。
- * - 凭证零泄露：写入对象是 ChatCompletionMessageParam（system + 对话 + 工具消息），
- *   结构上无 apiKey 字段；凭证只在 config / OpenAiClient 经 env 流转，从不进会话历史。
- *
- * 单进程单会话假设：不做文件锁 / 多进程并发写保护。
+ * 会话文件是唯一事实源，列表元信息按需扫描派生，避免中央索引与 transcript 漂移。
+ * 读取跳过 metadata、坏行和半写入尾行，再丢弃协议不完整的末尾回合；恢复不会改写原文件。
+ * 首次访问可将旧单文件原子迁移为会话文件。实现假设单进程串行使用，不提供文件锁。
  */
 export class JsonlSessionStore implements SessionStore {
-  /** 当前活跃会话 id（append/load 操作它）；null = 尚未迁移/尚未新建，指向旧单文件语义。 */
+  /** `append`/`load` 所属的会话；空值保留旧单文件调用语义。 */
   private activeId: string | null = null;
   private migrated = false;
 
@@ -41,19 +31,19 @@ export class JsonlSessionStore implements SessionStore {
     return join(this.dir, `${id}.jsonl`);
   }
 
-  /** 活跃会话当前落盘路径（迁移/新建前指向旧单文件路径，兼容既有语义）。 */
+  /** 活跃会话路径；迁移或显式创建前回退到构造时的旧单文件路径。 */
   private get activeFile(): string {
     return this.activeId ? this.sessionFile(this.activeId) : this.filePath;
   }
 
-  /** id 生成：裸 uuid，id 内不编码时间戳。排序靠 mtime，不靠 id。 */
+  /** 生成不携带排序或时间语义的会话 id。 */
   private newId(): string {
     return randomUUID();
   }
 
   /**
-   * 首次访问时把旧 last.jsonl 原子迁移为具名会话文件。幂等判据是旧文件是否仍存在；
-   * rename 后无需额外索引或迁移标记落盘。
+   * 首次访问时把非空旧单文件原子迁移为会话文件。
+   * 内存标记避免同一实例重复探测，旧路径消失则保证跨进程重复执行仍为无操作。
    */
   private async migrateIfNeeded(): Promise<void> {
     if (this.migrated) return;
@@ -65,11 +55,11 @@ export class JsonlSessionStore implements SessionStore {
     } catch {
       exists = false;
     }
-    if (!exists) return; // 无旧单文件（已迁移过 / 全新安装）→ 跳过
+    if (!exists) return;
     const id = this.newId();
     await mkdir(this.dir, { recursive: true });
-    await rename(this.filePath, this.sessionFile(id)); // 保留全部字节，不丢历史
-    this.activeId = id; // 迁移出的会话即为当前活跃会话（延续既有单会话续接语义）
+    await rename(this.filePath, this.sessionFile(id));
+    this.activeId = id;
   }
 
   async exists(): Promise<boolean> {
@@ -82,11 +72,12 @@ export class JsonlSessionStore implements SessionStore {
     }
   }
 
+  /**
+   * 向活跃文件追加完整 JSON 行。未建立活跃 id 时沿用旧单文件路径，不会隐式创建 uuid 会话。
+   */
   async append(messages: ChatCompletionMessageParam[]): Promise<void> {
     await this.migrateIfNeeded();
     if (messages.length === 0) return;
-    // 不隐式新建：无活跃会话时 activeFile 天然回退到旧单文件路径 filePath（向后兼容）。
-    // 活跃会话只由 create() 或迁移建立——append 绝不悄悄开一个新 uuid 会话。
     await mkdir(this.dir, { recursive: true });
     const lines = messages.map((m) => JSON.stringify(m)).join('\n') + '\n';
     await appendFile(this.activeFile, lines, 'utf-8');
@@ -97,6 +88,10 @@ export class JsonlSessionStore implements SessionStore {
     return this.parseHistoryFile(this.activeFile);
   }
 
+  /**
+   * 尝试以时间戳重命名活跃文件，并始终清除当前活跃 id。
+   * 文件缺失或重命名失败被视为可忽略的归档失败，不阻止调用方开始新会话。
+   */
   async archive(): Promise<void> {
     await this.migrateIfNeeded();
     try {
@@ -106,12 +101,15 @@ export class JsonlSessionStore implements SessionStore {
       const target = archived === path ? `${path}.${stamp}` : archived;
       await rename(path, target);
     } catch {
-      // 无旧文件可归档（或重命名失败）：忽略，不影响开新会话。
     } finally {
-      this.activeId = null; // 归档后回到「无活跃会话」，下次 append/load 前须新建
+      this.activeId = null;
     }
   }
 
+  /**
+   * 扫描目录派生列表：目录不可读时返回空列表，单文件访问失败时跳过该条目。
+   * 可读但没有可解析消息的文件仍保留文件级元信息，回合数降级为 0。
+   */
   async list(): Promise<SessionMeta[]> {
     await this.migrateIfNeeded();
     let files: string[];
@@ -120,7 +118,7 @@ export class JsonlSessionStore implements SessionStore {
         (f) => f.endsWith('.jsonl') && f !== 'last.jsonl',
       );
     } catch {
-      return []; // 目录不存在 → 无会话（成功态空列表，与「读失败」在调用层可区分）
+      return [];
     }
     const metas: SessionMeta[] = [];
     for (const f of files) {
@@ -137,16 +135,14 @@ export class JsonlSessionStore implements SessionStore {
           lastActiveAt: st.mtime.toISOString(),
         });
       } catch {
-        // 个别文件损坏 → 跳过该条，不整体中断
       }
     }
-    return metas.sort((a, b) => b.lastActiveAt.localeCompare(a.lastActiveAt)); // mtime 倒序
+    return metas.sort((a, b) => b.lastActiveAt.localeCompare(a.lastActiveAt));
   }
 
   /**
-   * 按 id 加载历史，并把该会话设为当前活跃会话：
-   * 后续 append() 落到这个会话文件——「加载即切换」，与既有单会话模型 load() 隐含操作
-   * 「当前活跃会话」一致语义的自然延伸。找不到 / 损坏 → null，且不改变原活跃会话（安全降级）。
+   * 加载指定历史并在成功后切换活跃会话，使后续增量继续写入同一文件。
+   * 读取失败不改变原活跃会话。
    */
   async loadById(id: string): Promise<ChatCompletionMessageParam[] | null> {
     const msgs = await this.parseHistoryFile(this.sessionFile(id));
@@ -154,21 +150,22 @@ export class JsonlSessionStore implements SessionStore {
     return msgs;
   }
 
+  /**
+   * 先完成旧文件迁移，再切换到新 id；未命名会话延迟到首次 append 才创建文件，
+   * 具名会话则立即写入一条不参与模型历史的 metadata。
+   */
   async create(name?: string): Promise<SessionHandle> {
-    // 选择新 active id 前先迁移旧 last.jsonl；否则后续首次 list() 可能再次迁移，
-    // 并把 append 静默指回旧会话。
     await this.migrateIfNeeded();
     const id = this.newId();
-    this.activeId = id; // 新建即设为活跃会话：后续 append 落到这个文件（文件在首次 append 时才落盘）
+    this.activeId = id;
     if (name) {
-      // 显式命名：作为首条追加前的种子行，供 list() 懒派生识别（不进消息解析路径）。
       await mkdir(this.dir, { recursive: true });
       await appendFile(this.sessionFile(id), JSON.stringify({ __meta: 'session_name', name }) + '\n', 'utf-8');
     }
     return { id };
   }
 
-  /** 读取显式命名种子行（create(name) 写入的首行 __meta）；无则 null（回退派生名）。 */
+  /** 读取不会进入模型历史的显式名称 metadata；缺失或损坏时交由调用方派生名称。 */
   private async readSessionName(path: string): Promise<string | null> {
     let raw: string;
     try {
@@ -185,22 +182,21 @@ export class JsonlSessionStore implements SessionStore {
           return typeof parsed.name === 'string' ? parsed.name : null;
         }
       } catch {
-        // 忽略解析失败行，继续找 __meta 行
       }
     }
     return null;
   }
 
   /**
-   * 逐行容错读取 JSONL，并丢弃尾部不完整回合；load 与 loadById 共用该恢复语义。
-   * metadata、坏行和半写入尾行不会进入 Session，历史文件本身保持不变。
+   * 逐行容错读取消息，并在内存中移除末尾协议不完整的回合。
+   * metadata、坏行和半写入尾行不会进入 Session；缺失或没有完整用户回合时返回 `null`。
    */
   private async parseHistoryFile(path: string): Promise<ChatCompletionMessageParam[] | null> {
     let raw: string;
     try {
       raw = await readFile(path, 'utf-8');
     } catch {
-      return null; // 文件缺失 → 调用方安全降级
+      return null;
     }
 
     const msgs: ChatCompletionMessageParam[] = [];
@@ -209,24 +205,22 @@ export class JsonlSessionStore implements SessionStore {
       if (trimmed === '') continue;
       try {
         const parsed = JSON.parse(trimmed) as { __meta?: string } | ChatCompletionMessageParam;
-        if (parsed && typeof parsed === 'object' && '__meta' in parsed) continue; // 名字种子行，非消息（不污染解析）
+        if (parsed && typeof parsed === 'object' && '__meta' in parsed) continue;
         msgs.push(parsed as ChatCompletionMessageParam);
       } catch {
-        // 损坏行（含崩溃写到一半的半截尾行）：跳过、不崩。
       }
     }
 
-    if (msgs.length === 0) return null; // 空 / 全损坏 → 当作无会话
+    if (msgs.length === 0) return null;
     const repaired = dropTrailingIncompleteTurn(msgs);
-    // 仅剩 system（无任何完整回合）等价于无可恢复历史。
     if (repaired.every((m) => m.role === 'system')) return null;
     return repaired;
   }
 }
 
 /**
- * 会话名派生（未显式命名时的兜底）：取首条 user 消息内容，确定性截断
- * （不引 LLM 生成标题）。无 user 消息 / 无历史 → 空串。
+ * 从首条用户消息确定性派生展示名，不调用模型，也不修改原始消息。
+ * 没有用户消息时返回空串，由展示层决定兜底文案。
  */
 function deriveName(msgs: ChatCompletionMessageParam[] | null): string {
   if (!msgs) return '';
