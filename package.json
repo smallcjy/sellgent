@@ -1,6 +1,6 @@
 {
   "name": "sellgent",
-  "version": "0.10.0-alpha",
+  "version": "1.0.0",
   "description": "Governed browser agent: sees a page, decides one action, executes it behind a gate, verifies the result.",
   "type": "module",
   "scripts": {
