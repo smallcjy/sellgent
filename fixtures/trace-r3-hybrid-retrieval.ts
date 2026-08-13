@@ -20,6 +20,7 @@ import { migrateJsonlMemoryStore } from '../src/harness/memory/storage/migration
 import { SqliteMemoryStore } from '../src/harness/memory/storage/sqliteMemoryStore.js';
 import { MemoryService } from '../src/harness/memory/memoryService.js';
 import { TemplateStore } from '../src/harness/memory/knowledge/templateStore.js';
+import { fuseProfiledCandidates } from '../src/harness/memory/retrieval/ranking.js';
 
 const r0Dir = resolve(process.cwd(), 'memory', 'r0');
 const scope = { origin: 'https://admin.shopify.com', account: 'agent-dev-001' };
@@ -51,6 +52,18 @@ function request(query: string, account = true): SparseRetrievalRequest {
 
 function query(vector: readonly number[], activeContract = contract): DenseQuery {
   return { contract: activeContract, vector: new Float32Array(vector) };
+}
+
+async function hybrid(
+  store: SqliteMemoryStore,
+  input: SparseRetrievalRequest,
+  dense: DenseQuery,
+) {
+  const [lexical, semantic] = await Promise.all([
+    store.searchSparse(input),
+    store.searchDense(input, dense),
+  ]);
+  return fuseProfiledCandidates(lexical, semantic).slice(0, input.limit);
 }
 
 const provider: DenseEmbeddingProvider = {
@@ -109,7 +122,7 @@ async function main(): Promise<void> {
     const indexed = await store.synchronizeDenseIndex(provider);
     assert(indexed.status === 'ready' && indexed.sources >= 3_000, 'Dense index did not cover the R0 corpus.');
 
-    const semanticOnly = await store.searchHybrid(request('zephyr semantic query'), query([0, 0, 4]));
+    const semanticOnly = await hybrid(store, request('zephyr semantic query'), query([0, 0, 4]));
     const semanticCandidate = semanticOnly.find((candidate) => candidate.unitId === `memory:${semantic.id}`);
     assert(
       semanticCandidate?.denseRank === 1 && semanticCandidate.lexicalRank === undefined,
@@ -133,7 +146,7 @@ async function main(): Promise<void> {
       'MemoryService did not use the ready hybrid retriever for a semantic-only memory.',
     );
 
-    const fused = await store.searchHybrid(request('cobalt lexical'), query([5, 0, 0]));
+    const fused = await hybrid(store, request('cobalt lexical'), query([5, 0, 0]));
     const bridgeCandidate = fused.find((candidate) => candidate.unitId === `memory:${bridge.id}`);
     assert(
       bridgeCandidate?.fusedRank === 1 && bridgeCandidate.lexicalRank !== undefined && bridgeCandidate.denseRank === 1,
@@ -145,37 +158,37 @@ async function main(): Promise<void> {
     const boundedDense = await store.searchDense(boundedRequest, query([0, 0, 4]));
     const preFusionUnion = new Set([...boundedLexical, ...boundedDense].map((candidate) => candidate.unitId));
     assert(preFusionUnion.size > boundedRequest.limit, 'The trace did not create an oversized pre-fusion union.');
-    const boundedHybrid = await store.searchHybrid(boundedRequest, query([0, 0, 4]));
+    const boundedHybrid = await hybrid(store, boundedRequest, query([0, 0, 4]));
     assert(boundedHybrid.length === boundedRequest.limit, 'RRF output exceeded the final candidate limit.');
 
-    const noAccount = await store.searchHybrid(request('zephyr semantic query', false), query([0, 0, 4]));
+    const noAccount = await hybrid(store, request('zephyr semantic query', false), query([0, 0, 4]));
     assert(noAccount.length === 0, 'Dense retrieval leaked an account-scoped strategy without an identified account.');
 
     const mismatchContract: DenseEmbeddingContract = { ...contract, dimensions: 2 };
-    const mismatched = await store.searchHybrid(request('zephyr semantic query'), query([1, 0], mismatchContract));
+    const mismatched = await hybrid(store, request('zephyr semantic query'), query([1, 0], mismatchContract));
     assert(mismatched.length === 0, 'A vector from an incompatible model contract entered dense retrieval.');
 
     const db = new DatabaseSync(databasePath);
     db.prepare('DELETE FROM retrieval_embeddings WHERE unit_id = ?').run(`memory:${semantic.id}`);
     db.close();
-    const damaged = await store.searchHybrid(request('zephyr semantic query'), query([0, 0, 4]));
+    const damaged = await hybrid(store, request('zephyr semantic query'), query([0, 0, 4]));
     assert(damaged.length === 0, 'A partial dense index was used after vector damage.');
 
     const repaired = await store.synchronizeDenseIndex(provider);
     assert(repaired.status === 'ready' && repaired.embedded === 1, 'Dense vector repair did not resume from the missing unit.');
-    const afterRepair = await store.searchHybrid(request('zephyr semantic query'), query([0, 0, 4]));
+    const afterRepair = await hybrid(store, request('zephyr semantic query'), query([0, 0, 4]));
     assert(afterRepair[0]?.unitId === `memory:${semantic.id}`, 'Dense repair changed the semantic top result.');
 
     const corruptDb = new DatabaseSync(databasePath);
     corruptDb.prepare('UPDATE retrieval_embeddings SET vector = ? WHERE unit_id = ?').run(new Uint8Array(12), `memory:${semantic.id}`);
     corruptDb.close();
-    const corrupt = await store.searchHybrid(request('zephyr semantic query'), query([0, 0, 4]));
+    const corrupt = await hybrid(store, request('zephyr semantic query'), query([0, 0, 4]));
     assert(corrupt.length === 0, 'A non-normalized dense vector was used after corruption.');
     const repairedCorruption = await store.synchronizeDenseIndex(provider);
     assert(repairedCorruption.status === 'ready' && repairedCorruption.embedded === 1, 'Dense vector corruption did not trigger a single-unit rebuild.');
 
     const restarted = new SqliteMemoryStore(databasePath);
-    const afterRestart = await restarted.searchHybrid(request('zephyr semantic query'), query([0, 0, 4]));
+    const afterRestart = await hybrid(restarted, request('zephyr semantic query'), query([0, 0, 4]));
     assert(afterRestart.map((candidate) => candidate.unitId).join(',') === afterRepair.map((candidate) => candidate.unitId).join(','), 'Restart changed a healthy hybrid ranking.');
 
     const failingProvider: DenseEmbeddingProvider = {
@@ -189,7 +202,7 @@ async function main(): Promise<void> {
     };
     const failed = await store.synchronizeDenseIndex(failingProvider);
     assert(failed.status === 'error', 'A failed provider call did not leave a diagnosable dense index state.');
-    const fallback = await store.searchHybrid(request('cobalt lexical'), query([5, 0, 0], failingProvider.contract));
+    const fallback = await hybrid(store, request('cobalt lexical'), query([5, 0, 0], failingProvider.contract));
     assert(
       fallback.some((candidate) => candidate.unitId === `memory:${bridge.id}`) && fallback.every((candidate) => candidate.denseRank === undefined),
       'A failed dense provider did not fall back to lexical retrieval only.',

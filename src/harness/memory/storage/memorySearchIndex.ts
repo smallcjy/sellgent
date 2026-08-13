@@ -1,7 +1,6 @@
 import type { DenseEmbeddingProvider } from './retrievalTypes.js';
 import type {
   DenseCandidate,
-  HybridCandidate,
   RerankDiagnostic,
   SparseCandidate,
   SparseRetrievalRequest,
@@ -14,11 +13,7 @@ export interface MemorySearchIndex {
     provider: DenseEmbeddingProvider,
     signal?: AbortSignal,
   ): Promise<{ status: 'ready' | 'error'; sources: number; embedded: number; reused: number }>;
-  searchHybrid(
-    request: SparseRetrievalRequest,
-    dense?: { contract: DenseEmbeddingProvider['contract']; vector: Float32Array },
-  ): Promise<HybridCandidate[]>;
-  searchDense?(
+  searchDense(
     request: SparseRetrievalRequest,
     dense: { contract: DenseEmbeddingProvider['contract']; vector: Float32Array },
   ): Promise<DenseCandidate[]>;

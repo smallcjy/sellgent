@@ -7,7 +7,7 @@ import type { JsonlMigrationResult } from './migrationTypes.js';
 import type { MemoryEntry, MemoryStore, NewMemoryEntry, RouteDetail } from './memoryStore.js';
 import type { MemorySearchIndex } from './memorySearchIndex.js';
 import { normalizeMemoryText } from './storagePolicy.js';
-import type { DenseCandidate, DenseIndexResult, DenseQuery, HybridCandidate, RerankDiagnostic, SparseCandidate, SparseRetrievalKind, SparseRetrievalRequest, SparseRetrievalScope } from './retrievalTypes.js';
+import type { DenseCandidate, DenseIndexResult, DenseQuery, RerankDiagnostic, SparseCandidate, SparseRetrievalKind, SparseRetrievalRequest, SparseRetrievalScope } from './retrievalTypes.js';
 
 const DEFAULT_RECALL_LIMIT = 8;
 
@@ -19,7 +19,6 @@ const SPARSE_RETRIEVAL_CONFIG_HASH = createHash('sha256')
 const DENSE_RETRIEVAL_COMPONENT = 'dense-retrieval';
 const DENSE_RETRIEVAL_VERSION = 'dense-exact-cosine-rrf-v1';
 const DENSE_INDEX_BATCH_SIZE = 20;
-const RRF_K = 60;
 
 type SparseScopeKind = 'global' | 'origin' | 'account';
 
@@ -420,31 +419,6 @@ export class SqliteMemoryStore implements MemoryStore, MemorySearchIndex {
       this.writeDenseIndexState(contract, sourceDigest, 'ready', null);
     });
     return { status: 'ready', modelId, sources: sources.length, embedded, reused };
-  }
-
-  /**
-   * Fuse scoped BM25 and scoped exact-cosine candidates with reciprocal-rank
-   * fusion. If dense vectors are absent, incomplete, invalid, or mismatched,
-   * this returns lexical candidates only — no recency fallback and no leak.
-   */
-  async searchHybrid(
-    request: SparseRetrievalRequest,
-    dense?: DenseQuery,
-  ): Promise<HybridCandidate[]> {
-    const lexical = await this.searchSparse(request);
-    if (!dense) return fuseCandidates(lexical, []).slice(0, request.limit);
-
-    let denseCandidates: DenseCandidate[] = [];
-    try {
-      denseCandidates = this.searchDenseCandidates(request, dense);
-    } catch {
-      // The lexical result is already safe and useful. A malformed optional
-      // vector must not turn a read-only browser task into an error.
-    }
-    // Each channel independently obeys request.limit, but their union can be
-    // almost twice as large. The caller's limit is a final candidate contract,
-    // not a per-channel hint, so enforce it after RRF has established rank.
-    return fuseCandidates(lexical, denseCandidates).slice(0, request.limit);
   }
 
   /** Scoped exact-cosine retrieval for evaluation and type-policy composition. */
@@ -1475,41 +1449,6 @@ function dotProduct(left: Float32Array, right: Float32Array): number {
   let score = 0;
   for (let index = 0; index < left.length; index++) score += left[index]! * right[index]!;
   return score;
-}
-
-function fuseCandidates(lexical: readonly SparseCandidate[], dense: readonly DenseCandidate[]): HybridCandidate[] {
-  const fused = new Map<string, HybridCandidate>();
-  for (const candidate of lexical) {
-    fused.set(candidate.unitId, {
-      ...candidate,
-      fusedRank: 0,
-      rrfScore: 1 / (RRF_K + candidate.lexicalRank),
-    });
-  }
-  for (const candidate of dense) {
-    const previous = fused.get(candidate.unitId);
-    if (previous) {
-      previous.denseRank = candidate.denseRank;
-      previous.denseScore = candidate.denseScore;
-      previous.rrfScore += 1 / (RRF_K + candidate.denseRank);
-      continue;
-    }
-    fused.set(candidate.unitId, {
-      ...candidate,
-      fusedRank: 0,
-      rrfScore: 1 / (RRF_K + candidate.denseRank),
-    });
-  }
-  return [...fused.values()]
-    .sort((left, right) => {
-      const score = right.rrfScore - left.rrfScore;
-      if (score !== 0) return score;
-      const bestRank = Math.min(left.lexicalRank ?? Infinity, left.denseRank ?? Infinity) -
-        Math.min(right.lexicalRank ?? Infinity, right.denseRank ?? Infinity);
-      if (bestRank !== 0) return bestRank;
-      return left.unitId.localeCompare(right.unitId);
-    })
-    .map((candidate, index) => ({ ...candidate, fusedRank: index + 1 }));
 }
 
 function sparseHeadingPath(raw: string): string[] {

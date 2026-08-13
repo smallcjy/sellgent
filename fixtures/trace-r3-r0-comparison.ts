@@ -19,6 +19,7 @@ import {
   type SparseRetrievalRequest,
 } from '../src/harness/memory/storage/retrievalTypes.js';
 import { SqliteMemoryStore } from '../src/harness/memory/storage/sqliteMemoryStore.js';
+import { fuseProfiledCandidates } from '../src/harness/memory/retrieval/ranking.js';
 import { TemplateStore } from '../src/harness/memory/knowledge/templateStore.js';
 import { checkLandmarks } from '../src/harness/memory/retrieval/landmark.js';
 import type { MemoryEntry } from '../src/harness/memory/storage/memoryStore.js';
@@ -175,7 +176,11 @@ async function candidatesFor(
     const input = request(queryText, query.scope, kind, limits[kind]);
     if (mode === 'bm25') return store.searchSparse(input);
     if (mode === 'dense') return store.searchDense(input, { contract, vector });
-    return store.searchHybrid(input, { contract, vector });
+    const [lexical, semantic] = await Promise.all([
+      store.searchSparse(input),
+      store.searchDense(input, { contract, vector }),
+    ]);
+    return fuseProfiledCandidates(lexical, semantic).slice(0, input.limit);
   }))).flat();
 }
 

@@ -17,6 +17,7 @@ import {
 } from '../src/harness/memory/storage/retrievalTypes.js';
 import { migrateJsonlMemoryStore } from '../src/harness/memory/storage/migration.js';
 import { SqliteMemoryStore } from '../src/harness/memory/storage/sqliteMemoryStore.js';
+import { fuseProfiledCandidates } from '../src/harness/memory/retrieval/ranking.js';
 import { TemplateStore } from '../src/harness/memory/knowledge/templateStore.js';
 
 const r0Dir = resolve(process.cwd(), 'memory', 'r0');
@@ -85,7 +86,12 @@ async function main(): Promise<void> {
     const productTask = manifest.queries.find((item) => item.id === 'r0-real-products-index-01');
     assert(productTask, 'R0 Products query is missing from the manifest.');
     const queryVector = await embedding.embedQuery(productTask.query);
-    const candidates = await store.searchHybrid(request(productTask), { contract: embedding.contract, vector: queryVector });
+    const input = request(productTask);
+    const [lexical, semantic] = await Promise.all([
+      store.searchSparse(input),
+      store.searchDense(input, { contract: embedding.contract, vector: queryVector }),
+    ]);
+    const candidates = fuseProfiledCandidates(lexical, semantic).slice(0, input.limit);
     assert(
       candidates.some((candidate) => candidate.unitId === `memory:${productTask.expectedEvidenceIds.memory[0]}`),
       'The live hybrid path lost the Products task evidence.',

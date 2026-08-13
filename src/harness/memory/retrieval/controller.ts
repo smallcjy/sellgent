@@ -1,7 +1,5 @@
-import { randomUUID } from 'node:crypto';
 import type { LlmClient, RerankProvider } from '../../../runtime/llm/client.js';
-import type { EvidencePack, RetrievalOutcomeStatus } from './evidencePack.js';
-import { debugLog } from '../../../runtime/logging/debug.js';
+import type { EvidencePack } from './evidencePack.js';
 import type { MemoryEntry, MemoryStore } from '../storage/memoryStore.js';
 import type { MemorySearchIndex } from '../storage/memorySearchIndex.js';
 import type {
@@ -14,8 +12,6 @@ import type { PageMemoryContext } from '../pageContext.js';
 import {
   candidateStageCounts,
   candidateDiagnostic,
-  evidenceIdForCandidate,
-  fusedOrder,
   fuseProfiledCandidates,
   rankScores,
   selectTypedCandidates,
@@ -25,10 +21,8 @@ import {
   type RetrievalCandidate,
 } from './ranking.js';
 import {
-  EVIDENCE_JUDGE_SYSTEM,
   MAX_CONTROLLER_EVIDENCE_PER_INTENT,
   MAX_CONTROLLER_ROUNDS,
-  RETRIEVAL_PLANNER_SYSTEM,
   addExplicitNegationConflicts,
   controllerEvidenceForJudge,
   diagnosticQueries,
@@ -50,11 +44,14 @@ import {
   type EvidenceAssessment,
   type RetrievalAttributionTrace,
   type RetrievalControllerDiagnostic,
-  type RetrievalEvidenceAttribution,
   type RetrievalPlan,
-  type RetrievalStageName,
   type RetrievalStageSpan,
 } from './protocol.js';
+import { EVIDENCE_JUDGE_SYSTEM, RETRIEVAL_PLANNER_SYSTEM } from './prompt.js';
+import {
+  RetrievalAttribution,
+  type AttributionContext,
+} from './attribution.js';
 import {
   buildEvidencePack,
   emptyEvidencePack,
@@ -91,12 +88,6 @@ export interface TypedRetrieval {
   route?: MemoryEntry;
 }
 
-interface AttributionContext {
-  trace: RetrievalAttributionTrace;
-  round: 1 | 2;
-  intentId: string;
-}
-
 export interface RetrievalControllerResult {
   pack: EvidencePack;
   knowledgeNames: string[];
@@ -118,24 +109,25 @@ export class RetrievalController {
   private denseIndexState: 'idle' | 'building' | 'ready' | 'error' = 'idle';
   /** Bounded per-process cache: query hash + safe scope fingerprint + source hashes. */
   private readonly rerankCache = new Map<string, RerankCacheEntry>();
-  /** Bounded live attribution traces; bodies and raw queries never enter them. */
-  private readonly attribution = new Map<string, RetrievalAttributionTrace>();
+  private readonly attribution: RetrievalAttribution;
 
   constructor(
     private readonly deps: RetrievalControllerDeps,
     private readonly onRouteCandidate: (candidate: CachedRouteCandidate) => void,
-  ) {}
+  ) {
+    this.attribution = new RetrievalAttribution(deps.onRetrievalAttribution);
+  }
 
   async retrieveEvidence(
     query: string,
     task: string,
     signal?: AbortSignal,
   ): Promise<RetrievalControllerResult> {
-    const trace = this.beginAttribution(query);
+    const trace = this.attribution.begin(query);
     const url = await this.deps.pageContext.currentUrl(signal);
     const origin = originOf(url);
     if (!origin) {
-      this.finishAttribution(trace, 'no_reliable_evidence', 1, 'origin_unavailable');
+      this.attribution.finish(trace, 'no_reliable_evidence', 1, 'origin_unavailable');
       return {
         pack: emptyEvidencePack(trace.retrievalRunId),
         knowledgeNames: [],
@@ -147,7 +139,7 @@ export class RetrievalController {
     const plannerRetriesBefore = providerRetryCount(this.deps.llm);
     const planned = await this.planRetrieval(query, signal);
     const plan = planned.plan;
-    this.addStage(trace, 'planner', plannerStarted, planned.fallbackReason ? 'fallback' : 'ok', {
+    this.attribution.addStage(trace, 'planner', plannerStarted, planned.fallbackReason ? 'fallback' : 'ok', {
       providerRetries: providerRetryCount(this.deps.llm) - plannerRetriesBefore,
       ...(planned.fallbackReason ? { fallbackReason: planned.fallbackReason } : {}),
     });
@@ -157,12 +149,12 @@ export class RetrievalController {
     const firstJudgeRetriesBefore = providerRetryCount(this.deps.llm);
     const firstJudged = await this.assessEvidence(query, plan, firstEvidence, true, signal);
     const firstAssessment = firstJudged.assessment;
-    this.addStage(trace, 'evidence_judge', firstJudgeStarted, firstJudged.fallbackReason ? 'fallback' : 'ok', {
+    this.attribution.addStage(trace, 'evidence_judge', firstJudgeStarted, firstJudged.fallbackReason ? 'fallback' : 'ok', {
       round: 1,
       providerRetries: providerRetryCount(this.deps.llm) - firstJudgeRetriesBefore,
       ...(firstJudged.fallbackReason ? { fallbackReason: firstJudged.fallbackReason } : {}),
     });
-    this.addStage(trace, 'round_wall', firstRoundStarted, 'ok', { round: 1 });
+    this.attribution.addStage(trace, 'round_wall', firstRoundStarted, 'ok', { round: 1 });
     const diagnostics: ControllerRoundDiagnostic[] = [{
       round: 1,
       queries: diagnosticQueries(plan),
@@ -196,12 +188,12 @@ export class RetrievalController {
       const secondJudgeRetriesBefore = providerRetryCount(this.deps.llm);
       const secondJudged = await this.assessEvidence(query, plan, finalEvidence, false, signal);
       finalAssessment = secondJudged.assessment;
-      this.addStage(trace, 'evidence_judge', secondJudgeStarted, secondJudged.fallbackReason ? 'fallback' : 'ok', {
+      this.attribution.addStage(trace, 'evidence_judge', secondJudgeStarted, secondJudged.fallbackReason ? 'fallback' : 'ok', {
         round: 2,
         providerRetries: providerRetryCount(this.deps.llm) - secondJudgeRetriesBefore,
         ...(secondJudged.fallbackReason ? { fallbackReason: secondJudged.fallbackReason } : {}),
       });
-      this.addStage(trace, 'round_wall', secondRoundStarted, 'ok', { round: 2 });
+      this.attribution.addStage(trace, 'round_wall', secondRoundStarted, 'ok', { round: 2 });
       diagnostics.push({
         round: 2,
         queries: diagnosticQueries(retryPlan),
@@ -236,8 +228,8 @@ export class RetrievalController {
       retry: { attempted: retryAttempted, reason: retryReason || 'no materially different retry was proposed' },
       finalStatus: status,
     };
-    this.markReturned(trace, pack);
-    this.finishAttribution(
+    this.attribution.markReturned(trace, pack);
+    this.attribution.finish(
       trace,
       status,
       rounds,
@@ -289,7 +281,7 @@ export class RetrievalController {
       const materializationStarted = Date.now();
       const knowledge = await this.materializeKnowledgeChunks(retrieved.knowledge);
       if (trace) {
-        this.addStage(
+        this.attribution.addStage(
           trace,
           'knowledge_materialization',
           materializationStarted,
@@ -402,7 +394,7 @@ export class RetrievalController {
       ranked.status === 'reranker_unavailable',
     );
     this.recordTypedRerankDiagnostic(query, candidates, decisions, ranked, retrievalDurationMs);
-    if (attribution) this.recordCandidates(attribution, candidates, decisions, ranked);
+    if (attribution) this.attribution.recordCandidates(attribution, candidates, decisions, ranked);
 
     const selected = decisions.filter((item) => item.decision === 'selected').map((item) => item.candidate);
     const site = selected.flatMap((candidate) => candidate.kind === 'site_knowledge' && candidate.memory ? [candidate.memory] : []);
@@ -420,7 +412,7 @@ export class RetrievalController {
     const provider = this.deps.embedding;
     if (this.denseIndexState !== 'ready' || !provider || !this.deps.searchIndex) {
       if (attribution && provider) {
-        this.addStage(attribution.trace, 'query_embedding', Date.now(), 'fallback', {
+        this.attribution.addStage(attribution.trace, 'query_embedding', Date.now(), 'fallback', {
           round: attribution.round,
           intentId: attribution.intentId,
           fallbackReason: this.denseIndexState === 'error'
@@ -435,14 +427,14 @@ export class RetrievalController {
     try {
       const vector = await provider.embedQuery(query, signal);
       if (!vector) throw new Error('Embedding query response was invalid.');
-      this.addStage(attribution?.trace, 'query_embedding', startedAt, 'ok', {
+      this.attribution.addStage(attribution?.trace, 'query_embedding', startedAt, 'ok', {
         round: attribution?.round,
         intentId: attribution?.intentId,
         providerRetries: Math.max(0, providerRetryCount(provider) - retriesBefore),
       });
       return { contract: provider.contract, vector };
     } catch {
-      this.addStage(attribution?.trace, 'query_embedding', startedAt, 'fallback', {
+      this.attribution.addStage(attribution?.trace, 'query_embedding', startedAt, 'fallback', {
         round: attribution?.round,
         intentId: attribution?.intentId,
         providerRetries: Math.max(0, providerRetryCount(provider) - retriesBefore),
@@ -463,33 +455,22 @@ export class RetrievalController {
     if (!dense) {
       const startedAt = Date.now();
       const result = await searchIndex.searchSparse(request);
-      this.addStage(attribution?.trace, 'scoped_sparse_retrieval', startedAt, result.length > 0 ? 'ok' : 'empty', {
+      this.attribution.addStage(attribution?.trace, 'scoped_sparse_retrieval', startedAt, result.length > 0 ? 'ok' : 'empty', {
         round: attribution?.round,
         intentId: attribution?.intentId,
-      });
-      return result;
-    }
-    const denseSearch = searchIndex.searchDense?.bind(searchIndex);
-    if (!denseSearch) {
-      const startedAt = Date.now();
-      const result = await searchIndex.searchHybrid(request, dense);
-      this.addStage(attribution?.trace, 'scoped_sparse_retrieval', startedAt, result.length > 0 ? 'ok' : 'empty', {
-        round: attribution?.round,
-        intentId: attribution?.intentId,
-        fallbackReason: 'combined_hybrid_store_timing',
       });
       return result;
     }
     const sparseStarted = Date.now();
     const sparsePromise = searchIndex.searchSparse(request).then((result) => {
-      this.addStage(attribution?.trace, 'scoped_sparse_retrieval', sparseStarted, result.length > 0 ? 'ok' : 'empty', {
+      this.attribution.addStage(attribution?.trace, 'scoped_sparse_retrieval', sparseStarted, result.length > 0 ? 'ok' : 'empty', {
         round: attribution?.round, intentId: attribution?.intentId,
       });
       return result;
     });
     const denseStarted = Date.now();
-    const densePromise = denseSearch(request, dense).then((result) => {
-      this.addStage(attribution?.trace, 'scoped_dense_retrieval', denseStarted, result.length > 0 ? 'ok' : 'fallback', {
+    const densePromise = searchIndex.searchDense(request, dense).then((result) => {
+      this.attribution.addStage(attribution?.trace, 'scoped_dense_retrieval', denseStarted, result.length > 0 ? 'ok' : 'fallback', {
         round: attribution?.round,
         intentId: attribution?.intentId,
         ...(result.length === 0 ? { fallbackReason: 'dense_empty_or_invalid_index_bm25_continues' } : {}),
@@ -499,7 +480,7 @@ export class RetrievalController {
     const [lexical, semantic] = await Promise.all([sparsePromise, densePromise]);
     const rrfStarted = Date.now();
     const fused = fuseProfiledCandidates(lexical, semantic).slice(0, request.limit);
-    this.addStage(attribution?.trace, 'rrf', rrfStarted, fused.length > 0 ? 'ok' : 'empty', {
+    this.attribution.addStage(attribution?.trace, 'rrf', rrfStarted, fused.length > 0 ? 'ok' : 'empty', {
       round: attribution?.round, intentId: attribution?.intentId,
     });
     return fused;
@@ -516,7 +497,7 @@ export class RetrievalController {
     const reranker = this.deps.reranker;
     const policy = this.deps.rerankPolicy;
     if (!reranker || !policy) {
-      this.addStage(attribution?.trace, 'rerank', Date.now(), 'fallback', {
+      this.attribution.addStage(attribution?.trace, 'rerank', Date.now(), 'fallback', {
         round: attribution?.round,
         intentId: attribution?.intentId,
         fallbackReason: 'reranker_not_configured_bm25_order',
@@ -535,7 +516,7 @@ export class RetrievalController {
     }));
     const cached = this.rerankCache.get(cacheKey);
     if (cached) {
-      this.addStage(attribution?.trace, 'rerank', Date.now(), 'cache_hit', {
+      this.attribution.addStage(attribution?.trace, 'rerank', Date.now(), 'cache_hit', {
         round: attribution?.round, intentId: attribution?.intentId, cacheHit: true,
       });
       return { status: cached.status, scores: cached.scores, cacheHit: true, rerankDurationMs: 0 };
@@ -546,7 +527,7 @@ export class RetrievalController {
     if (candidates.length === 0) {
       const entry: RerankCacheEntry = { status: 'empty', scores: new Map() };
       this.rememberRerank(cacheKey, entry);
-      this.addStage(attribution?.trace, 'rerank', startedAt, 'empty', {
+      this.attribution.addStage(attribution?.trace, 'rerank', startedAt, 'empty', {
         round: attribution?.round, intentId: attribution?.intentId,
       });
       return { status: entry.status, scores: entry.scores, cacheHit: false, rerankDurationMs: Date.now() - startedAt };
@@ -571,7 +552,7 @@ export class RetrievalController {
         scores,
       };
       this.rememberRerank(cacheKey, entry);
-      this.addStage(attribution?.trace, 'rerank', startedAt, status === 'selected' ? 'ok' : 'empty', {
+      this.attribution.addStage(attribution?.trace, 'rerank', startedAt, status === 'selected' ? 'ok' : 'empty', {
         round: attribution?.round,
         intentId: attribution?.intentId,
         providerRetries: Math.max(0, providerRetryCount(reranker) - retriesBefore),
@@ -580,7 +561,7 @@ export class RetrievalController {
     } catch {
       const entry: RerankCacheEntry = { status: 'reranker_unavailable', scores: new Map() };
       this.rememberRerank(cacheKey, entry);
-      this.addStage(attribution?.trace, 'rerank', startedAt, 'fallback', {
+      this.attribution.addStage(attribution?.trace, 'rerank', startedAt, 'fallback', {
         round: attribution?.round,
         intentId: attribution?.intentId,
         providerRetries: Math.max(0, providerRetryCount(reranker) - retriesBefore),
@@ -630,132 +611,13 @@ export class RetrievalController {
     });
   }
 
-  private beginAttribution(query: string): RetrievalAttributionTrace {
-    const trace: RetrievalAttributionTrace = {
-      retrievalRunId: randomUUID(),
-      queryHash: sha256(query),
-      startedAt: new Date().toISOString(),
-      durationMs: 0,
-      criticalPathMs: 0,
-      unattributedMs: 0,
-      rounds: 1,
-      status: 'running',
-      abstained: false,
-      stages: [],
-      evidence: [],
-    };
-    this.attribution.set(trace.retrievalRunId, trace);
-    while (this.attribution.size > 64) this.attribution.delete(this.attribution.keys().next().value!);
-    this.emitAttribution(trace);
-    return trace;
-  }
-
-  private addStage(
-    trace: RetrievalAttributionTrace | undefined,
-    stage: RetrievalStageName,
-    startedAt: number,
-    status: RetrievalStageSpan['status'],
-    details: Partial<Pick<RetrievalStageSpan, 'round' | 'intentId' | 'providerRetries' | 'cacheHit' | 'fallbackReason'>> = {},
-  ): void {
-    if (!trace) return;
-    trace.stages.push({
-      stage,
-      startedAt: new Date(startedAt).toISOString(),
-      durationMs: Math.max(0, Date.now() - startedAt),
-      status,
-      providerRetries: details.providerRetries ?? 0,
-      cacheHit: details.cacheHit ?? false,
-      ...(details.round !== undefined ? { round: details.round } : {}),
-      ...(details.intentId ? { intentId: details.intentId } : {}),
-      ...(details.fallbackReason ? { fallbackReason: details.fallbackReason } : {}),
-    });
-  }
-
-  private recordCandidates(
-    context: AttributionContext,
-    candidates: readonly RetrievalCandidate[],
-    decisions: readonly CandidateDecision[],
-    ranked: RankedCandidates,
-  ): void {
-    const decisionsById = new Map(decisions.map((item) => [item.candidate.unitId, item]));
-    for (const candidate of candidates) {
-      const decision = decisionsById.get(candidate.unitId);
-      const reranked = ranked.scores.get(candidate.unitId);
-      const evidenceId = evidenceIdForCandidate(candidate);
-      const existing = context.trace.evidence.find((item) => (
-        item.evidenceId === evidenceId && item.retrievalRound === context.round
-      ));
-      const value: RetrievalEvidenceAttribution = {
-        evidenceId,
-        kind: candidate.kind,
-        retrievalRound: context.round,
-        candidateRank: fusedOrder(candidate),
-        ...(reranked ? { rerankRank: reranked.rank, rerankScore: reranked.score } : {}),
-        returned: existing?.returned ?? false,
-        injected: existing?.injected ?? false,
-        used: existing?.used ?? false,
-        abstained: existing?.abstained ?? false,
-        ...(decision?.reason === 'reranker_unavailable'
-          ? { fallbackReason: 'reranker_unavailable_no_memory_injection' }
-          : {}),
-      };
-      if (existing) Object.assign(existing, value);
-      else context.trace.evidence.push(value);
-    }
-  }
-
-  private markReturned(trace: RetrievalAttributionTrace, pack: EvidencePack): void {
-    const returned = new Set([
-      ...pack.items.flatMap((item) => item.sourceEvidenceIds),
-      ...(pack.routeCandidate ? [pack.routeCandidate.evidenceId] : []),
-    ]);
-    for (const item of trace.evidence) item.returned = returned.has(item.evidenceId);
-  }
-
-  private finishAttribution(
-    trace: RetrievalAttributionTrace,
-    status: RetrievalOutcomeStatus,
-    rounds: 1 | 2,
-    fallbackReason?: string,
-  ): void {
-    trace.status = status;
-    trace.rounds = rounds;
-    trace.abstained = status === 'no_reliable_evidence';
-    if (fallbackReason) trace.fallbackReason = fallbackReason;
-    for (const item of trace.evidence) item.abstained = trace.abstained && !item.returned;
-    this.refreshAttributionTiming(trace);
-    this.emitAttribution(trace);
-  }
-
-  private refreshAttributionTiming(trace: RetrievalAttributionTrace): void {
-    trace.durationMs = Math.max(0, Date.now() - Date.parse(trace.startedAt));
-    trace.criticalPathMs = trace.stages
-      .filter((stage) => stage.stage === 'planner' || stage.stage === 'round_wall' || stage.stage === 'route_validation')
-      .reduce((sum, stage) => sum + stage.durationMs, 0);
-    trace.unattributedMs = Math.max(0, trace.durationMs - trace.criticalPathMs);
-  }
-
   /** Kernel advances only evidence that actually crossed assembly/utilization. */
   recordEvidenceLifecycle(
     retrievalRunId: string,
     phase: 'injected' | 'used',
     evidenceIds: readonly string[],
   ): void {
-    const trace = this.attribution.get(retrievalRunId);
-    if (!trace || evidenceIds.length === 0) return;
-    const ids = new Set(evidenceIds);
-    for (const item of trace.evidence) {
-      if (!ids.has(item.evidenceId)) continue;
-      if (phase === 'injected') item.injected = true;
-      if (phase === 'used' && item.injected) item.used = true;
-    }
-    this.emitAttribution(trace);
-  }
-
-  private emitAttribution(trace: RetrievalAttributionTrace): void {
-    const snapshot = structuredClone(trace);
-    this.deps.onRetrievalAttribution?.(snapshot);
-    debugLog(`[retrieval-attribution] ${JSON.stringify(snapshot)}`);
+    this.attribution.recordEvidenceLifecycle(retrievalRunId, phase, evidenceIds);
   }
 
   private async materializeKnowledgeChunks(
@@ -790,14 +652,7 @@ export class RetrievalController {
     status: RetrievalStageSpan['status'],
     fallbackReason?: string,
   ): void {
-    const trace = retrievalRunId ? this.attribution.get(retrievalRunId) : undefined;
-    this.addStage(trace, 'route_validation', startedAt, status, {
-      ...(fallbackReason ? { fallbackReason } : {}),
-    });
-    if (trace) {
-      this.refreshAttributionTiming(trace);
-      this.emitAttribution(trace);
-    }
+    this.attribution.recordRouteValidation(retrievalRunId, startedAt, status, fallbackReason);
   }
 }
 
