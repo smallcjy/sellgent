@@ -140,20 +140,15 @@ export class RawInput {
           // 收尾时保留当前已输入内容的框，光标移到框底之下另起一行。
           return finish({ kind: 'interrupt' });
         }
-        // Enter submits; Shift+Enter inserts a newline. The two are separable
-        // because they arrive as different bytes: Enter is CR (\r → 'return'),
-        // Shift+Enter is LF (\n → 'enter'). Ctrl+J sends the same LF, so it
-        // works as a newline too — that is a consequence of the encoding, not a
-        // second binding, and cannot be told apart here.
+        // Enter 为 CR/return，用于提交；Shift+Enter 为 LF/enter，用于换行。Ctrl+J 也发送
+        // LF，因此在此无法与 Shift+Enter 区分，会得到相同换行行为。
         if (k === 'enter') {
           state = insert(state, '\n');
           draw();
           return;
         }
         if (k === 'return') {
-          // Empty Enter: ignore — don't commit the box, don't draw a new one.
-          // Before this guard, each empty Enter would leave a blank box on screen
-          // and immediately draw another one below it.
+          // 空 Enter 不提交也不重画，避免在终端留下连续空输入框。
           if (state.buffer === '') return;
           finish({ kind: 'line', value: state.buffer });
           return;
@@ -180,8 +175,7 @@ export class RawInput {
         } else if (k === 'end') {
           state = end(state);
         } else if (k === 'up') {
-          // In a multi-row buffer navigate between rows first; fall through to
-          // history only when already on the first row.
+          // 多行输入中优先在可视行间移动；已位于首行时才进入历史导航。
           const tw = Math.max(1, boxDims(stdout.columns ?? 80).innerWidth - 2);
           const moved = moveUp(state, tw);
           state = moved !== null ? moved : setLine(history.prev(state.buffer));

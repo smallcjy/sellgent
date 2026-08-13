@@ -3,27 +3,13 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 
 /**
- * Find the browser CLI binary.
- *
- * The published build carries everything the
- * fork was maintained for — profile reuse, CDP attach to a running Chrome,
- * snapshot refs, structural diffing — so the submodule, the three build
- * scripts, and the 104 MB binary at the repo root all stopped paying for
- * themselves. What remains is finding whatever is installed.
- *
- * Resolution order, most explicit first:
- *   1. BROWSER_CLI_PATH — an operator pinning an exact build.
- *   2. The npm global prefix's bundled platform binary, invoked directly.
- *   3. The bare command name, resolved via PATH.
- *
- * Step 2 matters on Windows: the global install is a `.cmd` shim, and spawning
- * a shim without a shell does not work. We spawn without a shell on purpose,
- * so the real `.exe` has to be located instead.
+ * 按“显式优先”解析浏览器 CLI：BROWSER_CLI_PATH、npm 全局包内的平台二进制、PATH。
+ * Windows 的全局入口是 .cmd shim，而 Channel 刻意禁用 shell，因此必须直接定位 .exe。
  */
 
 export interface BrowserBinary {
   path: string;
-  /** How it was found. Shown at startup so a wrong build is visible. */
+  /** 解析来源；启动时展示，便于识别误用的构建。 */
   source: 'env' | 'npm-global' | 'path';
 }
 
@@ -47,10 +33,7 @@ export function resolveBrowserBinary(): BrowserBinary {
 }
 
 /**
- * Look for the platform binary inside the globally installed package.
- *
- * The package ships one executable per platform under `bin/`, named for the
- * platform-arch pair. Finding it lets us skip the shell shim entirely.
+ * 在全局 npm 包的 bin 目录内定位 platform-arch 对应的真实可执行文件，绕过 shell shim。
  */
 function findNpmGlobalBinary(): string | null {
   const prefix = npmGlobalPrefix();
@@ -66,13 +49,9 @@ function findNpmGlobalBinary(): string | null {
 }
 
 function npmGlobalPrefix(): string | null {
-  // Reading the prefix from npm is slower than guessing at paths, but it is
-  // correct across nvm, Volta, and a hand-set prefix. It runs once at startup.
-  // A shell is required here: npm is a `.cmd` shim on Windows, and Node refuses
-  // to spawn `.cmd` without one. The command is a fixed literal with nothing
-  // interpolated, so the shell adds no injection surface. `execSync` rather than
-  // `execFileSync` + `shell: true` because the latter warns (DEP0190) about
-  // passing an args array to a shell — cosmetic, but it printed every startup.
+  // 通过 npm 查询 prefix 可兼容 nvm、Volta 和自定义 prefix，且只在启动时执行一次。
+  // Windows 上 npm 本身是 .cmd，必须经 shell 启动；命令是无插值的固定字面量，
+  // 不引入用户输入形成的注入面。使用 execSync 也可避免 execFileSync 的 DEP0190 警告。
   try {
     const prefix = execSync('npm prefix --global', {
       encoding: 'utf-8',

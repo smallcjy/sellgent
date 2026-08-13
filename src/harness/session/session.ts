@@ -46,7 +46,7 @@ export { dropTrailingIncompleteTurn } from './historyRepair.js';
 export class Session {
   private full: ChatCompletionMessageParam[] = [];
   private readonly systemPrompt: string;
-  /** True only for a transcript loaded from disk into a new CLI process. */
+  /** 仅当历史由新 CLI 进程从磁盘恢复时为 true。 */
   private readonly restored: boolean;
   /** 落盘游标：full 中已落盘的消息数；append 之后前移。 */
   private persistedCount = 0;
@@ -99,8 +99,6 @@ export class Session {
     return new Session(systemPrompt, messages);
   }
 
-  // ── 以下方法维持不变，供循环使用 ──
-
   addUser(content: string): void {
     this.full.push({ role: 'user', content });
   }
@@ -116,11 +114,10 @@ export class Session {
   }
 
   /**
-   * Close any tool calls an unexpected turn exit left open.
+   * 为异常退出时悬空的 tool call 补齐失败结果。
    *
-   * The chat API rejects a transcript with even one unanswered tool call, so
-   * recording the failure is what lets the next user message recover instead
-   * of repeatedly failing before the model can see it.
+   * Chat API 会拒绝包含未回答 tool call 的整段历史。把失败写入历史后，下一轮
+   * 才能让模型看到异常并恢复，而不是在请求到达模型前反复被协议校验拒绝。
    */
   completePendingToolCalls(content: string): number {
     const answered = new Set<string>();
@@ -190,9 +187,8 @@ export class Session {
   }
 
   /**
-   * Assemble the complete model request under one budget. Runtime context and
-   * tool schemas are inputs here, so the kernel cannot append uncharged text
-   * after history trimming.
+   * 在同一预算内组装完整模型请求。运行时上下文和工具 schema 必须在此参与计费，
+   * 防止 Kernel 在历史裁剪后追加未计入预算的内容。
    */
   packForLlm(opts: ViewOptions, runtime: LlmRuntimeContext): PackedLlmView {
     return packLlmView({

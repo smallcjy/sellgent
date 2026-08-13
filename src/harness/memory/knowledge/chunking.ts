@@ -4,8 +4,8 @@ import remarkGfm from 'remark-gfm';
 import type { KnowledgeDoc } from './documentParser.js';
 
 /**
- * R2's semantic-chunk contract. `body` is source Markdown only; `indexText`
- * adds deterministic context solely for sparse/dense retrieval.
+ * 知识语义分块契约：body 只能包含源 Markdown；indexText 可加入确定性上下文，
+ * 但仅供 sparse/dense 检索使用。
  */
 export interface KnowledgeChunkDraft {
   body: string;
@@ -16,7 +16,7 @@ export interface KnowledgeChunkDraft {
   estimatedTokens: number;
 }
 
-/** Initial, versioned chunking limits. They intentionally favour whole rules. */
+/** 带版本含义的分块限制，优先保证一条规则完整保留。 */
 export const KNOWLEDGE_CHUNK_TARGET_TOKENS = 500;
 export const KNOWLEDGE_CHUNK_HARD_MAX_TOKENS = 640;
 export const KNOWLEDGE_CHUNK_OVERLAP_TOKENS = 64;
@@ -24,9 +24,8 @@ export const KNOWLEDGE_CONTEXT_PREFIX_TOKENS = 96;
 export const KNOWLEDGE_ADJACENT_CONTEXT_TOKENS = 80;
 
 /**
- * Convert one source document into retrieval-ready chunks without changing its
- * Markdown. The AST supplies only structural boundaries and source offsets;
- * every `body` is sliced from the user's original file.
+ * 在不改写 Markdown 的前提下生成可检索分块。AST 只提供结构边界与源偏移，
+ * 每个 body 都直接切自用户原文件。
  */
 export function chunkKnowledgeDocument(doc: KnowledgeDoc): KnowledgeChunkDraft[] {
   const sections = markdownSections(doc.body);
@@ -44,10 +43,8 @@ export function chunkKnowledgeDocument(doc: KnowledgeDoc): KnowledgeChunkDraft[]
 }
 
 /**
- * A conservative, deterministic multilingual token estimate for chunking.
- * It deliberately does not bind chunk boundaries to a future embedding model's
- * tokenizer, while avoiding the current English-oriented chars/4 estimate for
- * Chinese source documents.
+ * 保守且确定性的多语言 token 估算。分块边界不绑定某个 embedding 模型 tokenizer，
+ * 同时避免对中文沿用偏向英文的 chars/4 估算。
  */
 export function estimateKnowledgeTokens(text: string): number {
   let cjk = 0;
@@ -116,15 +113,12 @@ function markdownSections(markdown: string): MarkdownSection[] {
     current.blocks.push(...semanticBlocks(markdown, node));
   }
 
-  // A parent heading followed immediately by child headings contributes its
-  // title to their paths, but is not itself an empty retrieval result.
+  // 只有子标题而无正文的父标题参与 heading path，但自身不生成空检索结果。
   return sections.filter((section) => section.blocks.some((block) => block.trim().length > 0));
 }
 
 function semanticBlocks(markdown: string, node: MarkdownNode): string[] {
-  // A list is the one block type whose children are independently meaningful
-  // retrieval units. Keeping each item intact prevents a large list from being
-  // cut through the middle merely because the complete list exceeds the cap.
+  // 列表项可以独立形成有意义的检索单元；逐项保持完整，避免长列表因超限从项内截断。
   if (node.type === 'list' && node.children && node.children.length > 0) {
     return node.children.map((child) => markdownSlice(markdown, child));
   }

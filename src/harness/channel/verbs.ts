@@ -1,29 +1,14 @@
 /**
- * The channel's classification tables.
- *
- * Two explicit lists, and nothing else is allowed. A subcommand the model asks
- * for is either a known read (pass straight through), a known write (must earn
- * an approval credential first), or unclassified — and unclassified is refused.
- *
- * The refusal branch is the whole point. A write-verb allowlist that passes
- * anything it does not recognise fails open: the browser CLI gains a capability
- * upstream, it lands in neither list, and it executes unreviewed. Failure like
- * that is silent, which is exactly the shape of failure this product cannot
- * afford. So the default is no.
- *
- * Cost of a new upstream capability: one line in one of these tables. That is
- * still O(1), which is what the single channel bought us.
+ * Channel 命令分类表。命令只能是已知读取、已知写入或未分类三种；未分类默认拒绝。
+ * 该 fail-closed 分支防止上游新增能力在尚未审查时被静默当作读取执行。
  */
 
-/** How the channel treats a subcommand. */
+/** Channel 对子命令的处理类别。 */
 export type VerbClass = 'read' | 'write' | 'unclassified';
 
 /**
- * Subcommands that only observe. They reach the browser without a card.
- *
- * A verb belongs here only if it cannot change the page, the browsing context,
- * or anything on disk. `screenshot` and `pdf` write a local file, but nothing
- * the user's account can be judged by, so they count as reads.
+ * 只观察的子命令无需确认卡即可到达浏览器。screenshot 和 pdf 虽写本地文件，
+ * 但不会改变用户账号状态，因此按读取处理。
  */
 const READ_VERBS = new Set<string>([
   'snapshot',
@@ -40,15 +25,9 @@ const READ_VERBS = new Set<string>([
   'errors',
   'network',
 
-  // Navigation and viewport. Going to a page, going back, and scrolling do not
-  // change anything the user's account is judged by — reading a different page
-  // is still reading. Gating them would mean the agent cannot reach a page at
-  // all, so every task would need approval before it could even look.
-  //
-  // Residual risk worth naming: a URL can carry a side effect (a link that
-  // cancels an order on GET). The blast-radius line accepts that, because the
-  // alternative costs approval on every single step and trains the user to
-  // approve without reading — which is worse than the risk it removes.
+  // 导航和视口操作不改变用户账号状态，若要求确认会使 Agent 在查看页面前就打断用户。
+  // 已知残余风险是少数 URL 可能通过 GET 产生副作用；当前 blast-radius 策略接受该风险，
+  // 以避免每一步都确认并培养用户盲目批准。
   'open',
   'goto',
   'navigate',
@@ -58,21 +37,16 @@ const READ_VERBS = new Set<string>([
   'scroll',
   'scrollintoview',
 
-  // Revealing UI. Hover and focus are how menus and dropdowns are discovered;
-  // they commit nothing.
+  // hover/focus 只揭示菜单或下拉框，不提交页面变更。
   'hover',
   'focus',
 
-  'tab', // `tab list` / `new` / `select`; `tab close` is a write, see below
+  'tab', // list/new/select 为读，close 在下方按写处理。
 ]);
 
 /**
- * Subcommands that change something. Each one gets a card and a credential.
- *
- * Sourced from the browser CLI's own action dispatch table rather than from
- * intuition about what "a write" means — `headers`, `offline`, and `state load`
- * change what later reads will report, so they are writes even though nobody
- * would call them edits.
+ * 会改变状态的子命令，每次执行都需要确认策略和 credential。分类以浏览器 CLI 的实际
+ * dispatch 行为为依据；headers、offline、state load 会改变后续读取，因此也属于写入。
  */
 const WRITE_VERBS = new Set<string>([
   'click',
@@ -107,9 +81,7 @@ const WRITE_VERBS = new Set<string>([
 ]);
 
 /**
- * `tab` and `network` read under one subcommand and write under others.
- * Splitting them by first argument keeps `tab list` cheap without letting
- * `tab close` through the read path.
+ * tab 和 network 同时包含读写子形态，按首个参数细分，避免 tab close 混入读取路径。
  */
 const READ_ONLY_SUBFORMS: Record<string, ReadonlySet<string>> = {
   tab: new Set(['list', 'new', 'select']),
@@ -117,17 +89,13 @@ const READ_ONLY_SUBFORMS: Record<string, ReadonlySet<string>> = {
 };
 
 /**
- * Classify one subcommand.
- *
- * `argv` is the model's subcommand as an array — verb first, then its
- * arguments. Global flags are never in here; the runtime owns those.
+ * 分类一条模型子命令。argv 首项是 verb，其余为参数；运行时拥有的全局参数不应出现。
  */
 export function classify(argv: readonly string[]): VerbClass {
   const verb = argv[0];
   if (!verb) return 'unclassified';
 
-  // A leading dash means the model is reaching for a global flag. That is the
-  // runtime's territory: refuse rather than guess which verb was meant.
+  // 前导短横线表示模型试图传入全局参数；拒绝而不猜测其真实 verb。
   if (verb.startsWith('-')) return 'unclassified';
 
   if (READ_VERBS.has(verb)) {
@@ -145,10 +113,7 @@ export function classify(argv: readonly string[]): VerbClass {
 }
 
 /**
- * What the user is told when a subcommand lands in neither table.
- *
- * Names the verb so the answer is actionable — someone reading this should know
- * which line to add to which table, rather than hearing a generic refusal.
+ * 未分类拒绝信息包含具体 verb，使维护者能定位应补充的分类，而不是只看到泛化错误。
  */
 export function unclassifiedMessage(argv: readonly string[]): string {
   const verb = argv[0] ?? '(empty)';

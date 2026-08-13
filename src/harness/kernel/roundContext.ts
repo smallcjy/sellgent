@@ -55,8 +55,8 @@ export class RoundContext {
     evidence: EvidenceLifecycle,
     signal?: AbortSignal,
   ): Promise<PreparedRound> {
-    // Derived memory is injected into each fresh model view, never appended to
-    // Session history. Persisting it would feed recalled state back into itself.
+    // 派生 Memory 只注入本轮模型视图，不能写入 Session；否则召回内容会在后续
+    // 再次成为召回输入，形成自我反馈。
     await this.recallDerivedContext(instruction, round, signal);
 
     const disclosure = await this.deps.capabilityManager.resolve(signal);
@@ -111,15 +111,14 @@ export class RoundContext {
     }
     if (!this.routeApplied) {
       try {
-        // A route may not validate until navigation reaches its page, so retry
-        // each round until one applies; standing preferences are recalled once.
+        // route 在导航到目标页面前可能无法验证，因此逐轮重试直到命中；稳定偏好只召回一次。
         const route = await this.deps.memory.recallRoute?.(instruction, signal) ?? '';
         if (route) {
           this.route = route;
           this.routeApplied = true;
         }
       } catch {
-        // Route memory is an accelerant; a miss or unavailable store is silent.
+        // route 只是加速信息，未命中或存储不可用不应中断主流程。
       }
     }
   }

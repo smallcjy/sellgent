@@ -17,10 +17,9 @@ export class OperationRecorder {
   constructor(private readonly deps: OperationRecorderDeps) {}
 
   /**
-   * Records reads as well as writes so an absent gate step is distinguishable
-   * from an absent log. Logging failure is visible but never interrupts the
-   * browser task; approval and verification facts are copied from the Gate's
-   * outcome rather than re-derived here.
+   * 读写操作都落审计，因此“没有经过 Gate”和“审计记录缺失”可以区分。
+   * 审计失败会告知用户但不打断浏览器任务；批准和验证事实直接复制 Gate 的结果，
+   * 禁止在记录层二次推断出另一份结论。
    */
   async record(
     parsed: { command: string[]; purpose: string },
@@ -53,8 +52,7 @@ export class OperationRecorder {
               risk: isWrite ? this.deps.gate.classifyRisk(parsed.command) : ('low' as const),
               ...(audit
                 ? {
-                    // Approval strength and column binding must reflect the
-                    // credential that actually executed, not a second verdict.
+                    // 批准强度和列绑定必须来自真正执行的 credential，不能再次判定。
                     decision:
                       audit.approvalMode === 'auto'
                         ? ('auto_approve' as const)

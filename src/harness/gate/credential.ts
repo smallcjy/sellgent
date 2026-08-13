@@ -2,25 +2,18 @@ import type { PermissionLevel } from '../../runtime/config/config.js';
 import type { SensitivityReason, WriteSensitivity } from './sensitivity.js';
 
 /**
- * Single-use approval credential.
+ * 一次性批准凭证。
  *
- * Issued by the gate alone, binds target identity and page state at issue time,
- * and is void after one use. "Bypass the gate" cannot be written, "reuse an old
- * approval" is void, and "the page changed after approval" invalidates itself.
+ * 只有 Gate 能签发；签发时绑定目标身份与页面状态，消费一次后立即失效。该结构使绕过
+ * Gate、重用批准以及页面变化后继续执行在类型或校验层面无法成立。
  *
- * Three unit tests become zero: an error that cannot be expressed does not need
- * to be tested.
- *
- * It also carries *how* the approval was obtained. That is not decoration: once
- * a permission level can let a write run unasked, "who approved this" has two
- * possible answers, and the audit trail is the only place that difference
- * survives. Deriving it later from config would read the level as it is *now*,
- * not as it was when the write ran.
+ * credential 同时固化批准来源和当时权限，不能事后从当前配置推导，否则审计会把
+ * “现在的权限”误当成“写入发生时的权限”。
  */
 
 const CREDENTIAL_BRAND = Symbol('ApprovalCredential');
 
-/** Who let this write through. */
+/** 该写入由用户确认还是权限策略自动放行。 */
 export type ApprovalMode = 'human' | 'auto';
 
 export interface ApprovalCredential {
@@ -28,36 +21,24 @@ export interface ApprovalCredential {
   readonly id: string;
   readonly target: string;
   /**
-   * Whether the target's table column was part of what this credential bound.
+   * 目标表格列是否参与绑定。表格中多个单元格可能共享相同 role/name，仅绑定该文本会
+   * 允许批准一个单元格却写入另一个；加入列身份后才能区分。
    *
-   * INVARIANTS #5 says an approval cannot be used on another target, and the
-   * binding that enforces it is the target's identity. On a price grid that
-   * identity is `textbox "请输入"` for every cell in the table, so the binding
-   * held a string twenty-one elements shared — approving a write to one cell
-   * and executing it against another passed the check.
-   *
-   * With a column in the identity the binding separates them. This flag records
-   * whether that applied: true when the column was known and compared, false
-   * when the page had no column headers or geometry could not be read. It is
-   * false for the overwhelming majority of writes, which are not in tables at
-   * all, and that is not a warning — it means there was no column to bind.
-   *
-   * Kept on the credential rather than derived later because it is a fact about
-   * what was checked at issue time, and the page will have moved on by the time
-   * anyone reads the audit trail.
+   * false 表示页面无列信息或无法读取几何信息，不代表跳过通用目标校验。该事实必须固化
+   * 在 credential 上，因为读取审计时页面早已变化，无法再可靠推导签发时检查了什么。
    */
   readonly columnVerified: boolean;
   readonly pageDigest: string;
   readonly issuedAt: string;
   readonly before: unknown;
   readonly after: unknown;
-  /** 'human' when a card was answered; 'auto' when the level let it through. */
+  /** human 表示确认卡获批，auto 表示权限策略自动放行。 */
   readonly approvalMode: ApprovalMode;
-  /** The level in force at issue time. */
+  /** 签发时生效的权限级别。 */
   readonly permissionLevel: PermissionLevel;
-  /** Ordinary or sensitive, as classified before the ask. */
+  /** 询问前完成的普通/敏感分类。 */
   readonly sensitivity: WriteSensitivity;
-  /** Why it was sensitive. Absent when ordinary. */
+  /** 敏感原因；普通写入不存在该字段。 */
   readonly sensitivityReason?: SensitivityReason;
   used: boolean;
 }
@@ -74,9 +55,7 @@ export interface CredentialRequest {
   sensitivityReason?: SensitivityReason;
 }
 
-/**
- * Create a new approval credential. Only the gate may call this.
- */
+/** 创建批准 credential；运行时只允许 Gate 调用。 */
 export function createCredential(params: CredentialRequest): ApprovalCredential {
   return {
     [CREDENTIAL_BRAND]: true,
@@ -95,9 +74,7 @@ export function createCredential(params: CredentialRequest): ApprovalCredential 
   };
 }
 
-/**
- * Check if a value is a valid, unused credential.
- */
+/** 判断一个值是否为合法且尚未消费的 credential。 */
 export function isValidCredential(value: unknown): value is ApprovalCredential {
   return (
     typeof value === 'object' &&
@@ -108,14 +85,12 @@ export function isValidCredential(value: unknown): value is ApprovalCredential {
   );
 }
 
-/**
- * Mark a credential as used. After this, it cannot be used again.
- */
+/** 消费 credential；调用后不可再次使用。 */
 export function consumeCredential(credential: ApprovalCredential): void {
   credential.used = true;
 }
 
 function generateId(): string {
-  // Simple 8-char hex ID. Not cryptographic, just needs to be unique within a session.
+  // 该 ID 仅需在会话内区分审计记录，不承担密码学安全职责。
   return Math.random().toString(16).slice(2, 10);
 }

@@ -14,13 +14,12 @@ import type {
 } from './types.js';
 
 /**
- * A trusted page capability discovered from a shipped filesystem artifact.
- * Page text can never add one: the artifact provides only validated metadata
- * and fixed programs loaded from the trusted local directory.
+ * 从随程序发布的文件系统 artifact 中发现的可信页面能力。页面文本不能动态新增能力；
+ * 元数据和固定程序只从可信本地目录加载并经过验证。
  */
 export type PageCapability = InstalledPageCapability;
 
-/** A capability set proved for one browser page generation. */
+/** 已针对某一浏览器页面 generation 验证的 Capability 集合。 */
 export interface ActiveCapabilitySet {
   readonly generation: number;
   readonly registryGeneration: number;
@@ -43,11 +42,8 @@ export interface CapabilityManagerDeps {
 }
 
 /**
- * Page-scoped working memory for installed procedural capabilities.
- *
- * The model gets prompts and tools from one immutable set. A private tool call
- * made from that response consults the same set unless a navigation or write
- * advanced the page generation, in which case the manager resolves a new one.
+ * 已安装程序性能力的页面级工作记忆。模型在一轮中看到的 Prompt 和工具来自同一不可变
+ * 集合；只有导航或写入推进页面 generation 后，后续调用才重新解析能力集合。
  */
 export class CapabilityManager {
   private generation = 0;
@@ -101,19 +97,18 @@ export class CapabilityManager {
       this.stale = false;
       return { kind: 'resolved', active: this.active };
     } catch {
-      // An unavailable probe removes the affordance for this decision without
-      // turning capability retrieval into a dependency of the browser loop.
+      // probe 不可用时仅移除本轮能力入口，不能让 Capability 解析成为浏览器主循环依赖。
       return { kind: 'unavailable', active: this.emptySet(url, registry) };
     }
   }
 
-  /** Invalidates the page working memory after a known navigation or write. */
+  /** 已知导航或写入后使页面级能力缓存失效。 */
   invalidate(): void {
     this.generation++;
     this.stale = true;
   }
 
-  /** Record a browser outcome so the manager, not the kernel, owns invalidation policy. */
+  /** 观察浏览器结果；缓存失效策略由 Manager 持有，而非散落在 Kernel。 */
   observe(command: readonly string[], outcome: ChannelOutcome): void {
     if (outcome.kind !== 'ran') return;
     if (
@@ -124,8 +119,8 @@ export class CapabilityManager {
   }
 
   /**
-   * Reuses a response's active set while its generation is current; otherwise
-   * refreshes once and admits the private tool only if its owner is still live.
+   * generation 未变化时复用模型响应对应的集合；否则刷新一次，且仅当工具所属 Capability
+   * 仍然有效时才允许执行。
    */
   async allows(
     disclosed: ActiveCapabilitySet,
@@ -142,8 +137,7 @@ export class CapabilityManager {
   }
 
   /**
-   * Persist only an operation outcome that its artifact explicitly declares
-   * verifiable. Failure to remember never interrupts the user's task.
+   * 只持久化 artifact 明确声明可验证的操作结果；记录经验失败不能中断用户任务。
    */
   async recordVerifiedOperation(
     capability: PageCapability,
@@ -161,7 +155,7 @@ export class CapabilityManager {
         + `${experience.verification.operation} read-only`,
       );
     } catch {
-      // Experience is an accelerant. Losing one sample cannot break the task.
+      // 经验只用于加速，丢失一条样本不能破坏主任务。
     }
   }
 
@@ -190,7 +184,7 @@ function mayAdvancePageEvidence(command: readonly string[]): boolean {
   return verb === 'snapshot' || verb === 'wait' || verb === 'scroll' || verb === 'scrollintoview';
 }
 
-/** Resolve the capability records whose independent page evidence is live now. */
+/** 解析当前具有独立有效页面证据的 Capability 记录。 */
 export async function activePageCapabilities(
   url: string,
   capabilities: readonly PageCapability[],
@@ -203,13 +197,13 @@ export async function activePageCapabilities(
     try {
       if (await runtime.isActive(capability, signal)) active.push(capability);
     } catch {
-      // One faulty probe removes only its own affordance for this round.
+      // 单个 probe 故障只移除自身在本轮的能力入口。
     }
   }
   return active;
 }
 
-/** The capability whose private tool the model is attempting to invoke, if any. */
+/** 查找模型正在调用的私有工具所属 Capability。 */
 export function capabilityForTool(
   name: string,
   capabilities: readonly PageCapability[],

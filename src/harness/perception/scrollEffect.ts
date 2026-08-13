@@ -1,67 +1,36 @@
 import type { Perception } from './perception.js';
 
 /**
- * Did a scroll actually move anything?
+ * 判断 scroll 是否真的移动页面。浏览器在 dispatch 后即返回成功，即使组件滚动容器完全
+ * 未移动；若把它当成事实，模型只会对相同 snapshot 反复重试。
  *
- * `scroll` is a read verb, so it never passes the judge, and the browser prints
- * `✓ Done` the moment it dispatches the command — whether or not the page moved.
- * On a page whose scrolling is done by a component rather than by a native
- * overflow container, that is a lie, and it is the expensive kind: the model
- * asks for a scroll, is told it worked, takes a snapshot, sees byte-identical
- * output, and has no account of what went wrong other than "try again".
- *
- * Measured on the AliExpress product-publish page (agent-browser 0.31.1):
- *
- *     scroll right 600 -s .ait-table-tbody-virtual-holder-inner  → ✓ Done, moved 0px
- *     scroll down 300                                            → ✓ Done, moved 0px
- *     scroll up 300                                              → ✓ Done, moved 0px
- *
- * Two separate reasons on that one page. The SKU table is an rc-virtual-list:
- * `overflow-x: visible` with a hand-drawn scrollbar thumb, so there is no native
- * scroll position to set — even assigning `scrollLeft` directly is discarded.
- * The page body does not scroll either; a `.layout-region` div does, and a
- * window-level scroll command never reaches it.
- *
- * A model given six identical snapshots retries six times. A model told the
- * container did not move stops asking for scrolls and reaches for
- * `scrollintoview`, which does work on that same table. That is the whole gain
- * here: not making scrolling work everywhere, but never claiming it worked.
- *
- * The probe is a bounding box. `get box` reports viewport-relative coordinates,
- * so anything that scrolls changes them, and it costs one command against one
- * element rather than a full snapshot diff. What it cannot see, it says nothing
- * about: no anchor, no verdict.
+ * 这里用元素的视口坐标做轻量前后对比，只承诺“不要谎报成功”，不承诺让所有滚动生效。
+ * 无可测 anchor 时返回 unknown，探测失败不能作为页面静止的证据。
  */
 
-/** Viewport-relative position of the element used to detect movement. */
+/** 用于检测移动的元素视口坐标。 */
 interface Point {
   x: number;
   y: number;
 }
 
-/** The outcome of watching one scroll command. */
+/** 一次滚动效果观察。 */
 export type ScrollEffect =
   | { kind: 'moved'; dx: number; dy: number }
   | { kind: 'still'; anchor: string }
   | { kind: 'unknown' };
 
-/** Sub-pixel jitter is not movement; a real scroll moves whole pixels. */
+/** 亚像素抖动不视为移动，真实滚动至少跨越一个像素。 */
 const MOVED_THRESHOLD = 1;
 
-/** Is this command a scroll whose effect is worth checking? */
+/** 判断命令是否为需要验证效果的 scroll。 */
 export function isScroll(command: readonly string[]): boolean {
   return command[0] === 'scroll';
 }
 
 /**
- * Pick the element whose position tells us whether the scroll landed.
- *
- * A scroll aimed at a container is checked against that container's own
- * contents — `--selector X` means "scroll X", so the thing that should move is
- * inside X. Without a selector the scroll is page-level and any element with a
- * stable position will do; `body` is not usable for this (its box does not
- * track a scrolling inner container), so the caller supplies a ref the model
- * has been working with.
+ * 选择能证明滚动生效的 anchor。指定容器时观察其子元素；页面级滚动则使用调用方提供的
+ * 稳定 ref，不能使用 body，因为它的 box 不会反映内部滚动容器的位置变化。
  */
 export function scrollAnchor(
   command: readonly string[],
@@ -72,7 +41,7 @@ export function scrollAnchor(
   return fallbackRef;
 }
 
-/** The `--selector` / `-s` value of a scroll command, if it carries one. */
+/** 提取 scroll 命令携带的 --selector/-s 值。 */
 function selectorOf(command: readonly string[]): string | undefined {
   for (let i = 1; i < command.length; i++) {
     const arg = command[i];
@@ -83,12 +52,8 @@ function selectorOf(command: readonly string[]): string | undefined {
 }
 
 /**
- * Read the anchor's position, or nothing.
- *
- * Returns undefined when the element cannot be measured. That is the honest
- * answer, and it is why `unknown` exists as an outcome: a probe that failed is
- * not evidence the page stood still, and reporting it as such would accuse a
- * working scroll of doing nothing.
+ * 读取 anchor 坐标；无法测量时返回 undefined。probe 失败不是页面静止的证据，
+ * 因此必须保留 unknown 结果。
  */
 export async function readAnchor(
   perception: Perception,
@@ -99,7 +64,7 @@ export async function readAnchor(
   return observation;
 }
 
-/** Compare two readings. Either side missing means we cannot say. */
+/** 比较两次坐标；任一缺失都表示无法判断。 */
 export function compareAnchor(
   before: Point | undefined,
   after: Point | undefined,
@@ -117,12 +82,8 @@ export function compareAnchor(
 }
 
 /**
- * What the model reads after a scroll that did not move anything.
- *
- * Names the alternative rather than only the problem. `scrollintoview` is what
- * works on the component-scrolled tables this was written for, and a model told
- * "it did not move" without being told what does move it will simply rephrase
- * the same scroll.
+ * 滚动未生效时给模型的说明，同时提供 scrollintoview 替代方案，避免模型只改写参数后
+ * 重复同一无效操作。
  */
 export function renderScrollEffect(effect: ScrollEffect): string {
   if (effect.kind !== 'still') return '';

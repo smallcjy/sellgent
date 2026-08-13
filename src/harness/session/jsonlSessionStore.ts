@@ -156,9 +156,8 @@ export class JsonlSessionStore implements SessionStore {
   }
 
   async create(name?: string): Promise<SessionHandle> {
-    // Move a legacy last.jsonl out of the way before selecting the new active
-    // id. Otherwise the first later list() could migrate it and silently point
-    // subsequent appends back at the old conversation.
+    // 选择新 active id 前先迁移旧 last.jsonl；否则后续首次 list() 可能再次迁移，
+    // 并把 append 静默指回旧会话。
     await this.migrateIfNeeded();
     const id = this.newId();
     this.activeId = id; // 新建即设为活跃会话：后续 append 落到这个文件（文件在首次 append 时才落盘）

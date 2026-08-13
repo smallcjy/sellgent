@@ -35,8 +35,8 @@ export interface CliDeps {
 }
 
 /**
- * The CLI application loop: route commands, retain conversation state, and
- * hand ordinary instructions to the Kernel. Terminal I/O lives in TerminalSurface.
+ * CLI 应用循环：路由命令、维护会话上下文，并把普通指令交给 Kernel；终端 I/O 由
+ * TerminalSurface 独立持有。
  */
 export class Cli {
   private readonly exitWindowMs: number;
@@ -55,8 +55,7 @@ export class Cli {
     const terminal = this.deps.terminal;
     const ctrlC: CtrlCState = { running: false, lastCtrlCAt: null };
     let activeSession = session;
-    // A template remains in force for follow-up turns until explicitly cleared
-    // or replaced; a workflow commonly needs user-provided details over turns.
+    // 模板跨后续回合持续生效，直到显式 clear 或替换，以支持分多轮补充模板数据。
     let templateContext: TemplateContext | undefined;
 
     await terminal.open(() => {

@@ -24,52 +24,35 @@ import { OperationRecorder } from './operationRecorder.js';
 import { RoundContext } from './roundContext.js';
 
 /**
- * The kernel loop: observe → decide → act → observe → judge.
+ * Agent 主循环：观察 → 决策 → 执行 → 再观察 → 判断。
  *
- * Carried over deliberately from the old 796-line loop: multi-round
- * orchestration, abort propagation, the session-persistence hook, and the
- * context-budget call site. Left behind: the e-commerce system prompt, the
- * `executeRead` whose body was a `throw`, and the ~140 unreachable lines of
- * `executeWriteBatch`.
- *
- * What the loop does NOT do is decide whether a command may run. That belongs
- * to the channel, in one place. A loop that also classified would be a second
- * decision point, and two of them drift.
+ * Kernel 只负责编排多轮交互、传播中断、持久化回合，并在同一入口控制上下文预算。
+ * 它不判断浏览器命令能否执行；分类和准入必须只有 Channel/Gate 这一处决策源，
+ * 否则两套规则会随演进产生漂移。
  */
 
 export type StopReason = 'done' | 'blocked' | 'max_rounds' | 'aborted' | 'error';
 
 export interface TurnResult {
   stopReason: StopReason;
-  /** What the user is told. Absent when the turn was cut short. */
+  /** 返回给用户的总结；回合被提前终止时可能缺失。 */
   summary?: string;
   rounds: number;
 }
 
-/** What the user sees while a turn runs. */
+/** Kernel 对终端展示层的最小接口。 */
 export interface KernelUI {
   onTextDelta(delta: string): void;
-  /** One line of progress. The detail stays in the audit log. */
+  /** 只展示一行进度，详细过程留在审计记录中。 */
   onProgress(purpose: string, command: readonly string[]): void;
   /**
-   * Optional: called after a tool completes, so the progress line can update
-   * from ⏺ to ✓ (success) or ✗ (failure). Only fires when the line is still
-   * the last thing printed — if a confirmation card or notice interrupted, the
-   * update is skipped (rewriting would clobber unrelated output).
+   * 工具结束后可更新当前进度行。仅当该行仍是最后输出时调用；若确认卡或通知已经
+   * 插入，则跳过更新，避免重写并覆盖无关内容。
    */
   onProgressDone?(ok: boolean): void;
   /**
-   * Post a notice to the user.
-   *
-   * `kind` shapes the visual weight:
-   * - `'warning'` — intent failure or any unexpected-but-recoverable state.
-   *   Rendered with a yellow ⚠ so it is unmissable; the user needs to act.
-   * - `'error'`   — the turn ended on an unhandled exception. Red ✗.
-   * - `'info'`    — background housekeeping failure (audit log, session save).
-   *   Dim, no icon — worth mentioning, but not worth alarming.
-   *
-   * Default is `'info'` for backward compatibility with callers that have
-   * not yet been updated.
+   * 向用户发出通知。warning 表示需要处理的可恢复异常，error 表示回合因未处理异常
+   * 结束，info 表示审计或会话保存等后台故障。缺省为 info，以兼容旧调用方。
    */
   onNotice(message: string, kind?: 'warning' | 'error' | 'info'): void;
 }
@@ -87,8 +70,7 @@ export interface KernelDeps {
   minKeepTurns: number;
   charsPerToken: number;
   /**
-   * Cross-session memory. Optional: without it the loop behaves exactly as
-   * before, which is what the trace fixtures recorded.
+   * 跨会话 Memory 是可选增强；缺失时主循环仍保持原有行为，便于重放旧 trace。
    */
   memory?: MemoryPort;
 }
@@ -133,10 +115,8 @@ export class Kernel {
     signal?: AbortSignal,
     templateContext?: { name: string; data: string },
   ): Promise<TurnResult> {
-    // A submitted instruction belongs to the conversation before any
-    // turn-preparation I/O. Ctrl-C can arrive while a template or the knowledge
-    // catalogue is loading; recording here means that interruption cannot make
-    // the user's already-submitted message disappear from the next turn.
+    // 用户提交后立即写入会话，再做模板或知识加载。这样即使准备阶段收到 Ctrl+C，
+    // 已提交的指令也不会从下一轮历史中消失。
     session.addUser(instruction);
 
     let round = 0;
@@ -148,8 +128,7 @@ export class Kernel {
       recordTiming: debugRuntimeTiming,
     });
     const browser = this.browserExecutor;
-    // Purposes rather than argv: the route is prose about where things are,
-    // and `fill @e3 5499` says nothing a later session could use.
+    // trajectory 保存语义目的而非 argv；`fill @e3 5499` 中的临时 ref 对后续会话无用。
     const trajectory: Trajectory = { steps: [], writes: 0, knowledgeUsed: [] };
     const roundContext = new RoundContext({
       memory: this.deps.memory,
@@ -215,13 +194,8 @@ export class Kernel {
         );
         session.addAssistant(response.raw);
 
-        // No tool call means the model answered in prose. Treat that as the
-        // end of the turn rather than nudging it toward `finish` — the user
-        // already has their answer on screen.
-        //
-        // This is a `done` exit like the `finish` one below, and the common one:
-        // a model that has finished usually just says so. Route offers have to
-        // hang off both, or they only ever fire on the rarer path.
+        // 无工具调用表示模型已用正文作答，应直接结束而不是强迫它再调用 finish。
+        // 该路径与显式 finish 都属于成功出口，二者都必须触发 route offer。
         if (response.toolCalls.length === 0) {
           const summary = response.text ?? undefined;
           await this.maybeOfferRoute(trajectory, instruction, summary, signal);
@@ -275,15 +249,10 @@ export class Kernel {
   }
 
   /**
-   * Offer a run that ended well as a route.
+   * 将成功且发生过写入的轨迹提议为 route。
    *
-   * Called from both `done` exits — prose and `finish` — because a model that
-   * has finished usually just says so, and hanging this off `finish` alone means
-   * it almost never fires.
-   *
-   * Only a run that actually changed something is offered: a pure browse has no
-   * route in it, and asking there is noise. Never breaks a turn that already
-   * succeeded — memory is an accelerant, not a dependency.
+   * 纯浏览没有可复用写入路径，不应打扰用户；Memory 只是加速层，因此提议失败绝不能
+   * 反向破坏已经成功的回合。
    */
   private async maybeOfferRoute(
     trajectory: Trajectory,
@@ -311,11 +280,11 @@ export class Kernel {
         signal,
       );
     } catch {
-      // Same rule as recall: memory is an accelerant, not a dependency.
+      // 与召回相同：Memory 不可用时保持主任务成功。
     }
   }
 
-  /** Persist this turn's new messages, then report. Append-only. */
+  /** 以 append-only 方式持久化本轮新增消息，再返回结果。 */
   private async stop(
     session: Session,
     stopReason: StopReason,

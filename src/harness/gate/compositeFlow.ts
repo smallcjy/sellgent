@@ -19,11 +19,11 @@ import { readbackState } from './readback.js';
 import { classifySensitivity, type SensitivityReason } from './sensitivity.js';
 
 export interface ChooseSpec {
-  /** Ref of the dropdown trigger from a snapshot the model has read. */
+  /** 模型已读取 snapshot 中的下拉触发器 ref。 */
   trigger: string;
-  /** Visible option text; its ref does not exist until the trigger is opened. */
+  /** 选项可见文本；展开触发器前其 ref 尚不存在。 */
   option: string;
-  /** Optional visible confirm-button text for modal dropdowns. */
+  /** 模态下拉框可选的确认按钮可见文本。 */
   confirm?: string;
 }
 
@@ -130,8 +130,7 @@ export async function requestCompositeWrite(
     deps.onAutoApproved(`${plan.targets.length} capability writes (auto-approved)`);
   }
 
-  // Recreate the entire manifest after approval. URL equality alone cannot
-  // prove that virtual rows, old values, and artifact identity stayed fixed.
+  // 批准后重新生成完整 manifest；仅 URL 相同不足以证明虚拟行、旧值和 artifact 身份未变。
   const refreshed = await deps.capabilityRuntime.prepareCompositeWrite(invocation, signal);
   if (!refreshed.ok || refreshed.plan.binding !== plan.binding) {
     return {
@@ -243,8 +242,8 @@ export async function requestChoose(
   }
 
   const steps: string[] = [];
-  // Ref numbers are renumbered when a modal opens. Diff role/name identities,
-  // then use the refs from the snapshot that actually observed the new nodes.
+  // 模态框打开后 ref 会重新编号，因此按 role/name 身份求差集，并只使用真正观察到
+  // 新节点的那次 snapshot 中的 ref。
   const beforeIdentities = await snapshotIdentities(deps.channel, signal);
   if (beforeIdentities.length === 0) {
     return chooseFailed(deps, steps, 'The page could not be read before opening.', signal);
@@ -350,8 +349,7 @@ async function clickStep(
   role: string | undefined,
   signal?: AbortSignal,
 ): Promise<VerifiedChannelOutcome> {
-  // One approval covers the sequence, but each page mutation gets a fresh,
-  // page-bound, single-use credential immediately before it runs.
+  // 一次人工批准覆盖整个序列，但每次页面变更在执行前都获取独立、页面绑定、一次性 credential。
   const credential = deps.issueCredential({
     target: boundTarget,
     pageDigest: await deps.pageDigest(signal),

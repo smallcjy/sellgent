@@ -1,39 +1,9 @@
 /**
- * Ref freshness: refuse a write whose target has changed identity since the
- * model last looked.
+ * ref 新鲜度约束：写入只有在目标仍是模型选择时看到的元素时才能执行。
  *
- * **The invariant, in one line:** a write executes only if its target still is
- * what the model saw when it chose it.
- *
- * The failure this exists for is not a stale ref that fails to resolve — that
- * one is loud and already classified as `location`. It is a stale ref that
- * resolves *to something else*. Measured on `fixtures/pages/stale-refs.html`
- * with agent-browser 0.33.0, selecting a colour inserts controls and the page
- * renumbers underneath:
- *
- *     ref    the model saw          what it became
- *     @e4    option "选择主色系"     button "图片上传"
- *     @e5    option "黄蓝"           combobox      ← row 2's colour dropdown
- *     @e6    option "白色"           textbox       ← row 2's name field
- *
- * So a model that snapshots once, selects a colour, then fills "the next field"
- * writes into row 2's dropdown. Every downstream step then builds on a field
- * that was never set. `fill` returns exit 0, `get value` reads back the text it
- * just wrote, and the judge sees a write that landed — because it *did* land,
- * on the wrong element. Nothing in the four failure classes catches it, which
- * is why this cannot be left to the loop to notice.
- *
- * Why identity and not a page hash: page-level digests fire on every keystroke
- * and every async re-render, so a check built on them refuses constantly and
- * gets switched off. What matters is narrower — did *this* ref change what it
- * points at. Two writes into two untouched fields on a page that mutated
- * elsewhere are both fine, and this lets them through.
- *
- * Fail-open on an unreadable page, deliberately: "we could not look" is not
- * evidence that the target moved, and refusing on it would block writes
- * whenever a probe hiccups. Fail-closed applies to what we *saw*, not to what
- * we failed to see. See `samples/gate/refFreshness.samples.ts` for the rows
- * that pin this.
+ * 这里防止的是 DOM 重排后旧 ref 静默指向另一个元素；这种误写可能正常退出并成功回读，
+ * 后续 judge 无法发现写错位置。比较元素身份而非整页 hash，可允许页面其他区域正常变化。
+ * 页面不可读时不臆断目标已移动，只对实际观察到的身份冲突 fail-closed。
  */
 
 import type { Perception, RefIdentity } from '../perception/perception.js';
@@ -43,75 +13,43 @@ export type FreshnessResult =
   | { fresh: true }
   | { fresh: false; reason: string };
 
-/** A ref as the model writes it: `@e4`, or `e4`. */
+/** 模型使用的 ref 形式：@e4 或 e4。 */
 const REF_PATTERN = /^@?(e\d+)$/;
 
 /**
- * Verbs this check applies to: the ones that write a value at a target.
- *
- * `click` is deliberately excluded, and that exclusion is the difference
- * between a check that helps and one that gets switched off.
- *
- * The failure being prevented is a *silent* one — a value written into the
- * wrong field, where the command exits 0 and reading it back returns the value
- * just written, so nothing downstream can tell. A misdirected click is not
- * that: the page either visibly does the wrong thing or nothing at all, the
- * model sees it in the next snapshot, and the loop recovers.
- *
- * Against that small gain, clicking is how a page is *explored* — opening a
- * dropdown, revealing a menu, expanding a row — and exploration is exactly when
- * refs churn most. Gating clicks on freshness therefore refuses hardest during
- * the normal operation of a page, which is what happened on the first version
- * of this: opening a colour dropdown became unreachable.
- *
- * Exported: it also bounds what a write batch (`Gate.requestBatchWrite`) may
- * contain. A batch runs its items with no snapshot in between, which only
- * holds because none of these verbs restructure the DOM — measured directly:
- * 8 sequential `fill`s with no intermediate snapshot landed 8/8, and a sibling
- * row prepended mid-batch left an already-held ref pointing at its original
- * element. `click` stays out of both lists for the same reason it is excluded
- * above: it is how a page is explored, and exploration is exactly what
- * reshuffles refs underneath a batch that assumes they hold still.
+ * 只覆盖向目标写值且不会重组 DOM 的 verb，同时限定 batch 可包含的命令。click 用于展开
+ * 菜单等页面探索，正是 ref 最容易变化的阶段；将其纳入会导致正常探索被频繁误拒绝。
  */
 export const VALUE_WRITING_VERBS = new Set(['fill', 'type', 'select', 'clear', 'upload']);
 
-/**
- * What the model was looking at when it chose a target.
- *
- * Recorded per snapshot the model reads, and consulted when it writes. The
- * store is the loop's, not the gate's: the gate judges one write, and it cannot
- * know what the model saw three rounds ago.
- */
+/** 模型选择目标时看到的身份；每次模型读取 snapshot 时整体记录，写入时查询。 */
 export class RefWitness {
   private seen = new Map<string, RefIdentity>();
   private observed = false;
 
   /**
-   * Record what a snapshot said. Replaces the previous record wholesale —
-   * a ref absent from the new snapshot is gone, not remembered from before.
+   * 整体替换为最新 snapshot；其中缺失的 ref 视为已消失，不能沿用旧记录。
    */
   record(refs: Map<string, RefIdentity>): void {
-    if (refs.size === 0) return; // An unreadable page tells us nothing.
+    if (refs.size === 0) return; // 页面不可读时没有新事实，保留上一份可用 witness。
     this.seen = new Map(refs);
     this.observed = true;
   }
 
-  /** What the model last saw at this ref, if it ever saw it. */
+  /** 模型最后一次在该 ref 看到的身份。 */
   get(ref: string): RefIdentity | undefined {
     return this.seen.get(ref);
   }
 
-  /** False until a snapshot has been recorded. */
+  /** 记录过至少一次 snapshot 后为 true。 */
   get hasObserved(): boolean {
     return this.observed;
   }
 }
 
 /**
- * Check one write's target against what the model last saw there.
- *
- * Returns fresh when the ref is not a ref, was never observed, or the page
- * cannot be read — none of those are evidence the target moved.
+ * 将写入目标与模型最后观察的身份比较。目标不是 ref、从未观察或当前页面不可读时均视为
+ * fresh，因为这些情况都不能证明目标已经移动。
  */
 export async function checkRefFreshness(
   command: readonly string[],
@@ -129,29 +67,23 @@ export async function checkRefFreshness(
   const ref = match[1]!;
   const remembered = witness.get(ref);
 
-  // Never observed: the model is acting on a ref it did not read from a
-  // snapshot in this session. Not this check's business — it has no "before"
-  // to compare against, and inventing one would refuse legitimate first writes.
+  // 从未观察时没有 before 可比较，不能虚构身份并拒绝合法的首次写入。
   if (!remembered) return { fresh: true };
 
-  // Columns only, and only when the remembered side has one: measuring geometry
-  // costs a command per element, and a page whose witness carries no column has
-  // nothing to compare one against.
+  // 仅当历史身份含列时测量当前列；几何读取按元素计费，无历史列也没有比较价值。
   const currentMap = remembered.column !== undefined
     ? await perception.refMapWithColumns(signal)
     : await perception.refMap(signal);
   const current = currentMap.get(ref);
 
   if (!current) {
-    // The ref is gone. This is the loud case and it needs no help from us: the
-    // command will fail and the judge classifies it `location`.
+    // ref 消失会使命令显式失败并由 judge 判为 location，无需在此重复拒绝。
     return { fresh: true };
   }
 
   if (sameIdentity(remembered, current)) return { fresh: true };
 
-  // A mismatch between two anonymous elements is not evidence worth refusing
-  // on — most of a real page's refs are unnamed layout wrappers.
+  // 匿名元素多为布局 wrapper，其身份差异不足以支持拒绝。
   if (!isIdentifiable(remembered) || !isIdentifiable(current)) {
     debugLog(
       `[refFreshness] @${ref} differs but is not identifiable ` +
@@ -177,63 +109,30 @@ export async function checkRefFreshness(
 }
 
 /**
- * Do these describe the same element?
- *
- * Role and name together. Name alone is too weak — a form row repeats
- * `自定义名称` on every row, so matching on it would call row 2's field the
- * same element as row 1's. Role alone is weaker still.
- *
- * A value change is not an identity change: filling a field updates the text
- * after `]:` in the text form, and refusing on that would refuse every second
- * write to the same input.
- *
- * Both sides must come from the same snapshot form. The two forms disagree
- * about unnamed containers — text renders their inner content where JSON
- * reports an empty accessible name — so mixing them makes an untouched element
- * compare unequal to itself. `Gate.witnessPage` is what guarantees this.
+ * role 与 name 必须同时匹配；值变化不属于身份变化。两侧还必须来自同一种 snapshot，
+ * 否则文本与 JSON 对匿名容器的表示差异会使未变化元素也比较不等。
  */
 function sameIdentity(a: RefIdentity, b: RefIdentity): boolean {
   if (a.role !== b.role || a.name !== b.name) return false;
 
-  // Same role, same name — which on a price grid describes twenty-one different
-  // cells. The column is the only thing that separates them, so when both sides
-  // have one it decides.
-  //
-  // Fail-open when either side is missing it, matching the rest of this file:
-  // a page without column headers, or geometry that could not be read, is not
-  // evidence the target moved. That makes the column guarantee conditional —
-  // it holds on pages where columns are measurable, and elsewhere this is the
-  // role+name check it always was. `columnVerified` on the credential records
-  // which of the two applied, so the audit trail does not have to guess.
+  // role/name 在表格中可能重复；两侧都有列时由列决定。任一缺列时仍按 role/name 比较，
+  // 因为无法测量不等于目标已移动；credential 会记录实际采用的绑定强度。
   if (a.column !== undefined && b.column !== undefined) {
     return a.column === b.column;
   }
   return true;
 }
 
-/**
- * Is this identity specific enough to accuse a ref of having moved?
- *
- * On the real page 6 of 15 refs were `generic ""` — no role distinction worth
- * anything and no name at all. A mismatch involving one of those says almost
- * nothing about whether the element moved, and acting on it costs the model a
- * refusal it cannot act on either.
- *
- * So an anonymous target is not judged. This narrows the check to exactly the
- * elements a value gets written into — those have a role that means something
- * (`textbox`, `combobox`) — and keeps it away from the layout wrappers that
- * make up most of a real page's snapshot.
- */
+/** 匿名 generic 多为布局元素，身份差异不足以证明 ref 已移动；只判断可识别目标。 */
 function isIdentifiable(id: RefIdentity): boolean {
   if (id.name) return true;
   return id.role !== '' && id.role !== 'generic';
 }
 
-/** How a ref is named in the refusal the model reads. */
+/** 将 ref 身份渲染为模型可理解的拒绝说明。 */
 function describe(id: RefIdentity): string {
   const base = describeIdentity(id);
-  // Without the column, a refusal on a price grid reads "textbox 请输入 is now
-  // textbox 请输入" — true, and useless. The column is the part that moved.
+  // 表格中 role/name 可能相同，列才是拒绝信息中真正变化的部分。
   return id.column ? `${base} in column "${id.column}"` : base;
 }
 

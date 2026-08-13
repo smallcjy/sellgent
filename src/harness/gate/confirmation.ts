@@ -2,81 +2,55 @@ import type { SensitivityVerdict } from './sensitivity.js';
 import { describeSensitivity } from './sensitivity.js';
 import { visibleWidth, bold, dim, yellow, gray, cyan, glyph } from '../../cli/style.js';
 
-/**
- * What the gate knows about the pending write before asking the user.
- */
+/** Gate 在询问用户前掌握的待写入意图。 */
 export interface WriteIntent {
-  /** The agent-browser subcommand, e.g. "fill" or "click". */
+  /** agent-browser 子命令，例如 fill 或 click。 */
   verb: string;
-  /** All arguments to the subcommand. */
+  /** 子命令的全部参数。 */
   args: readonly string[];
-  /** Human-readable description of the target element, if available. */
+  /** 可用时提供目标元素的人类可读描述。 */
   targetLabel?: string;
-  /** Repeated table values can be collapsed under this visible field name. */
+  /** 批量卡可按该可见字段名折叠重复表格值。 */
   groupLabel?: string;
-  /** Value observed on the page before this write. */
+  /** 写入前从页面观察到的值。 */
   before: unknown;
-  /** Value the write would set. Undefined for non-value writes like click. */
+  /** 计划写入的值；click 等非赋值操作为 undefined。 */
   after?: unknown;
   /**
-   * The model's one-line statement of what it is doing and why.
-   *
-   * This card is now the only place the user is asked, so the sentence that used
-   * to arrive as prose ("change the price of the iPhone 15 Pro from 5999 to
-   * 5499") has to arrive here instead. Without it the card reads as
-   * `fill / @e2 / 5999 → 5499`, which asks a non-programmer to judge something
-   * they were never shown.
+   * 模型对“做什么、为什么”的单行说明。确认卡是唯一询问位置，因此必须展示语义目的，
+   * 不能让非程序员根据 fill、ref 等底层参数猜测自己正在批准什么。
    */
   purpose?: string;
-  /** Ordinary or sensitive, and why. Decides which strength of ask is used. */
+  /** 普通或敏感及其原因，用于决定确认强度。 */
   sensitivity?: SensitivityVerdict;
 }
 
-/** How hard the user has to work to approve. */
+/** 用户批准操作所需的确认强度。 */
 export type ConfirmStrength = 'confirm' | 'strong';
 
 /**
- * The word a strong confirmation requires, typed in full.
- *
- * A single keystroke is muscle memory after the tenth card. Something that has
- * to be spelled out cannot be answered without reading the question, which is
- * the entire point of the tier PRODUCT.md reserves for payments, deletions, and
- * credentials.
+ * 强确认要求完整输入的单词。单个按键容易形成肌肉记忆；完整输入迫使用户阅读付款、
+ * 删除和 credential 等高风险操作的确认内容。
  */
 export const STRONG_CONFIRM_WORD = 'confirm';
 
 export type ConfirmationResult =
   | { decision: 'approved' }
   /**
-   * `correction` is whatever the user typed instead of approving.
-   *
-   * It is carried rather than dropped because the card replaced a prose
-   * exchange, and in that exchange "not the Pro, the standard one" was a usable
-   * answer. Discarding it would make the user say it twice — one ask on paper,
-   * two in practice.
+   * correction 保存用户未批准时输入的新指令，例如“不是 Pro，改标准版”。确认卡替代了
+   * 一次自然语言交互，不能丢弃该信息并迫使用户重复表达。
    */
   | { decision: 'rejected'; correction?: string };
 
 /**
- * Reads one inline answer from the user.
- *
- * Injected by the runtime rather than built here. The CLI already owns stdin in
- * raw mode; a second reader on the same stream is what made typed characters
- * vanish and left the terminal unusable after the first write. There is one
- * reader, and it belongs to the CLI.
- *
- * An empty string means "no answer" — Ctrl+C, EOF, or a bare Enter. All three
- * are not-approval.
+ * 读取用户的一次行内回答。实现由运行时注入，因为 CLI 已以 raw mode 独占 stdin，
+ * Gate 不能创建第二个读取器。空串表示 Ctrl+C、EOF 或直接回车，三者均不是批准。
  */
 export type AskFn = (prompt: string) => Promise<string>;
 
 /**
- * Show the confirmation card and wait for the user's answer.
- *
- * Fail-closed at both strengths: an ordinary write needs "y", a sensitive one
- * needs the whole word, and anything else is a rejection. There is no timeout —
- * the user is being asked a question about their own account, and a clock that
- * answers on their behalf would answer wrong. Ctrl+C cancels.
+ * 展示确认卡并等待回答。普通写入只接受 y，敏感写入只接受完整确认词，其余均拒绝。
+ * 不设置自动超时批准；涉及用户账号的决定不能由计时器代答，Ctrl+C 可取消。
  */
 export async function askConfirmation(
   intent: WriteIntent,
@@ -113,16 +87,8 @@ export async function askConfirmation(
 }
 
 /**
- * Show one card for N writes and wait for a single answer.
- *
- * "Batch the ask, not the bind": one human decision covers every item, but each
- * item still gets its own credential, its own before/after, its own readback —
- * nothing here changes what a single write is checked against, only how many of
- * them one approval releases.
- *
- * Same fail-closed rule as `askConfirmation`, at whichever strength the gate
- * decided for the batch as a whole (see `Gate.requestBatchWrite`: any sensitive
- * item raises every item to strong).
+ * 用一张卡确认 N 个写入：“合并询问，不合并绑定”。一次人工决定覆盖整批，但每项仍有
+ * 独立 credential、before/after 和回读。任一敏感项会把整批提升为强确认。
  */
 export async function askBatchConfirmation(
   intents: readonly WriteIntent[],
@@ -159,31 +125,23 @@ export async function askBatchConfirmation(
   return { decision: 'rejected', ...(correction ? { correction } : {}) };
 }
 
-/** Short negatives are refusals; real sentences are instructions. */
+/** 简短否定词只表示拒绝，具有内容的句子才作为纠正指令。 */
 function isCorrection(answer: string, strength: ConfirmStrength): boolean {
   if (answer === '') return false;
   const lower = answer.toLowerCase();
   if (['n', 'no', 'y', 'nope', 'cancel', 'stop'].includes(lower)) return false;
-  // At strong strength a near-miss on the word is a failed approval attempt,
-  // not a new instruction — passing "Confirm!" to the model as a correction
-  // would have it guess at an instruction the user never gave.
+  // 强确认词的近似输入属于批准失败，不是新指令；不能让模型把 “Confirm!” 猜成纠正意图。
   if (strength === 'strong' && lower.startsWith(STRONG_CONFIRM_WORD)) return false;
   return true;
 }
 
 /**
- * Render the confirmation card as a terminal string.
- *
- * Visual language:
- * - ordinary write  → gray border, dim label text, cyan "after" value
- * - sensitive/strong → yellow border throughout, bolded purpose line
- * - before → after  → dim(before)  →  bold(after)  so the eye goes to what changes
- * - purpose sentence → bold, above the table, separated by a blank row
+ * 渲染终端确认卡。普通写入使用灰色边框，敏感写入使用黄色；旧值弱化、新值突出，
+ * 语义目的置于字段表之前，使视线优先落在“为什么改”和“改成什么”。
  */
 function renderCard(intent: WriteIntent, strength: ConfirmStrength): string {
   const sensitive = strength === 'strong';
-  // Border colorizer: yellow for sensitive ops so the card is unmissable,
-  // gray for ordinary ops so it reads as "routine but requires attention".
+  // 敏感操作使用醒目黄色，普通操作使用“常规但仍需注意”的灰色。
   const border = sensitive ? yellow : gray;
 
   const fields: [string, string][] = [['Action', intent.verb]];
@@ -193,7 +151,7 @@ function renderCard(intent: WriteIntent, strength: ConfirmStrength): string {
   const hasAfter = intent.after !== undefined && intent.after !== null;
 
   if (hasBefore && hasAfter) {
-    // dim the current value, highlight the new one — the eye should land on the change.
+    // 弱化当前值、突出新值，使视线落在变化本身。
     const changeRow = dim(display(intent.before)) + '  ' + glyph.arrow + '  ' + cyan(bold(display(intent.after)));
     fields.push(['Change', changeRow]);
   } else if (hasAfter) {
@@ -212,7 +170,7 @@ function renderCard(intent: WriteIntent, strength: ConfirmStrength): string {
   }
 
   const labelWidth = Math.max(...fields.map(([l]) => visibleWidth(l)));
-  // Labels are dim; values keep their own colouring (set above per row).
+  // 标签统一弱化，各行值保留上方设置的语义颜色。
   const rows = fields.map(
     ([label, value]) =>
       dim(label + ' '.repeat(labelWidth - visibleWidth(label))) + '   ' + value,
@@ -225,14 +183,8 @@ function renderCard(intent: WriteIntent, strength: ConfirmStrength): string {
 }
 
 /**
- * Render one card for a batch of writes.
- *
- * The plan hiding in a batch is the write that does not match the others, and
- * enumerating forty near-identical rows is how a human stops reading before
- * reaching it. So: when one value dominates, the card collapses to "N of M →
- * value (pattern)" plus an explicit, un-collapsed list of whatever deviates.
- * Only when there is no dominant value does it fall back to listing everything
- * — a small batch reads fine either way, and this never silently drops a row.
+ * 渲染批量确认卡。大量近似行会掩盖异常项，因此存在主导值时折叠为模式摘要，并把偏离项
+ * 明确逐条列出；不存在主导值时才展示全部，任何分支都不能静默遗漏写入项。
  */
 function renderBatchCard(
   intents: readonly WriteIntent[],

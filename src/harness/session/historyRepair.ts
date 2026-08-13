@@ -2,11 +2,10 @@ import type { ChatCompletionMessageParam } from 'openai/resources/chat/completio
 import { splitTurns } from './tokenEstimate.js';
 
 /**
- * Normalise a transcript loaded from older versions that could persist an
- * interrupted tool call. Tool messages must immediately follow the assistant
- * message that issued them; moving known results there and synthesising a
- * failure for missing ones makes the protocol valid again without discarding
- * the user's later messages.
+ * 修复旧版本可能落盘的中断 tool call。
+ *
+ * tool 消息必须紧跟发起它的 assistant 消息；将已有结果移回对应位置，并为缺失结果
+ * 补入失败消息，可在不丢弃后续用户消息的前提下恢复合法协议序列。
  */
 export function repairToolCallPairs(
   messages: ChatCompletionMessageParam[],
@@ -22,7 +21,7 @@ export function repairToolCallPairs(
   const repaired: ChatCompletionMessageParam[] = [];
   for (const message of messages) {
     if (message.role === 'tool' && 'tool_call_id' in message) {
-      // Tool results are emitted directly after their assistant instead.
+      // tool 结果统一在对应 assistant 后写入，原位置不再保留。
       continue;
     }
     repaired.push(message);

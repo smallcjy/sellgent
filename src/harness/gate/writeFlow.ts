@@ -126,7 +126,7 @@ export async function requestBatchWrite(
       readback,
     );
     outcomes.push({ ...outcome, verdict });
-    // Writes already completed are not rolled back; the first failure stops the batch.
+    // 已完成写入不做自动回滚；首个失败立即停止后续项目，避免扩大未知状态。
     if (verdict && !verdict.ok) break;
   }
   return outcomes;
@@ -142,8 +142,8 @@ export async function requestWrite(
     return { kind: 'refused', message: 'Write command cannot be empty.' };
   }
 
-  // Freshness is first because every later fact must describe the element the
-  // model actually saw, not whatever currently occupies the same ref.
+  // freshness 必须先于所有意图探测，确保后续事实描述的是模型看到的元素，
+  // 而不是当前恰好占用同一 ref 的另一个元素。
   const refusal = await preflightWrite(deps, command, signal);
   if (refusal) return refusal;
 
@@ -199,8 +199,7 @@ export async function requestWrite(
     ...(sensitivity.reason ? { sensitivityReason: sensitivity.reason } : {}),
   });
 
-  // Stateful controls need a just-before/just-after comparison; successful
-  // browser process exit alone does not prove a click changed the page.
+  // 有状态控件必须比较紧邻写入前后的页面状态；浏览器进程成功退出不能证明点击已生效。
   const stateBefore = await readbackState(deps.perception, command, probeResult.role, signal);
   const outcome = await deps.channel.write(command, credential, signal);
   if (outcome.kind === 'refused') return outcome;

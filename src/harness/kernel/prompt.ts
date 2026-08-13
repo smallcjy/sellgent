@@ -1,11 +1,10 @@
 import { BROWSER_CAPABILITIES } from '../memory/capability/prompt.js';
 
 /**
- * The system prompt.
+ * 领域中立的系统 Prompt。
  *
- * No e-commerce vocabulary. The previous prompt described products, prices, and
- * stock levels, which meant every non-retail task was being handled by a model
- * primed for retail. The channel is domain-neutral, so this is too.
+ * 核心层不能预置商品、价格或库存等电商词汇，否则非零售任务也会受到错误先验影响；
+ * 领域知识应由 Capability 和任务上下文提供。
  */
 export function systemPrompt(): string {
   return `

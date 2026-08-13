@@ -305,8 +305,7 @@ export async function withColumnLabels(
       stdout: annotateColumns(outcome.result.stdout, cells),
     };
   } catch {
-    // Geometry is an enhancement, never a precondition. The plain snapshot
-    // is still a true account of the page.
+    // 几何列标注只是增强信息；失败时原始 snapshot 仍是可信页面事实，不能连带丢弃。
   }
 }
 

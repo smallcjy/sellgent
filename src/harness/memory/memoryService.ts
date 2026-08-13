@@ -45,40 +45,31 @@ export interface MemoryServiceDeps {
   onRetrievalDiagnostic?: (diagnostic: RetrievalControllerDiagnostic) => void;
   onRetrievalAttribution?: (trace: RetrievalAttributionTrace) => void;
   /**
-   * Memory base directory, used to resolve `[[name]]` knowledge references.
-   * Required alongside `templateStore` for templates that reference knowledge.
+   * Memory 基础目录，用于解析 [[name]] 知识引用；模板引用知识时必须与 templateStore
+   * 一并提供。
    */
   memoryDir?: string;
-  /** Context budget and char ratio, so knowledge size can be capped at load. */
+  /** 上下文预算及字符折算比例，用于在加载时限制知识大小。 */
   budget?: number;
   charsPerToken?: number;
-  /** Reports a memory being learned or a failure to learn one. */
+  /** 报告 Memory 学习成功或失败。 */
   onNotice?: (message: string) => void;
 }
 
 
 /**
- * Composes the retrieval controller with route, template, knowledge, and
- * correction lifecycles behind the narrow port consumed by the kernel.
- *
- * Distillation is deliberately fire-and-forget. It costs an LLM call, and
- * making the user wait for it at the moment they corrected the agent would
- * charge them for a bookkeeping step they did not ask for — they are mid-task,
- * and the correction has already been passed to the model as an instruction.
+ * 在 Kernel 消费的窄接口后组合检索控制器以及 route、template、knowledge 和 correction
+ * 生命周期。蒸馏刻意异步执行：纠正已作为指令交给模型，用户不应等待额外的记账步骤。
  */
 export class MemoryService implements MemoryPort {
-  /** In-flight distillations, so shutdown can wait for them. */
+  /** 正在执行的蒸馏任务，供退出时统一等待。 */
   private pending: Promise<unknown>[] = [];
   /**
-   * The url whose landmark check most recently failed.
-   *
-   * The check is retried as the agent navigates, because landmarks sit at the
-   * destination and "not there yet" is the normal early answer. But retrying on
-   * a page that already said no costs one snapshot per round for an answer that
-   * cannot have changed.
+   * 最近一次 landmark 校验失败的 URL。导航过程中“尚未到达”是正常状态，应在页面变化后
+   * 重试；同一 URL 每轮重复校验只会浪费 snapshot，不会得到新结论。
    */
   private lastRejectedAt: string | undefined;
-  /** The route is revalidated on each page, but its retrieval is cached by scope. */
+  /** route 在每个新页面重新验证，但候选检索按作用域缓存。 */
   private lastRouteCandidate: CachedRouteCandidate | undefined;
   private readonly retrieval: RetrievalController;
 
@@ -140,25 +131,19 @@ export class MemoryService implements MemoryPort {
   }
 
   /**
-   * The route for this request, if one is stored and the page still matches it.
+   * 返回目标匹配且仍适用于当前页面的 route。
    *
-   * Three gates, all decided by code. The model is never asked whether its own
-   * memory still holds; STALE (2605.06527) measures that at 55.2%, and 45% wrong
-   * on a real account is not a rate worth having.
+   * 三道校验全部由确定性代码完成，不能让模型自行判断其 Memory 是否仍有效：
    *
    *   1. a stored route whose goal the request covers   (`bestRoute`)
    *   2. same origin as where the landmarks were taken
    *   3. every landmark resolves on the live page       (`checkLandmarks`)
    *
-   * Returns '' at every failure, and silently: a dropped hint leaves the agent
-   * exploring exactly as it did before there was route memory, which is the
-   * behaviour to fall back to. Telling the user their route did not apply turns
-   * our bookkeeping into their problem.
+   * 任一失败都静默返回空串，使 Agent 回退到没有 route 时的正常探索；内部记忆未命中
+   * 不应成为用户需要处理的问题。
    *
-   * Called every round rather than once, because gate 3 is a question about
-   * *now*. Landmarks are recorded at the destination, so on the round that opens
-   * the site they legitimately do not resolve yet — that is "not there yet", not
-   * "expired", and the two are indistinguishable from a single look.
+   * 每轮调用是因为第三道校验取决于当前页面。landmark 记录于目的地，刚打开站点时
+   * 未解析可能只是“尚未到达”，单次观察无法将其与“已失效”区分。
    */
   async recallRoute(request: string, signal?: AbortSignal): Promise<string> {
     if (!this.deps.account) return '';
@@ -199,16 +184,13 @@ export class MemoryService implements MemoryPort {
     }
 
     const route = entry.route;
-    // Gate 2 before gate 3: comparing two strings is free, and a different
-    // origin is rejected without paying for a snapshot.
+    // 先比较 origin，再做 landmark snapshot，避免为明显不同站点支付页面读取成本。
     if (originOf(route.capturedAt) !== origin) {
       recordValidation('fallback', 'route_origin_mismatch');
       return '';
     }
 
-    // Re-checking the same url every round costs a snapshot and can only give
-    // the same answer. Retrying is still right — the page changes under us as
-    // the agent navigates — but only once per page.
+    // 同一 URL 的重复检查只会得到相同结果；导航到新页面后才值得重试。
     if (this.lastRejectedAt === url) {
       recordValidation('fallback', 'route_landmark_previously_rejected');
       return '';
@@ -238,28 +220,17 @@ export class MemoryService implements MemoryPort {
       at: new Date().toISOString(),
     })}`);
     const task = this.learn(correction, proposed).catch(() => {
-      // Failing to learn is never allowed to surface as a task failure. The
-      // user corrected the agent and the agent acted on it; whether we also
-      // filed it away is our problem, not theirs.
+      // 学习失败不能表现为任务失败；纠正已经被 Agent 执行，是否成功归档是内部问题。
     });
     this.pending.push(task);
   }
 
   /**
-   * Silently distill and store a route from a finished run.
-   *
-   * No user prompt. Routes are "the product getting smarter" — zero-friction
-   * knowledge accumulation that makes future runs faster and more reliable.
-   * The user experiences this as the agent needing less exploration over time,
-   * not as a question answered.
-   *
-   * Failures are silent too: a route that doesn't distill cleanly just doesn't
-   * get stored, and the next run explores from scratch as it would have anyway.
+   * 从成功运行中静默蒸馏并保存 route。该过程不询问用户；成功只会减少未来探索，失败则
+   * 不保存并回退到原有探索行为，不能影响已经完成的任务。
    */
   async offerRoute(run: RouteLearningCandidate, signal?: AbortSignal): Promise<void> {
-    // No landmarks means no expiry check, and a route hint without one is the
-    // thing this design exists to prevent. Each skip reason is logged for
-    // debugging, but never surfaces to the user.
+    // 没有 landmark 就无法判断 route 是否过期，因此禁止保存；跳过原因仅供诊断，不打扰用户。
     if (!run.snapshotBeforeLastWrite || !run.urlBeforeLastWrite) {
       this.deps.onDebug?.('route not stored: no page was captured before the write');
       return;
@@ -310,10 +281,7 @@ export class MemoryService implements MemoryPort {
   }
 
   /**
-   * Recall a task template by name and render it with user data.
-   *
-   * Templates are explicitly invoked (`/templateName <data>`), not fuzzy-matched
-   * by goal. By the time this is called, the user has chosen to run this template.
+   * 按名称召回模板并用用户数据渲染。模板由 /templateName 显式选择，不按目标模糊匹配。
    */
   async recallTemplate(
     templateName: string,
@@ -349,10 +317,7 @@ export class MemoryService implements MemoryPort {
   }
 
   /**
-   * The catalogue of knowledge documents, for the prompt.
-   *
-   * Names and sources, everything the user keeps, unfiltered. Returns '' when
-   * there are none — a user with no documents is told nothing about documents.
+   * 供 Prompt 使用的知识目录，包含全部文档名称和来源；无文档时返回空串，避免注入无用说明。
    */
   async knowledgeCatalogue(): Promise<string> {
     if (!this.deps.knowledgeStore) return '';
@@ -364,11 +329,8 @@ export class MemoryService implements MemoryPort {
   }
 
   /**
-   * Read one knowledge document for the `knowledge` tool.
-   *
-   * Size is enforced by the unified request packer, which sees the page,
-   * history, runtime context, and tool schemas together. A storage adapter
-   * cannot safely reserve a fixed share without seeing those competing costs.
+   * 为 knowledge 工具读取一份文档。大小由统一请求 packer 控制，因为只有它能同时看到
+   * 页面、历史、运行时上下文和工具 schema；存储层不能独自预留固定比例。
    */
   async loadKnowledge(
     name: string,
@@ -394,7 +356,7 @@ export class MemoryService implements MemoryPort {
     return { ok: true, text };
   }
 
-  /** Wait for in-flight distillations. Called at shutdown so nothing is lost. */
+  /** 退出时等待仍在执行的蒸馏，避免丢失已提交的纠正。 */
   async drain(): Promise<void> {
     const inFlight = this.pending;
     this.pending = [];

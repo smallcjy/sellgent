@@ -2,24 +2,10 @@ import { spawn } from 'node:child_process';
 import type { ChildProcess, SpawnOptions } from 'node:child_process';
 
 /**
- * The one channel. It only speaks browser.
+ * 只执行浏览器命令的进程边界。
  *
- * Two properties matter more than anything else here:
- *
- *  1. **The model's subcommand is an argv array, never a string.** No shell, no
- *     quoting, no concatenation — so there is no construction under which a
- *     browser command becomes some other program. `shell: false` is not a
- *     hardening flag, it is the reason this channel is allowed to exist at all
- *     when the user has handed over a real logged-in account.
- *
- *  2. **Global flags belong to the runtime, never to the model.** The model
- *     supplies `["click", "@e2"]`; the session, the output caps, and every
- *     other global option are prepended here. If the model could reach a
- *     global flag it could point `--session` at another session or widen
- *     `--allowed-domains`, and classifying argv[0] would stop meaning anything.
- *
- * Output comes back verbatim. Callers see what the browser actually said,
- * which is what lets the model observe rather than guess.
+ * 模型只能提供 argv 数组，永不形成 shell 字符串；全局参数完全由运行时组装，模型不能
+ * 改写 session 或其他边界配置。浏览器输出原样返回，使上层依据真实页面事实而非猜测。
  */
 
 export type SpawnFunction = (
@@ -29,42 +15,41 @@ export type SpawnFunction = (
 ) => ChildProcess;
 
 export interface ChannelExecOptions {
-  /** Session name. Required: an unnamed session would share state across runs. */
+  /** 会话名；禁止为空，避免不同运行共享匿名状态。 */
   sessionName: string;
-  /** Path to the browser CLI binary. */
+  /** 浏览器 CLI 二进制路径。 */
   binaryPath: string;
-  /** Per-command timeout in milliseconds. */
+  /** 单条命令超时，单位毫秒。 */
   timeoutMs: number;
-  /** Cancels an in-flight command (Ctrl+C during a turn). */
+  /** 取消执行中的命令，用于回合中的 Ctrl+C。 */
   signal?: AbortSignal;
-  /** Ask for a JSON envelope instead of prose. Used by internal probes. */
+  /** 请求 JSON envelope 而非文本，供内部 probe 使用。 */
   json?: boolean;
-  /** Truncate page-sourced output at N characters. */
+  /** 将页面来源的输出限制在 N 个字符内。 */
   maxOutput?: number;
-  /** Wrap page-sourced output in boundary markers. */
+  /** 为页面来源的输出添加边界标记。 */
   contentBoundaries?: boolean;
-  /** Reuse an existing Chrome profile, so the user's own login carries over. */
+  /** 复用 Chrome profile 以保留用户登录态。 */
   profile?: string;
-  /** Load saved auth state (cookies + localStorage) from a JSON file. */
+  /** 从 JSON 文件加载 cookies 与 localStorage。 */
   state?: string;
-  /** Show the browser window. Default is headless. */
+  /** 显示浏览器窗口；缺省为无头模式。 */
   headed?: boolean;
   /**
-   * Launch flags for Chrome itself, not for the CLI. Sent as one
-   * comma-separated `--args` value, which is the form upstream expects.
+   * 传给 Chrome 而非 CLI 的启动参数；按上游协议合并为一个逗号分隔的 --args 值。
    */
   chromeArgs?: readonly string[];
-  /** Injected for tests. */
+  /** 测试时注入，生产环境使用 node:child_process.spawn。 */
   spawnFn?: SpawnFunction;
 }
 
-/** What the browser said. Not interpreted, not mapped to a status code. */
+/** 浏览器原始输出，不解释其语义，也不映射成领域状态。 */
 export interface ChannelResult {
-  /** Process exit code; null when killed by a signal. */
+  /** 进程退出码；被信号终止时为 null。 */
   exitCode: number | null;
-  /** Verbatim stdout. */
+  /** 原样 stdout。 */
   stdout: string;
-  /** Verbatim stderr. */
+  /** 原样 stderr。 */
   stderr: string;
 }
 
@@ -76,12 +61,8 @@ export class ChannelAbortError extends Error {
 }
 
 /**
- * Run one browser subcommand.
- *
- * `argv` is the model's subcommand: verb first, then its own arguments. It is
- * passed through untouched — classification happens before this function is
- * reached, not inside it. Keeping the decision out of here means there is
- * exactly one place that decides what may run, instead of two that can drift.
+ * 执行一条浏览器子命令。argv 原样透传；分类必须在到达此函数前完成，避免进程层
+ * 再形成一套可能漂移的准入规则。
  */
 export function execChannel(
   argv: readonly string[],
@@ -104,7 +85,7 @@ export function execChannel(
     let settled = false;
 
     const child = spawnFn(options.binaryPath, args, {
-      shell: false, // Never a shell. See the note at the top of this file.
+      shell: false, // 安全边界：浏览器 argv 永远不能进入 shell。
       timeout: options.timeoutMs,
     });
 
@@ -126,9 +107,7 @@ export function execChannel(
     child.stderr?.on('data', (chunk: Buffer) => {
       stderr += chunk.toString();
     });
-    // A non-zero exit is a fact about the page, not an exception. The model
-    // needs to read it to decide what to do next, so it resolves like any
-    // other outcome; only cancellation and spawn failure reject.
+    // 非零退出码是浏览器事实，模型需要读取它后决定下一步；只有取消和进程启动失败 reject。
     child.on('exit', (code: number | null) =>
       settle(() => resolve({ exitCode: code, stdout, stderr })),
     );
@@ -140,7 +119,7 @@ export function execChannel(
   });
 }
 
-/** Global flags, assembled by the runtime. The model never contributes here. */
+/** 由运行时组装的全局参数；模型不能参与。 */
 function globalArgs(options: ChannelExecOptions): string[] {
   const args = ['--session', options.sessionName];
   if (options.json) args.push('--json');

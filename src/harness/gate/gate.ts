@@ -38,10 +38,10 @@ export interface GateDeps {
 }
 
 /**
- * The only public write entrance and the only approval-credential issuer.
+ * 唯一公开写入口，也是唯一的批准 credential 签发边界。
  *
- * Flow modules own preflight and execution sequencing; this façade retains the
- * mutable permission policy, ref witness, page binding, and credential boundary.
+ * flow 模块负责写前检查与执行时序；Gate 门面只保留可变权限策略、ref witness、
+ * 页面绑定和 credential 签发，从而避免流程细节形成第二个安全入口。
  */
 export class Gate {
   private readonly channel: Channel;
@@ -91,11 +91,8 @@ export class Gate {
   }
 
   /**
-   * Record the page identity that future writes must still match.
-   *
-   * Both witness and freshness use the same structured ref map. Mixing the
-   * model-facing text snapshot with the JSON probe makes untouched container
-   * names compare unequal, so the extra probe here is deliberate.
+   * 记录后续写入必须继续匹配的页面身份。witness 与 freshness 必须使用同一种结构化
+   * ref map；若混用模型文本 snapshot 和 JSON probe，未变化的容器名称也可能比较不等。
    */
   async witnessPage(signal?: AbortSignal): Promise<void> {
     this.witness.record(await this.perception.refMapWithColumns(signal));
@@ -151,7 +148,7 @@ export class Gate {
     }
   }
 
-  /** Credential construction stays physically inside the public Gate boundary. */
+  /** credential 的实际构造保持在 Gate 边界内，flow 只能请求签发。 */
   private issueCredential(request: CredentialRequest): ApprovalCredential {
     return createCredential(request);
   }

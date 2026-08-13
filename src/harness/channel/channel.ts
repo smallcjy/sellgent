@@ -13,14 +13,10 @@ import type {
 import type { PermissionLevel } from '../../runtime/config/config.js';
 
 /**
- * The channel's front door: classify, then run or refuse.
+ * 浏览器通道的唯一入口：先分类，再执行或拒绝。
  *
- * Everything the model wants from the browser comes through here. Reads run.
- * Writes require a single-use ApprovalCredential issued by the gate. Anything
- * unclassified is refused.
- *
- * The credential type has no public constructor — "execute a write without
- * approval" is a compile error at every call site, not a runtime check.
+ * 读取可直接执行；写入必须携带 Gate 签发的一次性 ApprovalCredential；未分类命令
+ * 一律拒绝。credential 没有公开构造方式，因此绕过批准写入在调用处即无法通过类型检查。
  */
 
 export interface ChannelConfig {
@@ -28,70 +24,54 @@ export interface ChannelConfig {
   sessionName: string;
   timeoutMs: number;
   maxOutput: number;
-  /** Chrome profile to reuse, so the user's own logged-in session carries over. */
+  /** 复用的 Chrome profile，用于保留登录态。 */
   profile?: string;
-  /** Show the browser window instead of running headless. */
+  /** 是否显示浏览器窗口，而非无头运行。 */
   headed?: boolean;
-  /** Launch flags for Chrome itself. See STEALTH_ARGS. */
+  /** 传给 Chrome 本身的启动参数，见 STEALTH_ARGS。 */
   chromeArgs?: readonly string[];
 }
 
 /**
- * Chrome launch flags applied to every session.
+ * 应用于所有会话的 Chrome 启动参数。
  *
- * Without this, Chrome reports `navigator.webdriver === true` and login-gated
- * sites restrict or refuse sign-in. That one property is the whole problem:
- * agent-browser does not pass `--enable-automation`, so the infobar and the
- * detections keyed on it are already absent, and the user agent it reports is
- * the same one a hand-opened Chrome reports.
- *
- * Assembled by the runtime like every other global flag — the model does not
- * contribute launch arguments. Extend via BROWSER_CHROME_ARGS rather than here.
+ * 该参数避免 `navigator.webdriver === true` 导致登录站点限制访问。它属于运行时配置，
+ * 模型不能提供或拼接启动参数；额外参数应通过 BROWSER_CHROME_ARGS 配置。
  */
 export const STEALTH_ARGS = [
   '--disable-blink-features=AutomationControlled',
 ] as const;
 
 /**
- * Audit metadata attached to an approved write outcome, used by the kernel for
- * logging.
+ * 已批准写入携带的审计元数据，供 Kernel 落盘。
  *
- * Copied off the credential rather than re-derived by the caller: the credential
- * is what the gate actually issued, so it is the only account of the approval
- * that cannot disagree with what happened. A kernel that re-classified the
- * command to fill this in would be a second decision point, and two of them
- * drift — the same reason classification does not live in the loop.
+ * 数据必须从实际消费的 credential 复制，不能由调用方重新推断；后者会制造第二个
+ * 决策源，使审计结论与真正执行的批准发生漂移。
  */
 export interface WriteAudit {
   credentialId: string;
   /**
-   * Whether the target's table column was part of the credential's binding.
-   *
-   * False means there was no column to bind — most pages are not tables — not
-   * that a check was skipped. It is recorded because with it the audit trail
-   * can say which writes carried the stronger binding and which fell back to
-   * role and name alone; without it that distinction is unrecoverable.
+   * 目标表格列是否参与 credential 绑定。false 表示目标没有可绑定列，而非跳过检查；
+   * 审计据此区分“列级强绑定”和“仅 role/name 绑定”。
    */
   columnVerified: boolean;
   before: unknown;
   after: unknown;
-  /** 'human' when the user answered a card; 'auto' when the level let it pass. */
+  /** human 表示用户确认，auto 表示当前权限级别自动放行。 */
   approvalMode: ApprovalMode;
-  /** The permission level in force when this ran. */
+  /** 执行当时生效的权限级别。 */
   permissionLevel: PermissionLevel;
-  /** Ordinary or sensitive, as the gate classified it before asking. */
+  /** Gate 在确认前判定的普通或敏感写入。 */
   sensitivity: WriteSensitivity;
-  /** Why it was sensitive. Absent when ordinary. */
+  /** 敏感原因；普通写入不存在该字段。 */
   sensitivityReason?: SensitivityReason;
 }
 
 /**
- * What replaces a credential value on its way to disk.
+ * credential 值落盘前的替代文本。
  *
- * The card shows the real value — INVARIANTS #8: a user cannot approve
- * `<REDACTED>`. The audit log does not — INVARIANTS #14: no credential, token,
- * or password in plaintext on disk. Both hold because the card reads the intent
- * in memory and the log reads this.
+ * 确认卡必须展示真实值供用户判断，但审计日志不能明文保存 credential、token 或密码；
+ * 前者读取内存中的 intent，后者只读取此脱敏结果。
  */
 const REDACTED = '<redacted: credential value>';
 
@@ -112,7 +92,7 @@ type RefusedChannelOutcome = { kind: 'refused'; reason?: string; message: string
 
 export type ChannelOutcome = RanChannelOutcome | RefusedChannelOutcome;
 
-/** A write result whose effect was checked against the page afterward. */
+/** 已对页面进行写后回读验证的结果。 */
 export type VerifiedChannelOutcome =
   | (RanChannelOutcome & { verdict: Verdict })
   | RefusedChannelOutcome;
@@ -127,16 +107,13 @@ export type ApprovedFixedProgramResult<T> =
   | { ok: false; reason: 'invalid_credential' | 'binding_mismatch' };
 
 export class Channel {
-  /** Profile set at construction time or later by the model via set-profile. */
+  /** 构造时设置或随后通过 set-profile 更新的 profile。 */
   private sessionProfile: string | undefined;
-  /** Auth state file set by the model via set-state. */
+  /** 通过 set-state 设置的认证状态文件。 */
   private sessionState: string | undefined;
   /**
-   * Whether any command has reached the browser.
-   *
-   * Read by `close`: a session that never dispatched has no daemon to shut
-   * down, and spawning the binary to tell it so costs ~900ms on the way out of
-   * a conversation that never opened a page.
+   * 是否有命令真正到达浏览器。未 dispatch 的会话没有 daemon 可关闭，close 据此避免
+   * 为一个从未打开页面的会话额外启动二进制。
    */
   private dispatched = false;
 
@@ -148,18 +125,16 @@ export class Channel {
     return this.config.sessionName;
   }
 
-  /** Update the profile used by subsequent browser commands. */
+  /** 更新后续浏览器命令使用的 profile。 */
   setProfile(profile: string | undefined): void {
     this.sessionProfile = profile;
   }
 
   /**
-   * Run a read. Writes cannot reach this method — `classify` sends them to the
-   * refusal branch, and there is no argument here that could carry approval.
+   * 执行读取。写命令会被 classify 导向拒绝分支，并且该方法没有可携带批准的参数。
    */
   async read(argv: readonly string[], signal?: AbortSignal): Promise<ChannelOutcome> {
-    // Meta-commands are handled here, before browser dispatch.
-    // They configure the channel session and never reach agent-browser.
+    // meta 命令在 dispatch 前配置 Channel 会话，不会传给 agent-browser。
     const meta = this.handleMeta(argv);
     if (meta !== null) return meta;
 
@@ -187,11 +162,8 @@ export class Channel {
   }
 
   /**
-   * Run an approved write.
-   *
-   * Reaching this method requires an `ApprovalCredential`, which only the gate
-   * can produce. The credential is validated and consumed (marked as used) to
-   * prevent replay.
+   * 执行已批准写入。调用必须携带仅 Gate 可签发的 ApprovalCredential；执行前验证并
+   * 消费它，以阻止重放。
    */
   async write(
     argv: readonly string[],
@@ -217,9 +189,8 @@ export class Channel {
   }
 
   /**
-   * An internal read the model did not ask for: verifying an action landed,
-   * reading a field back before executing against it. Kept separate from
-   * `read` so audit can tell "the model looked" from "we checked".
+   * 模型未直接请求的内部读取，用于写前取值或写后验证。与 read 分开，使审计能够区分
+   * “模型主动查看”和“系统执行校验”。
    */
   async probe(argv: readonly string[], signal?: AbortSignal): Promise<ChannelOutcome> {
     if (classify(argv) !== 'read') {
@@ -232,7 +203,7 @@ export class Channel {
     return { kind: 'ran', verbClass: 'read', result };
   }
 
-  /** Execute a trusted installed page program for a deterministic read or probe. */
+  /** 执行已安装且可信的页面程序，用于确定性读取或探测。 */
   async runFixedProgram(program: string, signal?: AbortSignal): Promise<ChannelResult> {
     return this.run(['eval', program], {
       json: true,
@@ -241,10 +212,8 @@ export class Channel {
   }
 
   /**
-   * Open a short-lived fixed-program executor using one bound credential.
-   *
-   * The credential is consumed before the callback can mutate the page. The
-   * executor cannot be retained and reused after the callback returns.
+   * 使用一个已绑定 credential 打开短生命周期的固定程序执行器。credential 在回调获得
+   * 写入能力前即被消费；回调返回后执行器立即失效，不能被保存后复用。
    */
   async withApprovedFixedProgramExecution<T>(
     credential: ApprovalCredential,
@@ -283,15 +252,11 @@ export class Channel {
   }
 
   /**
-   * Close the browser session owned by this channel.
-   *
-   * Not routed through the gate: this is system-level cleanup, not a
-   * user-account write. Called at shutdown to terminate the agent-browser
-   * daemon and its Chrome instance. Errors are suppressed — if the session
-   * is already gone, there is nothing to clean up.
+   * 关闭该 Channel 持有的浏览器会话。此操作是系统资源清理而非用户账号写入，因此
+   * 不经过 Gate；会话已消失时忽略错误。
    */
   async close(): Promise<void> {
-    if (!this.dispatched) return; // Nothing ever opened; nothing to close.
+    if (!this.dispatched) return; // 从未打开浏览器，无需启动进程执行关闭。
     try {
       await execChannel(['close'], {
         binaryPath: this.config.binaryPath,
@@ -299,7 +264,7 @@ export class Channel {
         timeoutMs: 5_000,
       });
     } catch {
-      // Session may already be gone. Not an error.
+      // 会话可能已被外部关闭，此时无需继续处理。
     }
   }
 
@@ -322,31 +287,23 @@ export class Channel {
       ...(opts.signal ? { signal: opts.signal } : {}),
     });
 
-    // Chrome's singleton lock causes a specific failure: when Chrome detects
-    // another process already owns the profile, it hands off the command and exits
-    // cleanly with code 0 before ever writing DevToolsActivePort. This happens
-    // during the window when a previous Chrome is shutting down but hasn't fully
-    // released the lock yet.
-    //
-    // Retrying immediately hits the same lock. Wait for the lock to clear, then
-    // retry once. This consumes the transient race condition here rather than
-    // surfacing it to the model, which would retry instantly and fail again.
+    // 上一个 Chrome 正在退出但尚未释放 SingletonLock 时，新进程会在写入
+    // DevToolsActivePort 前提前退出。立即重试仍会撞锁，因此在 Channel 内等待锁释放后
+    // 只重试一次，避免把瞬态竞争暴露给只会立即重试的模型。
     if (
       result.exitCode === 1 &&
       result.stderr.includes('Chrome exited early') &&
       result.stderr.includes('exit code: 0') &&
       result.stderr.includes('DevToolsActivePort')
     ) {
-      // Wait for the lock to clear. The profile directory's SingletonLock symlink
-      // disappears when the owning Chrome exits. Poll it with a bounded timeout.
+      // 持有进程退出后 SingletonLock 链接会消失；使用有界轮询等待。
       const lockCleared = await this.waitForProfileLock(10_000, opts.signal);
       if (!lockCleared) {
-        // Timeout expired, lock still held. Return the original error — the lock
-        // is genuinely held by another process, not a transient shutdown race.
+        // 超时后仍持锁说明并非瞬态退出竞争，保留原始错误。
         return result;
       }
 
-      // Lock cleared. Retry once.
+      // 锁已释放，仅重试一次。
       return execChannel(argv, {
         binaryPath: this.config.binaryPath,
         sessionName: this.config.sessionName,
@@ -366,17 +323,15 @@ export class Channel {
   }
 
   /**
-   * Wait for Chrome's SingletonLock to be released.
-   *
-   * Returns true when the lock file disappears (or was never present), false if
-   * the timeout expires while the lock is still held. Polls every 500ms.
+   * 等待 Chrome 释放 SingletonLock。锁不存在或在超时前消失时返回 true；
+   * 超时仍持有则返回 false，每 500ms 轮询一次。
    */
   private async waitForProfileLock(
     timeoutMs: number,
     signal?: AbortSignal,
   ): Promise<boolean> {
     if (!this.sessionProfile) {
-      // No profile configured — can't check the lock. Assume it's clear.
+      // 未配置 profile 时无法定位锁文件，按无锁处理。
       return true;
     }
 
@@ -394,14 +349,10 @@ export class Channel {
   }
 
   /**
-   * Channel meta-commands: configure this session without touching the browser.
+   * 不触达浏览器的 Channel meta 命令。处理成功返回 ChannelOutcome，未匹配返回 null。
    *
-   * Returns a ChannelOutcome when it handles the command, null otherwise.
-   * The caller proceeds to normal dispatch only on null.
-   *
-   * These exist because the flags they set (--profile, --state) are global flags
-   * in agent-browser's syntax — they must precede the command. The model cannot
-   * splice them there directly, so meta-commands are the clean interface.
+   * --profile 与 --state 在 agent-browser 中是必须位于命令前的全局参数，模型无权
+   * 拼接全局参数，因此通过受控 meta 命令更新会话配置。
    */
   private handleMeta(argv: readonly string[]): ChannelOutcome | null {
     const verb = argv[0];
@@ -438,7 +389,7 @@ export class Channel {
 export { ChannelAbortError };
 export type { ChannelResult, VerbClass };
 
-/** Build a read outcome with a plain-text message, for meta-command responses. */
+/** 为 meta 命令构造纯文本读取结果。 */
 function ok(text: string): ChannelOutcome {
   return {
     kind: 'ran',

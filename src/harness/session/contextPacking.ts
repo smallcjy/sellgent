@@ -37,10 +37,10 @@ export type ContextDropReason =
   | 'superseded_observation';
 
 export interface ToolResultPacking {
-  /** Full-to-small renderings. Every rendering must preserve whole semantic items. */
+  /** 从完整到精简的候选表示；每一种都必须保留完整语义项，不能从中截断。 */
   variants: readonly string[];
   category: 'evidence' | 'knowledge';
-  /** A conflict group or exact document cannot be represented by an empty fallback. */
+  /** 冲突组或精确文档不能降级为空结果。 */
   required?: boolean;
 }
 
@@ -204,8 +204,7 @@ export function packLlmView(
       return false;
     };
 
-    // Page evidence is already in the mandatory transcript. Runtime context
-    // consumes only what remains, without fixed percentage partitions.
+    // 页面证据已包含在必保留历史中；运行时上下文只使用剩余预算，不预设固定比例。
     addRuntime('template', runtime.template, true);
     let droppedCapabilities = 0;
     for (const prompt of runtime.capabilityPrompts ?? []) {
@@ -469,9 +468,8 @@ function contextDiagnostics(input: {
 }
 
 /**
- * A restored transcript describes a browser process that no longer exists.
- * This message is derived at read time rather than persisted, so it cannot
- * become a recursive part of the conversation or alter the saved history.
+ * 恢复的会话描述的是已经结束的浏览器进程，其中的页面观察和 ref 可能失效。
+ * 提示在读取时动态注入而不落盘，避免它递归进入会话并改变原始历史。
  */
 function resumedBrowserBoundary(): ChatCompletionMessageParam[] {
   return [{
@@ -481,7 +479,7 @@ function resumedBrowserBoundary(): ChatCompletionMessageParam[] {
   }];
 }
 
-/** Add runtime-only context immediately after the stored system prompt. */
+/** 将仅本轮有效的上下文插入已保存的 system prompt 之后。 */
 function insertAfterSystem(
   messages: ChatCompletionMessageParam[],
   extra: ChatCompletionMessageParam[],

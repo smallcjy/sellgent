@@ -1,28 +1,26 @@
 import type { EvidencePack } from './retrieval/evidencePack.js';
 
 /**
- * A run that ended well, offered for keeping as a route.
+ * 可被学习为 route 的成功运行。
  *
- * `snapshotBeforeLastWrite` is the evidence that matters: it is the page as it
- * was when the agent had arrived and was about to act, which is where the
- * landmarks proving "this is the right place" come from. Taken before the write
- * rather than after because the write may navigate away.
+ * snapshotBeforeLastWrite 保存 Agent 已到达目标且即将执行时的页面证据，landmark 从中
+ * 提取以证明“仍在正确位置”。必须取写前 snapshot，因为写入可能导致页面跳转。
  */
 export interface RouteLearningCandidate {
   instruction: string;
   summary: string;
-  /** Purposes of the browser commands that ran, in order. */
+  /** 已执行浏览器命令的语义目的，按顺序保存。 */
   steps: readonly string[];
-  /** How many writes went through the gate. Zero means there is no route here. */
+  /** 经过 Gate 的写入数；为零表示没有值得保存的操作路径。 */
   writes: number;
   snapshotBeforeLastWrite?: string;
-  /** URL at that same moment, so a later check can reject a different page first. */
+  /** 同一时刻的 URL，供后续先排除不同页面。 */
   urlBeforeLastWrite?: string;
-  /** Knowledge documents the model actually read during the run. */
+  /** 运行中模型实际读取过的知识文档。 */
   knowledgeUsed: readonly string[];
 }
 
-/** The cross-session memory capabilities consumed by the kernel. */
+/** Kernel 消费的跨会话 Memory 能力边界。 */
 export interface MemoryPort {
   recallForCurrentPage(request: string, signal?: AbortSignal): Promise<string>;
   retrieveEvidence?(

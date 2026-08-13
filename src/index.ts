@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
- * Entry point. Assembly only — no logic.
+ * 组合根：只装配运行时依赖，不承载业务逻辑。
  *
- * Usage: npm start
+ * 启动方式：npm start
  */
 
 import { createHash } from 'node:crypto';
@@ -74,13 +74,8 @@ async function main(): Promise<void> {
       })
     : undefined;
 
-  // The profile defaults to a directory of our own rather than staying unset.
-  // Unset means a throwaway directory, so every run started logged out — and
-  // logging in again each time is the one cost the user notices most. This
-  // profile is separate from the user's day-to-day Chrome: signing in here
-  // touches no cookie or history of theirs.
-  // The profile is also the account key for memory: it is what decides which
-  // login the pages are under, so two profiles on one site are two accounts.
+  // profile 不能留空：agent-browser 会因此使用临时目录，导致每次启动都丢失登录态。
+  // 该目录与用户日常 Chrome 隔离，同时也是 Memory 区分同站点不同账号的账户键。
   let profile =
     config.browser?.profilePath ?? join(getBaseDir(), '.sellgent', 'chrome-profile');
 
@@ -91,10 +86,8 @@ async function main(): Promise<void> {
   const knowledgeStore = new KnowledgeStore(config.memoryDir, config.memoryDbFile);
   await knowledgeStore.ensureDerivedIndexes();
 
-  // One browser session per profile. Deriving the session name from the profile
-  // path ensures multiple runs reuse the same daemon instead of spawning new ones
-  // that compete for the profile's SingletonLock. Page state comes from the
-  // profile (cookies, localStorage), not the session name.
+  // 每个 profile 固定映射到一个浏览器 session，使多次运行复用同一 daemon，
+  // 避免多个进程争用 Chrome 的 SingletonLock；页面状态仍由 profile 持有。
   const sessionName = `sellgent-${createHash('sha256').update(profile).digest('hex').slice(0, 8)}`;
 
   const channel = new Channel({
@@ -107,16 +100,14 @@ async function main(): Promise<void> {
     ...(config.browser?.headed ? { headed: true } : {}),
   });
 
-  // The gate asks through the CLI's own input reader. It must not open its own
-  // reader on stdin — the CLI holds stdin in raw mode, and a second reader
-  // swallows the keystrokes and leaves the terminal unusable afterwards.
+  // Gate 必须复用终端的输入读取器。CLI 以 raw mode 独占 stdin，第二个读取器会
+  // 抢走按键并破坏后续终端交互。
   const perception = new Perception(channel);
   const terminal = new TerminalSurface(config.session.inputHistoryFile);
   const ui = terminal.buildUI();
 
-  // Memory is assembled before the gate because the gate reports corrections to
-  // it. It only ever adds context and files away corrections — every write still
-  // goes through the same gate, and nothing here can approve anything.
+  // Memory 先于 Gate 装配，以接收 Gate 上报的纠正；它只能补充上下文和保存纠正，
+  // 不能签发批准或绕过 Gate 执行写入。
   const memory = new MemoryService({
     store: memoryStore,
     searchIndex: memorySearchIndex,
@@ -147,8 +138,7 @@ async function main(): Promise<void> {
     perception,
     ask: (prompt) => terminal.ask(prompt),
     onBeforeAsk: () => terminal.stopSpinner(),
-    // A write that ran without asking still gets said out loud. The user gave up
-    // the question, not the right to know what happened on their account.
+    // 自动批准只省略询问，不省略告知；用户仍应知道账号上发生了什么。
     onAutoApproved: (summary) => ui.onNotice(`${summary}  (auto-approved)`),
     onCorrection: (correction, proposed) => memory.observeCorrection(correction, proposed),
     permissionLevel: config.gate.permissionLevel,
@@ -200,15 +190,12 @@ async function main(): Promise<void> {
     memory,
   });
 
-  // A startup begins a fresh conversation. `/resume` is an explicit CLI action:
-  // the user chooses which saved transcript becomes active, rather than the
-  // process silently reviving whichever file happened to be newest.
+  // 启动始终创建新会话；只有用户显式执行 `/resume` 才恢复历史，避免静默加载
+  // “碰巧最新”的会话。
   await sessionStore.create();
   const session = Session.create(systemPrompt());
 
-  // The browser outlives the process unless we say otherwise: agent-browser
-  // keeps a daemon per session, and that daemon holds a Chrome. Nobody closed
-  // it, so every run left a daemon and its Chrome behind for good.
+  // agent-browser 的 daemon 和 Chrome 不会随本进程自动退出，必须在 finally 中关闭。
   try {
     await cli.start(
       kernel,
@@ -220,8 +207,7 @@ async function main(): Promise<void> {
       },
     );
   } finally {
-    // Distillation runs in the background, so a correction typed on the last
-    // turn would be lost if we exited straight away.
+    // 蒸馏在后台运行；先 drain，避免退出时丢失最后一轮刚记录的纠正。
     await memory.drain();
     await channel.close();
   }

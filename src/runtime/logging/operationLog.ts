@@ -1,10 +1,10 @@
 import { appendFile, mkdir, readFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 
-/** Risk level assigned to an action by the gate. */
+/** Gate 为操作判定的风险级别。 */
 export type RiskLevel = 'low' | 'medium' | 'high';
 
-/** Confirmation strength the gate requires before an action may execute. */
+/** Gate 在执行前要求的确认强度。 */
 export type Decision = 'auto_approve' | 'confirm' | 'double_confirm' | 'deny';
 
 /**
@@ -52,7 +52,7 @@ export interface BrowserControlLogEntry {
   toState?: string;
   reason?: string;
   page?: { originDigest: string; pathDigest: string; signalKinds: string[] };
-  /** Write-only fields are absent for browser control records. */
+  /** 浏览器控制记录不包含仅写操作使用的字段。 */
   status?: OperationStatus;
   toolCall?: { name: string; args: unknown };
   before?: unknown;
@@ -183,7 +183,7 @@ export interface SkillAuthoringLogEntry {
     fieldNames?: string[];
     counts?: Record<string, number>;
   };
-  /** Absent for authoring records; retained to keep generic log readers compatible. */
+  /** authoring 记录中可缺失；保留字段以兼容通用日志读取器。 */
   status?: OperationStatus;
   after?: unknown;
 }

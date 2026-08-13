@@ -17,7 +17,7 @@ import { WindowedTextExecutor, type WindowedTextPlan } from './windowedText.js';
 
 const INVOCATION = Symbol('CapabilityInvocation');
 
-/** A validated operation tied to one active capability generation. */
+/** 已验证且绑定到当前激活 Capability generation 的操作。 */
 export interface CapabilityInvocation {
   readonly [INVOCATION]: true;
   readonly capability: InstalledPageCapability;
@@ -30,10 +30,8 @@ export type CapabilityInvocationResult =
   | { readonly ok: false; readonly message: string };
 
 /**
- * The only runtime allowed to turn an installed capability page program into a
- * browser evaluation. Composite writes expose preparation and application as
- * separate methods, so the Gate is the only caller that can bridge them with
- * a credential.
+ * 唯一可将已安装 Capability 页面程序转成浏览器 eval 的运行时。复合写入刻意拆成准备与
+ * 应用两个方法，只有 Gate 能用 credential 连接两阶段，Capability 自身无法绕过批准。
  */
 export class CapabilityRuntime {
   private readonly windowedText: WindowedTextExecutor;
@@ -101,7 +99,7 @@ export class CapabilityRuntime {
     };
   }
 
-  /** Read every target required to create a stable composite-write manifest. */
+  /** 读取生成稳定复合写 manifest 所需的全部目标。 */
   async prepareCompositeWrite(
     invocation: CapabilityInvocation,
     signal?: AbortSignal,
@@ -122,7 +120,7 @@ export class CapabilityRuntime {
     );
   }
 
-  /** Apply an already approved manifest and perform its artifact-defined readback. */
+  /** 应用已批准 manifest，并执行 artifact 定义的回读。 */
   async applyCompositeWrite(
     plan: WindowedTextPlan,
     credential: ApprovalCredential,
@@ -146,7 +144,7 @@ function jsonValue(value: unknown): JsonValue {
   throw new Error('not JSON');
 }
 
-/** The JSON Schema subset accepted by Chat Completions tool parameters. */
+/** Chat Completions 工具参数所接受的 JSON Schema 子集。 */
 function validateJsonSchema(value: JsonValue, schema: JsonValue, path: string): string | undefined {
   if (!isRecord(schema)) return `Capability schema for ${path} is invalid.`;
   const type = schema.type;

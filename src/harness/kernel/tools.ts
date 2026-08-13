@@ -7,63 +7,33 @@ import type {
 } from '../memory/capability/types.js';
 
 /**
- * The tool surface the model sees: one browser channel, bounded semantic
- * reads, a few stable interaction shapes, and finishing.
+ * 模型可见的稳定工具面：一个浏览器通道、少量有边界的语义读取与交互形态，以及结束工具。
  *
- * Six typed tools became one. The old shape charged six files per capability
- * (definition, schema, gate rule, preview, result mapping, test) and then
- * charged them again whenever the browser gained a feature — which is why
- * `extractData.ts` was an empty `export {}` and most of the browser's
- * capabilities were never reachable at all.
- *
- * Capability descriptions now live in the prompt, where keeping up with
- * upstream is an edit to prose. This file only has to stay stable.
+ * 浏览器能力不按功能逐个包装成 typed tool，否则每新增一种上游能力都要同步 schema、
+ * Gate、预览和结果映射。能力说明放在 Prompt 中，工具协议本身保持稳定。
  */
 
-/** The channel. `command` is the model's subcommand as an argv array. */
+/** 浏览器通道；command 是模型给出的子命令 argv 数组。 */
 export const BROWSER_TOOL_NAME = 'browser';
-/** Batch of browser writes, approved with one card. */
+/** 使用一张确认卡批准的一批浏览器写入。 */
 export const BROWSER_BATCH_TOOL_NAME = 'browser_batch';
 /**
- * Pick an option out of a dropdown, as one action.
+ * 将一次下拉选择封装为稳定交互形态，而不是包装某个上游浏览器能力。
  *
- * A dedicated tool, and the argument for it is the same one that admitted
- * semantic reads: it is O(1), not O(N). This does not wrap a browser capability —
- * there is no `choose` verb upstream — it wraps a *shape of interaction* that
- * recurs on every page ever built: click something open, read what appeared,
- * click one of them, sometimes confirm. That shape does not multiply as the
- * browser gains features, so it costs one tool once.
- *
- * Why it cannot be left to the model: the option's ref does not exist until the
- * dropdown is open. So the model has to snapshot to learn it — and a snapshot is
- * the one operation measured to renumber every ref it is holding. Four
- * round-trips per selection, and the refs for the next row invalidated by the
- * third. Measured on one real run: 96 clicks, most of them in exactly this
- * pattern, 23.0s of latency each before the click even dispatched.
- *
- * Inside this tool the same snapshots still happen — they just happen in our
- * code, between the two clicks, where they cost no model round-trip and no
- * refs the model was relying on.
+ * 选项 ref 只有展开下拉框后才存在；若交给模型逐步处理，中间 snapshot 会重编号已有 ref，
+ * 同时引入多次模型往返。这里仍执行必要的 snapshot，但由确定性代码在两次点击之间完成，
+ * 不使模型依赖失效的 ref。
  */
 export const BROWSER_CHOOSE_TOOL_NAME = 'browser_choose';
-/** Ends the turn with an answer for the user. */
+/** 结束当前回合并返回用户答案。 */
 export const FINISH_TOOL_NAME = 'finish';
-/** Finds scoped memory and knowledge by meaning, without requiring a document name. */
+/** 按语义检索当前作用域内的 Memory 与知识，无需指定文档名。 */
 export const RETRIEVE_EVIDENCE_TOOL_NAME = 'retrieve_evidence';
 /**
- * Reads one of the user's knowledge documents by name.
+ * 按名称读取用户知识文档。
  *
- * A dedicated semantic tool, added knowingly. The argument above for collapsing six tools
- * into one channel is about *browser capabilities*: those are O(N) and grow
- * every time upstream ships a feature, so wrapping each one costs six files
- * forever. Knowledge does not behave that way — it is "read one by name" no
- * matter how large the corpus gets, so it stays O(1) and the argument does not
- * reach it.
- *
- * It cannot ride the browser channel: that channel only speaks browser
- * (invariant 5), and a document on disk is not a browser command.
- *
- * See doc/decisions/knowledge-on-demand.md.
+ * 知识读取无论语料规模如何都只有“按名称读取”这一种稳定语义，因此保留独立工具；
+ * 它不能复用 Browser Channel，因为本地文档不是浏览器命令，不能破坏 Channel 边界。
  */
 export const KNOWLEDGE_TOOL_NAME = 'knowledge';
 
@@ -276,7 +246,7 @@ function toolForOperation(operation: CapabilityOperation): ChatCompletionTool {
 }
 
 
-/** Compose the model tool surface from the base channel and active trusted records. */
+/** 由基础工具与当前激活且可信的 Capability 记录组成模型工具面。 */
 export function toolsForCapabilities(
   capabilities: readonly InstalledPageCapability[],
 ): ChatCompletionTool[] {

@@ -2,69 +2,38 @@ import type { Channel, ChannelResult } from '../channel/channel.js';
 import { resolveColumns } from './columnLabels.js';
 
 /**
- * Perception: what the page actually says, in two layers.
- *
- * The old kernel handed the model `executed / blocked / unknown` and nothing
- * else. A model that cannot see the field it just typed into has to retry
- * blind, and blind retries do not converge — they accumulate. That is the root
- * of the error rate, not a shortage of tool definitions.
- *
- * So the rule here is: return what the browser said, unedited. No status codes,
- * no summarising, no re-wording. If a save button now reads "Saved", the model
- * should see the word "Saved".
- *
- * Progressive disclosure keeps that affordable:
- *   Layer 1 — structure: what regions and interactive elements exist.
- *   Layer 2 — on demand: the text of one region, one value, one condition.
- *
- * Never a full-page dump every round. A page's structure is small and stable;
- * its content is large and mostly irrelevant to the current decision.
+ * Perception 分两层返回页面真实事实：第一层是区域、交互元素与 ref 等结构，第二层按需
+ * 读取局部文本、值或状态。浏览器输出不改写成状态码或摘要，避免模型在看不到实际页面时
+ * 盲目重试；同时不在每轮倾倒整页内容，控制上下文成本。
  */
 
-/** What one ref resolved to: the browser's own answer, not our reading of it. */
+/** 一个 ref 的解析身份，来源于浏览器事实而非业务推断。 */
 export interface RefIdentity {
   role: string;
-  /** Accessible name. Empty for elements that have none — an unnamed `<select>`. */
+  /** accessible name；无名称元素（如匿名 select）为空串。 */
   name: string;
   /**
-   * The table column this element sits in, when the page has one to give.
-   *
-   * Role and name are not enough to tell one table cell from another: a price
-   * grid renders twenty-one cells that all answer `textbox "请输入"`, so any
-   * check comparing identity passes between any two of them. The column is the
-   * part that differs, and without it "this credential is bound to its target"
-   * is a promise about a string that every cell shares.
-   *
-   * Absent on pages with no column headers, and absent when geometry could not
-   * be read. Both mean "we cannot say", which callers must treat differently
-   * from "these are in different columns".
+   * 元素所在表格列。role/name 可能被多个单元格共享，列身份用于区分它们。无表头或几何
+   * 信息不可读时缺失，含义是“无法判断”，不能等同于“位于不同列”。
    */
   column?: string;
 }
 
 /**
- * What one element's state reads right now — the checkable part of a click.
- *
- * Exactly one field is populated, decided by role. Both are optional because
- * "we could not read it" has to be distinguishable from a value: `checked:
- * false` and "this element has no checked state" are different observations,
- * and merging them would let the judge report a failure it did not see.
+ * 元素当前可观察状态，用于验证 click。字段由 role 决定且均为可选，因为“无法读取状态”
+ * 与 checked:false 等真实值必须区分，否则 judge 会报告并未观察到的失败。
  */
 export interface ElementState {
-  /** For checkbox, radio, switch. */
+  /** 用于 checkbox、radio、switch。 */
   checked?: boolean;
   /**
-   * `aria-expanded` on a dropdown trigger, parsed.
-   *
-   * Absent — rather than `false` — when the attribute is missing, which is the
-   * case on every plain button. "This element has no expanded state" and "it is
-   * collapsed" are different observations, and collapsing them would report an
-   * unchanged button as a failed click.
+   * 解析后的 aria-expanded。属性不存在时保持缺失而非 false，以区分“没有展开状态”和
+   * “当前已折叠”。
    */
   expanded?: boolean;
 }
 
-/** Roles whose state lives in `checked` rather than in `aria-expanded`. */
+/** 状态记录在 checked 而非 aria-expanded 中的 role。 */
 const CHECKED_ROLES = new Set([
   'checkbox',
   'radio',
@@ -73,15 +42,15 @@ const CHECKED_ROLES = new Set([
   'menuitemradio',
 ]);
 
-/** One observation. `text` is verbatim browser output. */
+/** 一次页面观察；text 为浏览器原始输出。 */
 export interface Observation {
-  /** The command that produced this, for the audit trail. */
+  /** 产生该观察的命令，供审计追踪。 */
   command: readonly string[];
-  /** Verbatim stdout. This is what the model reads. */
+  /** 原样 stdout，也是模型实际读取的内容。 */
   text: string;
-  /** Verbatim stderr, when the browser wrote any. */
+  /** 浏览器产生 stderr 时原样保留。 */
   errorText?: string;
-  /** Process exit code; non-zero is a fact to reason about, not an exception. */
+  /** 进程退出码；非零是供推理的事实，而非自动抛出的异常。 */
   exitCode: number | null;
 }
 
@@ -89,22 +58,16 @@ export class Perception {
   constructor(private readonly channel: Channel) {}
 
   /**
-   * Layer 1 — page structure.
-   *
-   * The interactive-only accessibility snapshot: roles, names, and the `@eN`
-   * refs the model needs to act. Compact enough to send every round, and it
-   * carries the refs, which is why it comes first rather than a text dump.
+   * 第一层页面结构：仅交互元素的 accessibility snapshot，包含 role、name 和操作所需 ref。
+   * 体积足够小，可逐轮提供，因此优先于整页文本。
    */
   async structure(signal?: AbortSignal): Promise<Observation> {
     return this.observe(['snapshot', '-i'], signal);
   }
 
   /**
-   * Layer 2 — read content.
-   *
-   * `target` narrows to one element or region when given; without it this is
-   * the full accessibility tree, which is the expensive form and should be
-   * asked for deliberately.
+   * 第二层按需内容读取。传入 target 时限制为单个元素或区域；缺失时读取完整
+   * accessibility tree，成本更高，调用方应明确选择。
    */
   async content(target?: string, signal?: AbortSignal): Promise<Observation> {
     const argv = target ? ['get', 'text', target] : ['snapshot'];
@@ -112,17 +75,9 @@ export class Perception {
   }
 
   /**
-   * Read one field's current value — what the gate binds a credential to, and
-   * what a write is judged against afterward.
-   *
-   * This one goes through `probe` rather than `read`, unlike everything else
-   * here: the model did not ask for this look, the gate took it. That is the
-   * distinction `probe` exists for, and it is what lets the audit trail tell
-   * "the model observed" from "we verified".
-   *
-   * `text` carries the value itself, not the JSON envelope it arrived in.
-   * Callers compare values; making each one unwrap the transport would put the
-   * same parsing in two places, and two copies drift.
+   * 读取字段当前值，供 Gate 绑定 credential 及写后判断。使用 probe 而非 read，因为这是
+   * Gate 主动校验而非模型观察，审计需要区分二者。text 直接返回值而非传输 envelope，
+   * 避免多个调用方重复解析并产生漂移。
    */
   async value(target: string, signal?: AbortSignal): Promise<Observation> {
     const command = ['get', 'value', target];
@@ -142,15 +97,8 @@ export class Perception {
   }
 
   /**
-   * Where an element sits in the viewport right now.
-   *
-   * A probe: taken to check whether a scroll landed, never because the model
-   * asked. Viewport-relative, which is the whole reason it can answer that —
-   * anything that scrolls changes these numbers, and reading one element costs
-   * a single command rather than a snapshot diff.
-   *
-   * Returns undefined when the element cannot be measured. "We could not look"
-   * is not "it did not move", and the caller has to be able to tell them apart.
+   * 读取元素当前视口坐标，用于校验滚动是否生效。不可测量时返回 undefined，必须与
+   * “确认没有移动”区分；单元素 probe 也比完整 snapshot diff 更轻量。
    */
   async box(
     target: string,

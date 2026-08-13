@@ -34,8 +34,7 @@ function paddedTokens(chars: number, opts: EstimateOptions): number {
 }
 
 function messageChars(m: ChatCompletionMessageParam): number {
-  // Serialize the complete protocol object rather than content alone. Role,
-  // tool_call_id, names, and tool-call arguments all consume input tokens.
+  // 序列化完整协议对象而非只算 content；role、tool_call_id、名称和参数都会消耗 token。
   return JSON.stringify(m).length;
 }
 
@@ -51,7 +50,7 @@ export function estimateTokens(
   return paddedTokens(chars, opts);
 }
 
-/** Conservative cost of the tool definitions sent beside the messages. */
+/** 保守估算随消息一并发送的工具定义成本。 */
 export function estimateToolTokens(
   tools: readonly ChatCompletionTool[],
   opts: EstimateOptions = { charsPerToken: DEFAULT_CHARS_PER_TOKEN },
@@ -59,7 +58,7 @@ export function estimateToolTokens(
   return paddedTokens(JSON.stringify(tools).length, opts);
 }
 
-/** The one budget number that matters: everything in the model request. */
+/** 模型请求的统一预算口径：消息与工具定义之和。 */
 export function estimateRequestTokens(
   messages: ChatCompletionMessageParam[],
   tools: readonly ChatCompletionTool[],

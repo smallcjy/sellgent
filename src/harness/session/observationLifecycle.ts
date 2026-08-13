@@ -1,9 +1,8 @@
 import type { ChatCompletionMessageParam } from 'openai/resources/chat/completions';
 
 /**
- * Observation lifecycle: replace an older rendering of the same page object
- * once a newer rendering is available. Identity is derived from the saved tool
- * call, so the rule neither writes new session data nor needs a browser cursor.
+ * 页面观察生命周期：同一页面对象有新版本后，用索引行替代其旧的大段渲染。
+ * 身份从已保存的工具调用中派生，因此无需写入额外会话数据，也不依赖当前浏览器游标。
  */
 
 const COLLAPSIBLE_SHAPES: ReadonlyArray<{ verb: string; sub?: string }> = [
@@ -18,9 +17,8 @@ const COLLAPSIBLE_SHAPES: ReadonlyArray<{ verb: string; sub?: string }> = [
 const COLLAPSE_MIN_CHARS = 400;
 
 /**
- * The stable identity of a page rendering: verb, optional subcommand, target.
- * Flags deliberately do not participate, so `snapshot -i` and `snapshot`
- * share one identity. Returns undefined when the command is not collapsible.
+ * 页面渲染的稳定身份由 verb、可选 subcommand 和 target 组成。flag 故意不参与，
+ * 因而 `snapshot -i` 与 `snapshot` 属于同一观察；不可折叠时返回 undefined。
  */
 export function observationKey(argv: readonly string[]): string | undefined {
   const verb = argv[0]?.toLowerCase();
@@ -49,8 +47,8 @@ function collapsedLine(
 }
 
 /**
- * Replace non-latest, large renderings with index lines without changing the
- * message sequence or tool-call pairing. Write results remain historical facts.
+ * 用索引行替换非最新的大段渲染，但不改变消息顺序或 tool-call 配对；写入结果属于
+ * 历史事实，永不参与折叠。
  */
 export function collapseSupersededObservations(
   messages: ChatCompletionMessageParam[],
@@ -100,8 +98,7 @@ export function collapseSupersededObservations(
 }
 
 /**
- * Parse the browser command contract without throwing. Failure preserves the
- * source message rather than risking removal of an unknown observation.
+ * 无异常地解析浏览器命令契约；解析失败时保留原消息，避免误删无法识别的观察。
  */
 export function parseCommandArgv(raw: string): readonly string[] | undefined {
   try {
@@ -115,7 +112,7 @@ export function parseCommandArgv(raw: string): readonly string[] | undefined {
       return command;
     }
   } catch {
-    // Invalid tool JSON is kept intact.
+    // 非法工具 JSON 原样保留，采取保守方向。
   }
   return undefined;
 }

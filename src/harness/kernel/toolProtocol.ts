@@ -31,7 +31,7 @@ export function parseBrowserCall(raw: string): ParsedBrowserCall {
   };
 }
 
-/** The document name from a `knowledge` call, or '' when it is unusable. */
+/** 解析 knowledge 调用的文档名；参数不可用时返回空串。 */
 export function parseKnowledgeCall(raw: string): string {
   try {
     const args = JSON.parse(raw || '{}') as { name?: unknown };
@@ -41,7 +41,7 @@ export function parseKnowledgeCall(raw: string): string {
   }
 }
 
-/** The semantic need from a `retrieve_evidence` call, or '' when unusable. */
+/** 解析 retrieve_evidence 调用的语义需求；参数不可用时返回空串。 */
 export function parseRetrieveEvidenceCall(raw: string): string {
   try {
     const args = JSON.parse(raw || '{}') as { query?: unknown };
@@ -51,7 +51,7 @@ export function parseRetrieveEvidenceCall(raw: string): string {
   }
 }
 
-/** Capability schemas own their inputs; the kernel recognizes only an optional purpose. */
+/** 输入契约由 Capability schema 持有；Kernel 只识别可选的 purpose。 */
 export function capabilityPurpose(input: unknown): string {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return '';
   const purpose = (input as { purpose?: unknown }).purpose;

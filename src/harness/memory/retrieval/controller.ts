@@ -101,13 +101,13 @@ export interface CachedRouteCandidate {
 }
 
 /**
- * Owns the bounded planner → retrieve → judge policy and its retrieval state.
- * Route/template persistence and correction distillation remain in MemoryService.
+ * 持有有界的 planner → retrieve → judge 策略及其检索状态。route/template 持久化和
+ * 纠正蒸馏仍由 MemoryService 负责。
  */
 export class RetrievalController {
-  /** Dense indexing never holds up a browser turn. */
+  /** dense 索引不得阻塞浏览器回合。 */
   private denseIndexState: 'idle' | 'building' | 'ready' | 'error' = 'idle';
-  /** Bounded per-process cache: query hash + safe scope fingerprint + source hashes. */
+  /** 进程内有界缓存键：query hash、安全作用域指纹与源内容 hash。 */
   private readonly rerankCache = new Map<string, RerankCacheEntry>();
   private readonly attribution: RetrievalAttribution;
 
@@ -540,10 +540,8 @@ export class RetrievalController {
         signal,
       );
       const scores = rankScores(candidates, ranked);
-      // qwen relevance scores are relative within one request and explicitly
-      // not calibrated across requests. A Controller judge can therefore use
-      // rerank as ordering and make the support/abstention decision itself;
-      // proactive memory recall keeps the calibrated absolute floor.
+      // qwen relevance score 只在单次请求内具有相对意义，不能跨请求校准。Controller judge
+      // 因此只用 rerank 决定顺序，自行判断支持/放弃；主动 Memory 召回仍保留绝对阈值。
       const status = rankingOnly || [...scores.values()].some((result) => result.score >= policy.minScore)
         ? 'selected'
         : 'empty';
@@ -611,7 +609,7 @@ export class RetrievalController {
     });
   }
 
-  /** Kernel advances only evidence that actually crossed assembly/utilization. */
+  /** Kernel 只推进真正经过组装或使用阶段的 evidence 生命周期。 */
   recordEvidenceLifecycle(
     retrievalRunId: string,
     phase: 'injected' | 'used',
@@ -657,19 +655,15 @@ export class RetrievalController {
 }
 
 /**
- * Origin of a URL, or '' when it has none.
- *
- * The origin is the scope key, so a URL we cannot parse means we cannot decide
- * what a memory would apply to — and a memory filed under the wrong scope is
- * worse than one never filed.
+ * 返回 URL 的 origin，无合法 origin 时返回空串。origin 是作用域键；无法解析时不能猜测
+ * Memory 应归属何处，错误归档比不归档风险更高。
  */
 export function originOf(url: string): string {
   if (!url || url === '(unknown)') return '';
   try {
     const origin = new URL(url).origin;
-    // Opaque origins serialise to the literal "null" — file://, data:, and
-    // sandboxed frames all land there. Treating that as a scope key would file
-    // every local file under one shared scope, so it counts as no origin.
+    // file://、data: 和 sandbox frame 等 opaque origin 会序列化为字面量 "null"；
+    // 不能把所有本地内容归入同一共享作用域，因此按无 origin 处理。
     return origin === 'null' ? '' : origin;
   } catch {
     return '';
