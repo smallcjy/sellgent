@@ -1,0 +1,12 @@
+# Browser safety core boundaries
+- Channel owns browser argv classification, process/session lifecycle, reads, probes, credential-gated writes, and trusted fixed-program execution.
+- Channel must not import Memory or Capability concepts.
+- CapabilityRuntime owns the windowed-text protocol, manifest preparation, traversal, chunking, writes, and readback.
+- Trusted fixed-program writes run only inside a Channel scope opened by one valid approval credential.
+- Channel validates and consumes that credential before the first browser mutation; the scoped executor expires when the callback returns.
+- Gate remains the only public write entrance and the only module that issues approval credentials.
+- `writeFlow` owns ordinary and batch preflight, confirmation, execution, readback, and judgment.
+- `compositeFlow` owns dropdown choose and capability-manifest multi-step execution.
+- Confirmation cards, audit semantics, capability schema/prompt/order, and public Gate methods remain unchanged.
+- No workflow engine, state-machine framework, strategy hierarchy, or dependency-injection container is introduced.
+- Commit 4A moves Capability runtime ownership; commit 4B separates Gate flows after 4A is independently verified.

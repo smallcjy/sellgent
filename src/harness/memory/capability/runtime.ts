@@ -2,7 +2,6 @@ import type {
   Channel,
   ChannelOutcome,
   VerifiedChannelOutcome,
-  WindowedTextPlan,
 } from '../../channel/channel.js';
 import type { ApprovalCredential } from '../../gate/credential.js';
 import {
@@ -14,6 +13,7 @@ import type {
   InstalledPageCapability,
   JsonValue,
 } from './types.js';
+import { WindowedTextExecutor, type WindowedTextPlan } from './windowedText.js';
 
 const INVOCATION = Symbol('CapabilityInvocation');
 
@@ -36,7 +36,11 @@ export type CapabilityInvocationResult =
  * a credential.
  */
 export class CapabilityRuntime {
-  constructor(private readonly channel: Channel) {}
+  private readonly windowedText: WindowedTextExecutor;
+
+  constructor(private readonly channel: Channel) {
+    this.windowedText = new WindowedTextExecutor(channel);
+  }
 
   async isActive(
     capability: InstalledPageCapability,
@@ -46,7 +50,11 @@ export class CapabilityRuntime {
       (candidate) => candidate.name === capability.activation.probeOperation,
     );
     if (!operation || operation.effect !== 'read' || !operation.program) return false;
-    const outcome = await this.channel.readCapabilityProgram(capability.program(operation.program), signal);
+    const outcome: ChannelOutcome = {
+      kind: 'ran',
+      verbClass: 'read',
+      result: await this.channel.runFixedProgram(capability.program(operation.program), signal),
+    };
     return pageProgramEvidence(outcome, capability.activation.assertions) !== undefined;
   }
 
@@ -86,10 +94,11 @@ export class CapabilityRuntime {
         { [invocation.operation.inputToken]: invocation.input },
       )
       : invocation.capability.program(invocation.operation.program);
-    return this.channel.readCapabilityProgram(
-      program,
-      signal,
-    );
+    return {
+      kind: 'ran',
+      verbClass: 'read',
+      result: await this.channel.runFixedProgram(program, signal),
+    };
   }
 
   /** Read every target required to create a stable composite-write manifest. */
@@ -104,7 +113,7 @@ export class CapabilityRuntime {
     ) {
       return { ok: false, message: 'This capability operation is not a supported composite write.' };
     }
-    return this.channel.prepareWindowedTextWrite(
+    return this.windowedText.prepare(
       invocation.capability,
       invocation.operation.name,
       invocation.operation.windowedText,
@@ -119,7 +128,7 @@ export class CapabilityRuntime {
     credential: ApprovalCredential,
     signal?: AbortSignal,
   ): Promise<VerifiedChannelOutcome> {
-    return this.channel.applyWindowedTextWrite(plan, credential, signal);
+    return this.windowedText.apply(plan, credential, signal);
   }
 }
 
