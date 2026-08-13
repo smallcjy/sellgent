@@ -17,7 +17,7 @@ import { mkdir, readdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { JsonlMemoryStore } from '../src/harness/memory/storage/jsonlMemoryStore.js';
 import type { MemoryEntry } from '../src/harness/memory/storage/memoryStore.js';
-import { TemplateStore } from '../src/harness/memory/knowledge/templateStore.js';
+import { KnowledgeStore } from '../src/harness/memory/knowledge/knowledgeStore.js';
 
 const SEED = 'r0-shopify-2026-08-08';
 const TARGET_ORIGIN = 'https://admin.shopify.com';
@@ -512,7 +512,7 @@ async function assertFreshRoot(): Promise<void> {
 async function verify(entries: readonly MemoryEntry[]): Promise<void> {
   const store = new JsonlMemoryStore(MEMORY_FILE);
   const loaded = await store.all();
-  const knowledge = new TemplateStore(MEMORY_DIR);
+  const knowledge = new KnowledgeStore(MEMORY_DIR);
   const docs = await knowledge.listKnowledge();
   const index = await knowledge.readKnowledge('r0-corpus-index');
   const checks = [

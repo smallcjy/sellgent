@@ -21,6 +21,7 @@ import type { MemoryStore } from './storage/memoryStore.js';
 import type { MemorySearchIndex } from './storage/memorySearchIndex.js';
 import type { DenseEmbeddingProvider } from './storage/retrievalTypes.js';
 import type { TemplateStore } from './knowledge/templateStore.js';
+import type { KnowledgeStore } from './knowledge/knowledgeStore.js';
 import {
   renderMemories,
   renderRoute,
@@ -36,6 +37,7 @@ export interface MemoryServiceDeps {
   reranker?: RerankProvider;
   rerankPolicy?: { candidateLimit: number; minScore: number; maxResults: number };
   templateStore?: TemplateStore;
+  knowledgeStore?: KnowledgeStore;
   pageContext: PageMemoryContext;
   llm: LlmClient;
   account?: string;
@@ -89,7 +91,7 @@ export class MemoryService implements MemoryPort {
       ...(deps.embedding ? { embedding: deps.embedding } : {}),
       ...(deps.reranker ? { reranker: deps.reranker } : {}),
       ...(deps.rerankPolicy ? { rerankPolicy: deps.rerankPolicy } : {}),
-      ...(deps.templateStore ? { templateStore: deps.templateStore } : {}),
+      ...(deps.knowledgeStore ? { knowledgeStore: deps.knowledgeStore } : {}),
       ...(deps.account ? { account: deps.account } : {}),
       ...(deps.onDebug ? { onDebug: deps.onDebug } : {}),
       ...(deps.onRetrievalDiagnostic ? { onRetrievalDiagnostic: deps.onRetrievalDiagnostic } : {}),
@@ -353,9 +355,9 @@ export class MemoryService implements MemoryPort {
    * there are none — a user with no documents is told nothing about documents.
    */
   async knowledgeCatalogue(): Promise<string> {
-    if (!this.deps.templateStore) return '';
+    if (!this.deps.knowledgeStore) return '';
     try {
-      return renderKnowledgeCatalogue(await this.deps.templateStore.listKnowledge());
+      return renderKnowledgeCatalogue(await this.deps.knowledgeStore.listKnowledge());
     } catch {
       return '';
     }
@@ -371,11 +373,11 @@ export class MemoryService implements MemoryPort {
   async loadKnowledge(
     name: string,
   ): Promise<{ ok: true; text: string } | { ok: false; reason: string }> {
-    if (!this.deps.templateStore) {
+    if (!this.deps.knowledgeStore) {
       return { ok: false, reason: 'No knowledge documents are available.' };
     }
 
-    let doc = await this.deps.templateStore.readKnowledge(name);
+    let doc = await this.deps.knowledgeStore.readKnowledge(name);
 
     if (!doc) {
       return {

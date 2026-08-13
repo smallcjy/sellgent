@@ -12,9 +12,10 @@ import { join } from 'node:path';
 import type { ChatCompletionMessageParam } from 'openai/resources/chat/completions';
 import type { LlmClient, RerankProvider } from '../src/runtime/llm/client.js';
 import { SqliteMemoryStore } from '../src/harness/memory/storage/sqliteMemoryStore.js';
+import { SqliteMemorySearchIndex } from '../src/harness/memory/storage/sqliteMemorySearchIndex.js';
 import { MemoryService } from '../src/harness/memory/memoryService.js';
 import { renderEvidencePack, type EvidencePack } from '../src/harness/memory/retrieval/evidencePack.js';
-import { TemplateStore } from '../src/harness/memory/knowledge/templateStore.js';
+import { KnowledgeStore } from '../src/harness/memory/knowledge/knowledgeStore.js';
 
 const ORIGIN = 'https://admin.shopify.com';
 const ACCOUNT = 'agent-dev-001';
@@ -183,6 +184,7 @@ function continuityDocument(): string {
 async function serviceFor(root: string, scenario: Scenario): Promise<MemoryService> {
   const database = join(root, 'memory.sqlite');
   const store = new SqliteMemoryStore(database);
+  const searchIndex = new SqliteMemorySearchIndex(database, store);
   if (scenario === 'route') {
     await store.remember({
       kind: 'route', origin: ORIGIN, account: ACCOUNT, trigger: 'packtrace product route',
@@ -193,11 +195,11 @@ async function serviceFor(root: string, scenario: Scenario): Promise<MemoryServi
       },
     });
   }
-  const knowledge = new TemplateStore(root, database);
+  const knowledge = new KnowledgeStore(root, database);
   await knowledge.ensureDerivedIndexes();
   return new MemoryService({
-    store, searchIndex: store, reranker: reranker(), rerankPolicy: { candidateLimit: 16, minScore: 0.6, maxResults: 8 },
-    account: ACCOUNT, templateStore: knowledge, memoryDir: root, budget: 32_000,
+    store, searchIndex, reranker: reranker(), rerankPolicy: { candidateLimit: 16, minScore: 0.6, maxResults: 8 },
+    account: ACCOUNT, knowledgeStore: knowledge, memoryDir: root, budget: 32_000,
     pageContext: {
       currentUrl: async () => `${ORIGIN}/store/${ACCOUNT}/products`,
       structure: async () => ({ text: 'Products page does not contain the stored route landmark.' }),

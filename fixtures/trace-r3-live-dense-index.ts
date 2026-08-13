@@ -17,8 +17,9 @@ import {
 } from '../src/harness/memory/storage/retrievalTypes.js';
 import { migrateJsonlMemoryStore } from '../src/harness/memory/storage/migration.js';
 import { SqliteMemoryStore } from '../src/harness/memory/storage/sqliteMemoryStore.js';
+import { SqliteMemorySearchIndex } from '../src/harness/memory/storage/sqliteMemorySearchIndex.js';
 import { fuseProfiledCandidates } from '../src/harness/memory/retrieval/ranking.js';
-import { TemplateStore } from '../src/harness/memory/knowledge/templateStore.js';
+import { KnowledgeStore } from '../src/harness/memory/knowledge/knowledgeStore.js';
 
 const r0Dir = resolve(process.cwd(), 'memory', 'r0');
 
@@ -58,11 +59,12 @@ async function main(): Promise<void> {
     });
     await cp(join(r0Dir, 'knowledge'), join(root, 'knowledge'), { recursive: true });
     const store = new SqliteMemoryStore(databasePath);
+    const searchIndex = new SqliteMemorySearchIndex(databasePath, store);
     await migrateJsonlMemoryStore(join(r0Dir, 'memories.jsonl'), store);
-    const knowledge = new TemplateStore(root, databasePath);
+    const knowledge = new KnowledgeStore(root, databasePath);
     await knowledge.ensureDerivedIndexes();
 
-    const indexed = await store.synchronizeDenseIndex(embedding);
+    const indexed = await searchIndex.synchronizeDenseIndex(embedding);
     assert(indexed.status === 'ready' && indexed.sources > 4_000, 'Live dense indexing did not cover the R0-scale corpus.');
     assert(indexed.embedded === indexed.sources, 'The first live dense indexing run did not write every source vector.');
 
@@ -88,8 +90,8 @@ async function main(): Promise<void> {
     const queryVector = await embedding.embedQuery(productTask.query);
     const input = request(productTask);
     const [lexical, semantic] = await Promise.all([
-      store.searchSparse(input),
-      store.searchDense(input, { contract: embedding.contract, vector: queryVector }),
+      searchIndex.searchSparse(input),
+      searchIndex.searchDense(input, { contract: embedding.contract, vector: queryVector }),
     ]);
     const candidates = fuseProfiledCandidates(lexical, semantic).slice(0, input.limit);
     assert(
@@ -98,7 +100,8 @@ async function main(): Promise<void> {
     );
 
     const restarted = new SqliteMemoryStore(databasePath);
-    const repeated = await restarted.synchronizeDenseIndex(embedding);
+    const restartedSearchIndex = new SqliteMemorySearchIndex(databasePath, restarted);
+    const repeated = await restartedSearchIndex.synchronizeDenseIndex(embedding);
     assert(repeated.status === 'ready' && repeated.embedded === 0 && repeated.reused === indexed.sources, 'Restart re-embedded a compatible live dense index.');
 
     console.log(JSON.stringify({

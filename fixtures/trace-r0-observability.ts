@@ -17,7 +17,7 @@ import { estimateTokens } from '../src/harness/session/tokenEstimate.js';
 import { renderKnowledgeCatalogue, renderMemories } from '../src/harness/memory/knowledge/render.js';
 import { JsonlMemoryStore } from '../src/harness/memory/storage/jsonlMemoryStore.js';
 import type { MemoryEntry } from '../src/harness/memory/storage/memoryStore.js';
-import { TemplateStore } from '../src/harness/memory/knowledge/templateStore.js';
+import { KnowledgeStore } from '../src/harness/memory/knowledge/knowledgeStore.js';
 
 interface EvidenceIds {
   memory: string[];
@@ -162,7 +162,7 @@ async function main(): Promise<void> {
   const manifest = JSON.parse(await readFile(MANIFEST_PATH, 'utf8')) as Manifest;
   const store = new JsonlMemoryStore(join(MEMORY_DIR, 'memories.jsonl'));
   const all = await store.all();
-  const knowledge = new TemplateStore(MEMORY_DIR);
+  const knowledge = new KnowledgeStore(MEMORY_DIR);
   const docs = await knowledge.listKnowledge();
   const realTask = manifest.queries.find((query) => query.id === 'r0-real-products-index-01');
   const negative = manifest.queries.find((query) => query.id === 'r0-query-negative-01');

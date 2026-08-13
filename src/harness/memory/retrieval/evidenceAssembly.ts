@@ -1,5 +1,5 @@
 import type { MemoryEntry } from '../storage/memoryStore.js';
-import type { KnowledgeEvidenceChunk } from '../knowledge/templateStore.js';
+import type { KnowledgeEvidenceChunk } from '../knowledge/knowledgeStore.js';
 import type {
   EvidenceItem,
   EvidencePack,

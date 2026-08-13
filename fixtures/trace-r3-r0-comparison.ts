@@ -19,8 +19,9 @@ import {
   type SparseRetrievalRequest,
 } from '../src/harness/memory/storage/retrievalTypes.js';
 import { SqliteMemoryStore } from '../src/harness/memory/storage/sqliteMemoryStore.js';
+import { SqliteMemorySearchIndex } from '../src/harness/memory/storage/sqliteMemorySearchIndex.js';
 import { fuseProfiledCandidates } from '../src/harness/memory/retrieval/ranking.js';
-import { TemplateStore } from '../src/harness/memory/knowledge/templateStore.js';
+import { KnowledgeStore } from '../src/harness/memory/knowledge/knowledgeStore.js';
 import { checkLandmarks } from '../src/harness/memory/retrieval/landmark.js';
 import type { MemoryEntry } from '../src/harness/memory/storage/memoryStore.js';
 
@@ -163,22 +164,22 @@ function select(candidates: readonly Candidate[], scores: ReadonlyMap<string, nu
 }
 
 async function candidatesFor(
-  store: SqliteMemoryStore,
+  searchIndex: SqliteMemorySearchIndex,
   mode: Exclude<Mode, 'current' | 'hybrid_rerank'>,
   queryText: string,
   query: ManifestQuery,
   vector: Float32Array,
-  contract: Parameters<SqliteMemoryStore['searchDense']>[1]['contract'],
+  contract: Parameters<SqliteMemorySearchIndex['searchDense']>[1]['contract'],
   candidateLimit: number,
 ): Promise<Candidate[]> {
   const limits = poolLimits(candidateLimit);
   return (await Promise.all(KINDS.map((kind) => {
     const input = request(queryText, query.scope, kind, limits[kind]);
-    if (mode === 'bm25') return store.searchSparse(input);
-    if (mode === 'dense') return store.searchDense(input, { contract, vector });
+    if (mode === 'bm25') return searchIndex.searchSparse(input);
+    if (mode === 'dense') return searchIndex.searchDense(input, { contract, vector });
     const [lexical, semantic] = await Promise.all([
-      store.searchSparse(input),
-      store.searchDense(input, { contract, vector }),
+      searchIndex.searchSparse(input),
+      searchIndex.searchDense(input, { contract, vector }),
     ]);
     return fuseProfiledCandidates(lexical, semantic).slice(0, input.limit);
   }))).flat();
@@ -388,7 +389,8 @@ async function main(): Promise<void> {
       await cp(sourceDatabase, databasePath);
     });
     const store = new SqliteMemoryStore(databasePath);
-    const knowledge = new TemplateStore(root, databasePath);
+    const searchIndex = new SqliteMemorySearchIndex(databasePath, store);
+    const knowledge = new KnowledgeStore(root, databasePath);
     await monitored('knowledge.index.sync', {}, () => knowledge.ensureDerivedIndexes());
     const embedding = createEmbeddingClient(embeddingConfig.provider, {
       ...embeddingConfig,
@@ -403,7 +405,7 @@ async function main(): Promise<void> {
     const indexed = await monitored(
       'dense.index.sync',
       { model: embedding.contract.model },
-      () => store.synchronizeDenseIndex(embedding),
+      () => searchIndex.synchronizeDenseIndex(embedding),
       (result) => ({ status: result.status }),
     );
     assert(indexed.status === 'ready', 'R0 dense index is not ready.');
@@ -441,7 +443,7 @@ async function main(): Promise<void> {
           const candidates = await monitored(
             `${mode}.retrieve`,
             context,
-            () => candidatesFor(store, mode, variant, query, vector, embedding.contract, rerankConfig.candidateLimit),
+            () => candidatesFor(searchIndex, mode, variant, query, vector, embedding.contract, rerankConfig.candidateLimit),
             (result) => ({ candidates: result.length }),
           );
           local.set(mode, {

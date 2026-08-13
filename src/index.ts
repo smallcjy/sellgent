@@ -20,7 +20,9 @@ import { Session } from './harness/session/session.js';
 import { JsonlSessionStore } from './harness/session/jsonlSessionStore.js';
 import { migrateJsonlMemoryStore } from './harness/memory/storage/migration.js';
 import { SqliteMemoryStore } from './harness/memory/storage/sqliteMemoryStore.js';
+import { SqliteMemorySearchIndex } from './harness/memory/storage/sqliteMemorySearchIndex.js';
 import { TemplateStore } from './harness/memory/knowledge/templateStore.js';
+import { KnowledgeStore } from './harness/memory/knowledge/knowledgeStore.js';
 import { MemoryService } from './harness/memory/memoryService.js';
 import { OperationLog } from './runtime/logging/operationLog.js';
 import { Cli } from './cli/cli.js';
@@ -89,9 +91,11 @@ async function main(): Promise<void> {
     config.browser?.profilePath ?? join(getBaseDir(), '.sellgent', 'chrome-profile');
 
   const memoryStore = new SqliteMemoryStore(config.memoryDbFile);
+  const memorySearchIndex = new SqliteMemorySearchIndex(config.memoryDbFile, memoryStore);
   await migrateJsonlMemoryStore(config.memoryFile, memoryStore);
-  const templateStore = new TemplateStore(config.memoryDir, config.memoryDbFile);
-  await templateStore.ensureDerivedIndexes();
+  const templateStore = new TemplateStore(config.memoryDir);
+  const knowledgeStore = new KnowledgeStore(config.memoryDir, config.memoryDbFile);
+  await knowledgeStore.ensureDerivedIndexes();
   const cli = new Cli(
     config.ctrlCExitWindowMs,
     config.session.inputHistoryFile,
@@ -160,7 +164,7 @@ async function main(): Promise<void> {
   // goes through the same gate, and nothing here can approve anything.
   const memory = new MemoryService({
     store: memoryStore,
-    searchIndex: memoryStore,
+    searchIndex: memorySearchIndex,
     ...(embedding ? { embedding } : {}),
     ...(reranker && config.rerank
       ? {
@@ -173,6 +177,7 @@ async function main(): Promise<void> {
         }
       : {}),
     templateStore,
+    knowledgeStore,
     memoryDir: config.memoryDir,
     budget: contextBudget(config.session),
     charsPerToken: config.session.charsPerToken,

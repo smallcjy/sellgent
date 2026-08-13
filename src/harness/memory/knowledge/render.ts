@@ -1,7 +1,9 @@
 import type { MemoryEntry } from '../storage/memoryStore.js';
-import type { Template, KnowledgeEvidenceChunk } from './templateStore.js';
+import type { Template } from './templateStore.js';
+import type { KnowledgeEvidenceChunk } from './knowledgeStore.js';
 import type { KnowledgeDoc } from './documentParser.js';
-import { TemplateStore, knowledgeRefs } from './templateStore.js';
+import { knowledgeRefs } from './templateStore.js';
+import { KnowledgeStore } from './knowledgeStore.js';
 
 /**
  * Render recalled memories as prompt context.
@@ -163,7 +165,7 @@ export async function renderTemplate(
   const body = frontmatterEnd === -1 ? template.content : template.content.slice(frontmatterEnd + 3).trim();
 
   const refs = knowledgeRefs(body);
-  const store = new TemplateStore(opts.baseDir);
+  const store = new KnowledgeStore(opts.baseDir);
   const docs: KnowledgeDoc[] = [];
   const missing: string[] = [];
 

@@ -11,13 +11,14 @@ import { join, resolve } from 'node:path';
 import type { ChatCompletionMessageParam } from 'openai/resources/chat/completions';
 import type { LlmClient, RerankProvider } from '../src/runtime/llm/client.js';
 import { SqliteMemoryStore } from '../src/harness/memory/storage/sqliteMemoryStore.js';
+import { SqliteMemorySearchIndex } from '../src/harness/memory/storage/sqliteMemorySearchIndex.js';
 import { MemoryService } from '../src/harness/memory/memoryService.js';
 import type {
   RetrievalAttributionTrace,
   RetrievalControllerDiagnostic,
   RetrievalStageName,
 } from '../src/harness/memory/retrieval/controller.js';
-import { TemplateStore } from '../src/harness/memory/knowledge/templateStore.js';
+import { KnowledgeStore } from '../src/harness/memory/knowledge/knowledgeStore.js';
 
 const ORIGIN = 'https://admin.shopify.com';
 const ACCOUNT = 'agent-dev-001';
@@ -159,14 +160,15 @@ async function setup(): Promise<{ root: string; serviceFor: (scenario: Scenario)
   await writeFile(join(root, ACCOUNT, 'template.md'), '---\nname: exact-template\ngoal: product administration\n---\n\nNever fuzzy retrieve this template.\n', 'utf8');
   const db = join(root, 'memory.sqlite');
   const store = new SqliteMemoryStore(db);
+  const searchIndex = new SqliteMemorySearchIndex(db, store);
   await store.remember({ kind: 'route', origin: ORIGIN, account: ACCOUNT, trigger: 'safe route edit product', text: 'Open products and choose the target product.', route: { goal: 'safe route edit product', path: 'Open products and choose the target product.', landmarks: [{ role: 'heading', name: 'Missing landmark' }], capturedAt: `${ORIGIN}/store/${ACCOUNT}/products` } });
-  const knowledge = new TemplateStore(root, db);
+  const knowledge = new KnowledgeStore(root, db);
   await knowledge.ensureDerivedIndexes();
   return { root, serviceFor: (scenario) => {
     const llm = new EvaluationLlm(scenario);
     let diagnostic: RetrievalControllerDiagnostic | undefined;
     let attribution: RetrievalAttributionTrace | undefined;
-    const service = new MemoryService({ store, searchIndex: store, reranker: reranker(), rerankPolicy: { candidateLimit: 24, minScore: 0.6, maxResults: 4 }, account: ACCOUNT, templateStore: knowledge, memoryDir: root, budget: 32_000, pageContext: { currentUrl: async () => `${ORIGIN}/store/${ACCOUNT}/products`, structure: async () => ({ text: 'Products page without route landmark.' }) } as never, llm, onRetrievalDiagnostic: (value) => { diagnostic = value; }, onRetrievalAttribution: (value) => { attribution = value; } });
+    const service = new MemoryService({ store, searchIndex, reranker: reranker(), rerankPolicy: { candidateLimit: 24, minScore: 0.6, maxResults: 4 }, account: ACCOUNT, knowledgeStore: knowledge, memoryDir: root, budget: 32_000, pageContext: { currentUrl: async () => `${ORIGIN}/store/${ACCOUNT}/products`, structure: async () => ({ text: 'Products page without route landmark.' }) } as never, llm, onRetrievalDiagnostic: (value) => { diagnostic = value; }, onRetrievalAttribution: (value) => { attribution = value; } });
     return { service, llm, diagnostic: () => diagnostic, attribution: () => attribution };
   } };
 }

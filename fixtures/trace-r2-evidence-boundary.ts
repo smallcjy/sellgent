@@ -8,7 +8,7 @@
 import { cp, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { TemplateStore } from '../src/harness/memory/knowledge/templateStore.js';
+import { KnowledgeStore } from '../src/harness/memory/knowledge/knowledgeStore.js';
 import { renderKnowledgeEvidence, renderLoadedKnowledge } from '../src/harness/memory/knowledge/render.js';
 
 const sourceKnowledge = resolve(process.cwd(), 'memory', 'knowledge');
@@ -21,7 +21,7 @@ function assert(condition: unknown, message: string): asserts condition {
 const root = await mkdtemp(join(tmpdir(), 'sellgent-r2-evidence-'));
 try {
   await cp(sourceKnowledge, join(root, 'knowledge'), { recursive: true });
-  const store = new TemplateStore(root, join(root, 'memory.sqlite'));
+  const store = new KnowledgeStore(root, join(root, 'memory.sqlite'));
   const indexed = await store.listKnowledgeRetrievalChunks();
   assert(indexed.length === 15, 'The real knowledge document did not expose every retrieval chunk.');
   assert(

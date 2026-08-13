@@ -18,7 +18,7 @@
 import { mkdtemp, rm, writeFile, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { TemplateStore } from '../src/harness/memory/knowledge/templateStore.js';
+import { KnowledgeStore } from '../src/harness/memory/knowledge/knowledgeStore.js';
 import { renderKnowledgeCatalogue, renderLoadedKnowledge } from '../src/harness/memory/knowledge/render.js';
 
 const PRICING = `---
@@ -41,7 +41,7 @@ source: 运营组 2026-06 整理
 
 async function main(): Promise<void> {
   const dir = await mkdtemp(join(tmpdir(), 'sellgent-ondemand-'));
-  const store = new TemplateStore(dir);
+  const store = new KnowledgeStore(dir);
   const checks: Array<{ name: string; pass: boolean; detail?: string }> = [];
 
   await mkdir(join(dir, 'knowledge'), { recursive: true });
@@ -137,7 +137,7 @@ async function main(): Promise<void> {
 
   const service = new MemoryService({
     store: { recall: async () => [], remember: async () => {}, markOutcome: async () => {} } as never,
-    templateStore: store,
+    knowledgeStore: store,
     memoryDir: dir,
     budget,
     charsPerToken: 4,

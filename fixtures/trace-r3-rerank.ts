@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { SqliteMemoryStore } from '../src/harness/memory/storage/sqliteMemoryStore.js';
+import { SqliteMemorySearchIndex } from '../src/harness/memory/storage/sqliteMemorySearchIndex.js';
 import { MemoryService } from '../src/harness/memory/memoryService.js';
 import type { RerankCandidate, RerankProvider } from '../src/runtime/llm/client.js';
 
@@ -34,6 +35,7 @@ async function main(): Promise<void> {
   const databasePath = join(root, 'memory.sqlite');
   try {
     const store = new SqliteMemoryStore(databasePath);
+    const searchIndex = new SqliteMemorySearchIndex(databasePath, store);
     await store.remember({
       kind: 'working_strategy', origin, account,
       trigger: 'orion catalogue operation',
@@ -64,7 +66,7 @@ async function main(): Promise<void> {
     };
     const service = new MemoryService({
       store,
-      searchIndex: store,
+      searchIndex,
       reranker,
       rerankPolicy: policy,
       account,
@@ -88,7 +90,7 @@ async function main(): Promise<void> {
     };
     const failingService = new MemoryService({
       store,
-      searchIndex: store,
+      searchIndex,
       reranker: failingReranker,
       rerankPolicy: policy,
       account,
@@ -100,7 +102,7 @@ async function main(): Promise<void> {
 
     const unscopedService = new MemoryService({
       store,
-      searchIndex: store,
+      searchIndex,
       reranker,
       rerankPolicy: policy,
       pageContext: { currentUrl: async () => `${origin}/store/${account}/products` } as never,
@@ -120,7 +122,7 @@ async function main(): Promise<void> {
     db.close();
 
     for (let index = 0; index < 501; index++) {
-      store.recordRerankDiagnostic({
+      searchIndex.recordRerankDiagnostic({
         queryHash: `retention-${index}`,
         provider: 'trace', model: 'trace', version: '1', policyHash: 'trace',
         status: 'empty', lexicalCount: 0, denseCount: 0, fusedCount: 0,

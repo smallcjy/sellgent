@@ -12,14 +12,14 @@ import {
   KNOWLEDGE_CHUNK_HARD_MAX_TOKENS,
   chunkKnowledgeDocument,
 } from '../src/harness/memory/knowledge/chunking.js';
-import { TemplateStore } from '../src/harness/memory/knowledge/templateStore.js';
+import { KnowledgeStore } from '../src/harness/memory/knowledge/knowledgeStore.js';
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
 }
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const store = new TemplateStore(join(root, 'memory'));
+const store = new KnowledgeStore(join(root, 'memory'));
 const real = await store.readKnowledge('定价器知识文档');
 assert(real, 'The real long knowledge document is unavailable.');
 const realChunks = chunkKnowledgeDocument(real);

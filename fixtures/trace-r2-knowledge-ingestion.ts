@@ -10,7 +10,7 @@ import { cp, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { TemplateStore } from '../src/harness/memory/knowledge/templateStore.js';
+import { KnowledgeStore } from '../src/harness/memory/knowledge/knowledgeStore.js';
 
 const sourceKnowledge = resolve(process.cwd(), 'memory', 'knowledge');
 const targetName = '定价器知识文档';
@@ -40,7 +40,7 @@ async function main(): Promise<void> {
     );
 
     await buildR1BootstrapDatabase(root, databasePath);
-    const store = new TemplateStore(root, databasePath);
+    const store = new KnowledgeStore(root, databasePath);
     const db = new DatabaseSync(databasePath);
     db.exec('PRAGMA foreign_keys = ON');
 
@@ -123,7 +123,7 @@ async function main(): Promise<void> {
     assert(store.loadCompatibleEmbedding(vectorChunk.id) === undefined && retainedVectors.count === 0, 'Changed chunks retained an old vector.');
 
     db.close();
-    const restarted = new TemplateStore(root, databasePath);
+    const restarted = new KnowledgeStore(root, databasePath);
     const afterRestart = await restarted.ensureDerivedIndexes();
     assert(!afterRestart.rebuilt && afterRestart.chunks === migrated.chunks, 'Restart rebuilt a healthy R2 index.');
 

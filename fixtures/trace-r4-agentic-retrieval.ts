@@ -11,10 +11,11 @@ import { join } from 'node:path';
 import type { ChatCompletionMessageParam } from 'openai/resources/chat/completions';
 import type { LlmClient, RerankProvider } from '../src/runtime/llm/client.js';
 import { SqliteMemoryStore } from '../src/harness/memory/storage/sqliteMemoryStore.js';
+import { SqliteMemorySearchIndex } from '../src/harness/memory/storage/sqliteMemorySearchIndex.js';
 import { MemoryService } from '../src/harness/memory/memoryService.js';
 import type { RetrievalControllerDiagnostic } from '../src/harness/memory/retrieval/controller.js';
 import { renderEvidencePack } from '../src/harness/memory/retrieval/evidencePack.js';
-import { TemplateStore } from '../src/harness/memory/knowledge/templateStore.js';
+import { KnowledgeStore } from '../src/harness/memory/knowledge/knowledgeStore.js';
 
 const origin = 'https://admin.shopify.com';
 const account = 'agent-dev-001';
@@ -161,6 +162,7 @@ async function main(): Promise<void> {
 
     const databasePath = join(root, 'memory.sqlite');
     const store = new SqliteMemoryStore(databasePath);
+    const searchIndex = new SqliteMemorySearchIndex(databasePath, store);
     await store.remember({
       kind: 'working_strategy', origin, account: 'another-account',
       trigger: 'Orion create edit products variants pricing availability',
@@ -177,7 +179,7 @@ async function main(): Promise<void> {
         capturedAt: `${origin}/store/${account}/products/example`,
       },
     });
-    const knowledge = new TemplateStore(root, databasePath);
+    const knowledge = new KnowledgeStore(root, databasePath);
     await knowledge.ensureDerivedIndexes();
     const reranker: RerankProvider = {
       contract: { provider: 'trace', model: 'bounded-controller-rerank', version: '1' },
@@ -200,9 +202,9 @@ async function main(): Promise<void> {
     const llm = new ControllerLlm();
     let diagnostic: RetrievalControllerDiagnostic | undefined;
     const service = new MemoryService({
-      store, searchIndex: store, reranker,
+      store, searchIndex, reranker,
       rerankPolicy: { candidateLimit: 32, minScore: 0.6, maxResults: 4 },
-      account, templateStore: knowledge, memoryDir: root, budget: 32_000, charsPerToken: 4,
+      account, knowledgeStore: knowledge, memoryDir: root, budget: 32_000, charsPerToken: 4,
       pageContext: {
         currentUrl: async () => `${origin}/store/${account}/products`,
         structure: async () => ({ text: 'Products page without the stored route landmark.' }),

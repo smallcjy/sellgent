@@ -7,7 +7,7 @@ import type {
   RerankDiagnostic,
   SparseRetrievalRequest,
 } from '../storage/retrievalTypes.js';
-import type { KnowledgeEvidenceChunk, TemplateStore } from '../knowledge/templateStore.js';
+import type { KnowledgeEvidenceChunk, KnowledgeStore } from '../knowledge/knowledgeStore.js';
 import type { PageMemoryContext } from '../pageContext.js';
 import {
   candidateStageCounts,
@@ -67,7 +67,7 @@ export interface RetrievalControllerDeps {
   embedding?: DenseEmbeddingProvider;
   reranker?: RerankProvider;
   rerankPolicy?: { candidateLimit: number; minScore: number; maxResults: number };
-  templateStore?: TemplateStore;
+  knowledgeStore?: KnowledgeStore;
   pageContext: PageMemoryContext;
   llm: LlmClient;
   account?: string;
@@ -623,9 +623,9 @@ export class RetrievalController {
   private async materializeKnowledgeChunks(
     candidates: readonly RetrievalCandidate[],
   ): Promise<KnowledgeEvidenceChunk[]> {
-    if (!this.deps.templateStore || candidates.length === 0) return [];
+    if (!this.deps.knowledgeStore || candidates.length === 0) return [];
     const selected = candidates.flatMap((candidate) => candidate.knowledgeChunkId ? [candidate] : []);
-    const evidence = await this.deps.templateStore.readKnowledgeEvidence(selected.map((candidate) => candidate.knowledgeChunkId!));
+    const evidence = await this.deps.knowledgeStore.readKnowledgeEvidence(selected.map((candidate) => candidate.knowledgeChunkId!));
     const byId = new Map(evidence.map((chunk) => [chunk.id, chunk]));
     const valid = selected.flatMap((candidate) => {
       const chunk = byId.get(candidate.knowledgeChunkId!);

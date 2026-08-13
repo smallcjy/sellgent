@@ -15,7 +15,7 @@ export interface SparseRetrievalRequest {
   limit: number;
 }
 
-/** Retrieval metadata only. Knowledge bodies remain behind TemplateStore's evidence boundary. */
+/** Retrieval metadata only. Knowledge bodies remain behind KnowledgeStore's evidence boundary. */
 export interface SparseCandidate {
   unitId: string;
   parentId: string;

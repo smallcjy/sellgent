@@ -9,8 +9,9 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteMemoryStore } from '../src/harness/memory/storage/sqliteMemoryStore.js';
+import { SqliteMemorySearchIndex } from '../src/harness/memory/storage/sqliteMemorySearchIndex.js';
 import { MemoryService } from '../src/harness/memory/memoryService.js';
-import { TemplateStore } from '../src/harness/memory/knowledge/templateStore.js';
+import { KnowledgeStore } from '../src/harness/memory/knowledge/knowledgeStore.js';
 import type { RerankCandidate, RerankProvider } from '../src/runtime/llm/client.js';
 
 const origin = 'https://admin.shopify.com';
@@ -31,6 +32,7 @@ async function main(): Promise<void> {
       'utf8',
     );
     const store = new SqliteMemoryStore(databasePath);
+    const searchIndex = new SqliteMemorySearchIndex(databasePath, store);
     await store.remember({
       kind: 'site_knowledge', origin,
       trigger: 'orion product price review',
@@ -52,7 +54,7 @@ async function main(): Promise<void> {
         capturedAt: `${origin}/store/${account}/products/example`,
       },
     });
-    const knowledge = new TemplateStore(root, databasePath);
+    const knowledge = new KnowledgeStore(root, databasePath);
     await knowledge.ensureDerivedIndexes();
 
     const reranker: RerankProvider = {
@@ -66,11 +68,11 @@ async function main(): Promise<void> {
     };
     const service = new MemoryService({
       store,
-      searchIndex: store,
+      searchIndex,
       reranker,
       rerankPolicy: { candidateLimit: 32, minScore: 0.6, maxResults: 4 },
       account,
-      templateStore: knowledge,
+      knowledgeStore: knowledge,
       memoryDir: root,
       budget: 32_000,
       charsPerToken: 4,
@@ -90,7 +92,7 @@ async function main(): Promise<void> {
     const route = await service.recallRoute('orion product price review');
     assert(route === '', 'A synthetic route bypassed landmark validation.');
 
-    const unscoped = await store.searchSparse({
+    const unscoped = await searchIndex.searchSparse({
       query: 'orion product price review',
       scope: { origin, account: { status: 'unavailable' } },
       kinds: ['working_strategy', 'route'],

@@ -12,7 +12,7 @@ import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { TemplateStore } from '../src/harness/memory/knowledge/templateStore.js';
+import { KnowledgeStore } from '../src/harness/memory/knowledge/knowledgeStore.js';
 
 const sourceRoot = resolve(process.env.MEMORY_DIR ?? join(process.cwd(), 'memory', 'r0'));
 const targetName = 'shopify-products-overview';
@@ -25,7 +25,7 @@ async function main(): Promise<void> {
   const root = await mkdtemp(join(tmpdir(), 'sellgent-r1-knowledge-'));
   await cp(join(sourceRoot, 'knowledge'), join(root, 'knowledge'), { recursive: true });
 
-  const store = new TemplateStore(root, join(root, 'memory.sqlite'));
+  const store = new KnowledgeStore(root, join(root, 'memory.sqlite'));
   const databasePath = join(root, 'memory.sqlite');
   const initialSync = await store.syncKnowledge();
   const initial = await store.ensureDerivedIndexes();
@@ -104,7 +104,7 @@ async function main(): Promise<void> {
   assert(retainedVectors && retainedVectors.count === 0, 'Deleting a source did not cascade to its vectors.');
 
   db.close();
-  const restarted = new TemplateStore(root, databasePath);
+  const restarted = new KnowledgeStore(root, databasePath);
   const afterRestart = await restarted.ensureDerivedIndexes();
   assert(!afterRestart.rebuilt, 'Restart rebuilt a healthy derived index.');
   assert((await restarted.listKnowledge()).length === 299, 'Restart did not preserve the deletion.');
