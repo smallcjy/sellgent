@@ -19,8 +19,7 @@ import {
 } from './documentParser.js';
 
 /**
- * Retrieval-only view. It deliberately exposes contextual index text rather
- * than a model-ready evidence body.
+ * 仅检索使用的视图，暴露带上下文的索引文本，而非可直接交给模型的 evidence 正文。
  */
 export interface KnowledgeRetrievalChunk {
   id: string;
@@ -36,8 +35,7 @@ export interface KnowledgeRetrievalChunk {
 }
 
 /**
- * Model-ready evidence view. `indexText` and neighbor excerpts are absent by
- * construction, so retrieval scaffolding cannot be quoted as source text.
+ * 可交给模型的 evidence 视图；结构上不含 indexText 和相邻摘要，防止检索脚手架被引用为原文。
  */
 export interface KnowledgeEvidenceChunk {
   id: string;
@@ -51,7 +49,7 @@ export interface KnowledgeEvidenceChunk {
   tokenCount: number;
 }
 
-/** Outcome of a deterministic Markdown → SQLite knowledge synchronization. */
+/** 确定性 Markdown → SQLite 知识同步结果。 */
 export interface KnowledgeSyncResult {
   documents: number;
   chunks: number;
@@ -60,7 +58,7 @@ export interface KnowledgeSyncResult {
   generation: number;
 }
 
-/** State of the current derived knowledge index after an integrity check. */
+/** 完整性检查后的当前派生知识索引状态。 */
 export interface DerivedIndexResult {
   component: 'knowledge-chunks';
   generation: number;
@@ -71,8 +69,7 @@ export interface DerivedIndexResult {
 }
 
 /**
- * Compatibility contract for vectors persisted by the configured embedding
- * provider. This store validates and retains vectors but never calls a provider.
+ * 已配置 embedding provider 的持久化向量兼容契约。Store 只校验和保存向量，不调用 provider。
  */
 export interface EmbeddingModel {
   provider: string;
@@ -116,7 +113,7 @@ const KNOWLEDGE_SOURCE_CONFIG_HASH = hash('frontmatter-source-v1');
 const EMBEDDING_COMPATIBILITY_COMPONENT = 'embedding-compatibility';
 const EMBEDDING_COMPATIBILITY_VERSION = 'embedding-contract-v1';
 
-/** Owns knowledge source files and their derived SQLite representations. */
+/** 持有知识源文件及其派生 SQLite 表示。 */
 export class KnowledgeStore {
   private readonly knowledgeDb: DatabaseSync | undefined;
 
@@ -196,15 +193,8 @@ export class KnowledgeStore {
   }
 
   /**
-   * Every knowledge document, metadata only.
-   *
-   * Feeds the catalogue the model sees each round, so bodies are deliberately
-   * not read: the whole point is that a name and a source cost tens of tokens
-   * while the corpus costs thousands.
-   *
-   * Documents without a `source` are skipped rather than listed as broken. A
-   * name in the catalogue is a promise the document can be read, and offering
-   * one that will refuse on load wastes a round to reach the same place.
+   * 列出全部知识文档元数据，不读取正文。无 source 的文档直接跳过，因为目录中的名称
+   * 等同于“该文档可读”的承诺，列出后再拒绝只会浪费一个模型回合。
    */
   async listKnowledge(): Promise<Array<Omit<KnowledgeDoc, 'body'>>> {
     if (this.knowledgeDb) {
@@ -224,8 +214,7 @@ export class KnowledgeStore {
             lastChanged: stringColumn(row, 'last_changed'),
           }));
       } catch {
-        // A stale catalogue is not allowed to stop a browser task. The Markdown
-        // path remains the human-editable source of truth and safe fallback.
+        // 派生目录失效不能中断浏览器任务；Markdown 始终是可编辑真相源和安全回退。
       }
     }
     return this.listKnowledgeFromFiles();
@@ -253,18 +242,15 @@ export class KnowledgeStore {
   }
 
   /**
-   * Read one knowledge document by name.
-   *
-   * Returns undefined when the file is missing, unreadable, or has no `source`
-   * frontmatter. All three are the same thing to the caller: this document
-   * cannot be relied on, so the invocation does not start.
+   * 按名称读取知识文档。文件缺失、不可读或无 source 时均返回 undefined；对调用方而言，
+   * 三者都表示文档不可信，调用不能开始。
    */
   async readKnowledge(name: string): Promise<KnowledgeDoc | undefined> {
     if (this.knowledgeDb) {
       try {
         await this.ensureDerivedIndexes();
       } catch {
-        // The source file remains readable even while its derived index is not.
+        // 派生索引不可用时，源文件仍可直接读取。
       }
     }
     const filePath = join(this.baseDir, 'knowledge', `${name}.md`);
@@ -277,9 +263,8 @@ export class KnowledgeStore {
   }
 
   /**
-   * The local input corpus for a future sparse/dense retriever. This is not a
-   * prompt-facing API: it returns `indexText`, whose deterministic prefix is
-   * retrieval context rather than source material for the model to quote.
+   * sparse/dense 检索器使用的本地输入语料，不面向 Prompt；返回的 indexText 含确定性
+   * 检索上下文，不能作为模型可引用的源材料。
    */
   async listKnowledgeRetrievalChunks(): Promise<KnowledgeRetrievalChunk[]> {
     if (!this.knowledgeDb) return [];
@@ -308,9 +293,8 @@ export class KnowledgeStore {
   }
 
   /**
-   * Turn selected chunk IDs into evidence that is safe to render to the model.
-   * Callers cannot receive `indexText` through this path, and requested order
-   * is preserved so a future ranker remains responsible for ranking.
+   * 将选中 chunk ID 转成可安全渲染给模型的 evidence。该路径不暴露 indexText，并保持
+   * 请求顺序，使排序责任仍属于 ranker。
    */
   async readKnowledgeEvidence(chunkIds: readonly string[]): Promise<KnowledgeEvidenceChunk[]> {
     if (!this.knowledgeDb) return [];
@@ -345,9 +329,8 @@ export class KnowledgeStore {
   }
 
   /**
-   * Synchronize human-editable Markdown into metadata and structural chunks.
-   * The Markdown source remains authoritative; SQLite rows are rebuilt from it
-   * whenever their versioned contract or integrity check no longer matches.
+   * 将可编辑 Markdown 同步为元数据和结构分块。Markdown 始终权威；版本契约或完整性
+   * 不匹配时从源文件确定性重建 SQLite 行。
    */
   async syncKnowledge(): Promise<KnowledgeSyncResult> {
     if (!this.knowledgeDb) {
@@ -405,10 +388,8 @@ export class KnowledgeStore {
   }
 
   /**
-   * Make the Markdown-derived chunk index safe to query.  The source files are
-   * synchronized first; then a versioned manifest and the rows themselves are
-   * checked together. A matching manifest is not trusted by itself: a partial
-   * SQLite write or manual damage is rebuilt deterministically from Markdown.
+   * 使 Markdown 派生索引达到可安全查询状态。先同步源文件，再同时检查版本 manifest 与
+   * 实际行；仅 manifest 匹配不足以证明完整，半写入或手工损坏都从 Markdown 重建。
    */
   async ensureDerivedIndexes(): Promise<DerivedIndexResult> {
     if (!this.knowledgeDb) {
@@ -459,7 +440,7 @@ export class KnowledgeStore {
     return this.derivedIndexResult(generation, sourceDigest, !intact);
   }
 
-  /** Activate one explicit vector compatibility contract without embedding text. */
+  /** 激活明确的向量兼容契约，不在此生成 embedding。 */
   registerEmbeddingModel(model: EmbeddingModel): RegisteredEmbeddingModel {
     if (!this.knowledgeDb) throw new Error('Embedding metadata requires a SQLite knowledge store.');
     if (!Number.isSafeInteger(model.dimensions) || model.dimensions <= 0) {
@@ -503,7 +484,7 @@ export class KnowledgeStore {
     return { ...model, id };
   }
 
-  /** Store one already-computed vector only when it matches the active contract. */
+  /** 仅在已计算向量符合当前契约时保存。 */
   storeEmbedding(chunkId: string, model: RegisteredEmbeddingModel, vector: Float32Array): void {
     if (!this.knowledgeDb) throw new Error('Embedding metadata requires a SQLite knowledge store.');
     if (vector.length !== model.dimensions) throw new Error('Embedding vector dimensions do not match its model.');
@@ -531,7 +512,7 @@ export class KnowledgeStore {
       );
   }
 
-  /** Return a vector only if its chunk content and active model still match. */
+  /** 仅当 chunk 内容和当前模型仍匹配时返回向量。 */
   loadCompatibleEmbedding(chunkId: string): Float32Array | undefined {
     if (!this.knowledgeDb) return undefined;
     const row = this.knowledgeDb
@@ -648,8 +629,7 @@ export class KnowledgeStore {
         generation,
       );
 
-    // An invalid source must not retain a previous valid chunk. That would make
-    // a user-visible Markdown error silently recall old content.
+    // 无效源文件不能保留旧的有效 chunk，否则用户可见的 Markdown 错误会静默召回陈旧内容。
     this.knowledgeDb!.prepare('DELETE FROM knowledge_chunks WHERE document_id = ?').run(source.id);
     if (source.status !== 'ready' || source.chunks === undefined) return;
     this.writeKnowledgeChunks(source);
@@ -822,12 +802,12 @@ export class KnowledgeStore {
   }
 }
 
-/** Stable identifiers and content fingerprints for derived SQLite rows. */
+/** 派生 SQLite 行使用的稳定标识与内容指纹。 */
 function hash(value: string): string {
   return createHash('sha256').update(value).digest('hex');
 }
 
-/** Fingerprint every Markdown source, including invalid files that must stay excluded. */
+/** 为全部 Markdown 源生成指纹，包括必须持续排除的无效文件。 */
 function knowledgeInputDigest(sources: IndexedKnowledgeSource[]): string {
   return hash(
     sources

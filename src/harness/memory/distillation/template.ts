@@ -2,51 +2,26 @@ import type { LlmClient } from '../../../runtime/llm/client.js';
 import { parseFrontmatter } from '../knowledge/templateStore.js';
 
 /**
- * Turn a teaching session into a reusable task template — or decide it is not one.
+ * 将完整教学会话蒸馏为可复用任务模板，或拒绝生成。模板在 route 基础上补充字段映射、
+ * 数据转换规则和已知坑点，并输出人机都可读写的 Markdown。
  *
- * A template adds two layers on top of a route:
- * 1. Field mappings: how user data corresponds to platform fields, including
- *    transformation rules (truncation, multiplication, formatting).
- * 2. Known pitfalls: steps that consistently require retries or attention.
- *
- * The distiller generates a complete markdown document (frontmatter + body)
- * that humans can read and edit. This is human-machine collaboration: the LLM
- * proposes the initial structure from the session, and the user refines it.
- *
- * The input is a whole session, not one run
- * -----------------------------------------
- * Teaching a workflow takes twenty turns, not one. This used to be handed the
- * last successful run's step list, which on a real teaching session meant 10
- * steps out of 124 — the last thing the user happened to say rather than the
- * lesson. So it now reads the compressed session transcript (see
- * `transcript.ts`) and picks out the workflow itself.
- *
- * That moves one judgement here: which stretch of a session is the workflow.
- * The session legitimately contains greetings, permission fiddling, and dead
- * ends, and no code can tell those from the lesson. Asking the user to bracket
- * it would mean remembering to start recording before they knew they were
- * teaching, which is the one thing a reluctant user will not do.
+ * 输入必须是压缩后的完整会话而非最后一轮，因为教学通常跨多轮发生；由蒸馏器从问候、
+ * 权限调整和失败尝试中识别真正工作流，无需用户预先声明录制边界。
  */
 
 export interface TemplateDistillInput {
   /**
-   * The whole session, compressed: what the user said, what was attempted,
-   * what came back. From `compressTranscript`.
+   * 经 compressTranscript 压缩的完整会话：用户表达、尝试动作与返回结果。
    */
   transcript: string;
-  /** Which account and origin this was performed on. */
+  /** 执行教学的账号与 origin。 */
   account: string;
   origin: string;
   /**
-   * Knowledge documents the agent actually read during the session.
-   *
-   * The template references these, and only these. Coming from what was read
-   * rather than from what exists means a document has to have earned its place
-   * by being useful on the session being templated — which is the point of
-   * templating after success instead of configuring before it.
+   * 会话中 Agent 实际读取的知识文档；模板只能引用这些已在成功过程中证明有用的文档。
    */
   knowledgeUsed?: readonly string[];
-  /** Capability ids recorded by the kernel when operations were dispatched. */
+  /** Kernel 实际 dispatch 操作时记录的 Capability ID。 */
   capabilitiesUsed?: readonly string[];
 }
 
@@ -55,15 +30,8 @@ export type TemplateDistillResult =
   | { keep: false; reason: string };
 
 /**
- * The stage headings in a template's route section.
- *
- * Used to show the user what was recognised before they commit to a name. A
- * template distilled from twenty turns is too long to read at the prompt, but
- * its stage list is exactly the summary that tells them whether the whole
- * lesson made it in or only the tail of it — which is the failure this feature
- * exists to fix, so it is the thing worth showing.
- *
- * Returns [] for a single-stage template. That is legitimate, not an error.
+ * 提取模板 route 的阶段标题，供用户命名前确认蒸馏器识别了完整教学而非最后一小段。
+ * 单阶段模板返回空数组，属于合法结果。
  */
 export function templateStages(markdown: string): string[] {
   const stages: string[] = [];
@@ -200,14 +168,8 @@ Do not write a \`capabilities:\` frontmatter field. The runtime derives that fie
 only from Capability operations it actually dispatched during the taught session.`;
 
 /**
- * Induce a template from a teaching session.
- *
- * Returns the complete markdown document ready to be written to disk, or
- * declines with a reason. The markdown includes placeholder frontmatter
- * fields (account, origin, capturedAt) that the caller must fill in.
- *
- * Declines on any doubt: a bad template is worse than no template, because
- * the user will invoke it by name and expect it to work.
+ * 从教学会话生成可落盘 Markdown，或给出拒绝原因。account、origin、capturedAt 等来源字段
+ * 由调用方填充；任何疑问都拒绝生成，因为具名但错误的模板比缺少模板更具误导性。
  */
 export async function distillTemplate(
   input: TemplateDistillInput,
@@ -254,10 +216,7 @@ export async function distillTemplate(
 }
 
 /**
- * Parse the LLM's JSON verdict, fill in frontmatter placeholders, validate
- * structure.
- *
- * Unparseable output or missing sections → decline.
+ * 解析 LLM JSON verdict、填充 frontmatter 并校验结构；不可解析或缺少必需章节时拒绝。
  */
 function parseTemplateVerdict(
   raw: string,
@@ -265,7 +224,7 @@ function parseTemplateVerdict(
   origin: string,
   capabilitiesUsed: readonly string[],
 ): TemplateDistillResult {
-  // Strip fenced block if present
+  // 允许模型在 JSON 外包裹代码块。
   const json = raw.replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/, '').trim();
   const start = json.indexOf('{');
   const end = json.lastIndexOf('}');
@@ -302,7 +261,7 @@ function parseTemplateVerdict(
     return { keep: false, reason: 'the template distiller returned no content' };
   }
 
-  // Validate structure: must have frontmatter + three required sections
+  // 模板必须包含 frontmatter 和三个必需章节。
   if (!markdown.startsWith('---')) {
     return { keep: false, reason: 'the template has no frontmatter' };
   }
@@ -317,19 +276,15 @@ function parseTemplateVerdict(
     }
   }
 
-  // Reject if selectors slipped through (same check as route distiller)
+  // selector 会在后续页面静默失效，出现时直接拒绝。
   if (/@e\d+|\bdiv\.|\bcss=|xpath=|#[a-z][\w-]*\s*>|\[data-/i.test(markdown)) {
     return { keep: false, reason: 'the template contained element references' };
   }
 
-  // Fill in the actual account, origin, and timestamp in frontmatter
+  // 使用运行时可信来源填充账号、origin 和时间。
   const filled = fillFrontmatter(markdown, account, origin, capabilitiesUsed);
 
-  // Read it back the way the store will. Everything above checks the document
-  // the model produced; this checks the document we are about to save, through
-  // the same parser that has to load it later. A template that saves but cannot
-  // be read is the worst outcome available here — the user is told it worked,
-  // names it, and it answers "there is no template called that".
+  // 用 Store 的同一解析器回读最终文档，避免“保存成功但以后无法加载”的假成功。
   if (!parseFrontmatter(filled)) {
     return { keep: false, reason: 'the template frontmatter could not be read back' };
   }
@@ -338,21 +293,9 @@ function parseTemplateVerdict(
 }
 
 /**
- * Set the three frontmatter fields the caller owns: account, origin, capturedAt.
- *
- * The LLM cannot know any of them, so it writes placeholders — but what it
- * actually writes varies, and that used to decide whether they got filled at
- * all. The previous version matched `/^account: .+$/`, which needs at least one
- * character after the space, so a model that emitted a bare `account:` with an
- * empty value got no replacement: not the placeholder, not the real value,
- * silently. All three fields stayed blank, and a blank `capturedAt` was enough
- * to make the saved template unreadable (see `parseFrontmatter`).
- *
- * So this no longer pattern-matches what the model wrote. It rewrites the
- * frontmatter block, dropping any account/origin/capturedAt line the model
- * produced and appending our own. These three values are ours, not the model's;
- * whatever it put there carries no information worth preserving. "The model's
- * formatting decides whether provenance lands" is now unexpressible.
+ * 重写由调用方拥有的 frontmatter 字段。不能依赖 LLM placeholder 的具体格式进行替换；
+ * account、origin、capturedAt 和 capabilities 都来自运行时事实，模型输出的同名字段必须
+ * 丢弃后由调用方统一追加。
  */
 function fillFrontmatter(
   markdown: string,
@@ -371,8 +314,7 @@ function fillFrontmatter(
 
   const match = /^---\n([\s\S]*?)\n---/.exec(markdown);
   if (!match) {
-    // No frontmatter block. The caller rejects this case separately; leave the
-    // document untouched rather than inventing a block around it.
+    // 缺少 frontmatter 由上层拒绝；此处不凭空构造结构。
     return markdown;
   }
 

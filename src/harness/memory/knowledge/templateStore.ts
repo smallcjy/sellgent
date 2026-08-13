@@ -15,13 +15,12 @@ export interface Template {
   content: string;
 }
 
-/** Human-editable template files scoped by browser profile. */
+/** 以浏览器 profile 为作用域、可由用户编辑的模板文件。 */
 export class TemplateStore {
   constructor(private readonly baseDir: string) {}
 
   /**
-   * Keep template paths portable while preserving the existing browser-profile
-   * scope. The full-profile hash distinguishes profiles with the same basename.
+   * 路径保持可移植，同时保留 profile 作用域；完整 profile hash 用于区分同名目录。
    */
   private accountDir(account: string): string {
     const name = basename(account) || 'default';
@@ -83,7 +82,7 @@ export function knowledgeRefs(body: string): string[] {
   return names;
 }
 
-/** Name and goal are behavioral fields; provenance remains optional metadata. */
+/** name 与 goal 是行为字段，来源信息保持为可选元数据。 */
 export function parseFrontmatter(content: string): TemplateMeta | undefined {
   const match = /^---\n([\s\S]+?)\n---/.exec(content);
   if (!match) return undefined;

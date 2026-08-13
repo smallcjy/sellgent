@@ -1,32 +1,17 @@
 import { load as loadYaml } from 'js-yaml';
 
 /**
- * A knowledge document attached to a template by a `[[name]]` reference.
- *
- * Domain knowledge — pricing rules, category conventions, whatever the user
- * decides by — as opposed to the template's own content, which is where things
- * are and how data maps onto fields. It lives in `memory/knowledge/`, one flat
- * directory shared across accounts: pricing rules do not belong to a Chrome
- * profile. Which documents apply is decided by the template that references
- * them, so two rule sets are two documents, not one document with a condition
- * in it.
- *
- * `source` is the only frontmatter field, and it is required: where this came
- * from is the one thing a machine cannot supply.
- *
- * `lastChanged` is the file mtime, deliberately not a hand-typed date. A date
- * the user has to remember to bump is a date that eventually lies, and a lying
- * freshness signal is worse than none — the model would weigh it. mtime cannot
- * be forgotten.
+ * 由模板通过 [[name]] 引用的领域知识文档。知识跨账号共享，具体适用关系由引用它的模板
+ * 决定。source 是必需来源声明；lastChanged 使用文件 mtime，而非容易忘记更新的手写日期。
  */
 export interface KnowledgeDoc {
-  /** Document name, matching the `[[name]]` reference and the filename. */
+  /** 与 [[name]] 引用及文件名一致的文档名。 */
   name: string;
-  /** Where this knowledge came from. Required — hand-written, by definition. */
+  /** 知识来源，必须由人明确提供。 */
   source: string;
-  /** File mtime as YYYY-MM-DD. Not from frontmatter. */
+  /** YYYY-MM-DD 格式的文件 mtime，不来自 frontmatter。 */
   lastChanged: string;
-  /** The document body, frontmatter stripped. */
+  /** 移除 frontmatter 后的文档正文。 */
   body: string;
 }
 
@@ -35,7 +20,7 @@ export interface KnowledgeParseResult {
   error?: string;
 }
 
-/** Parse the small frontmatter contract and retain a diagnostic for ingestion. */
+/** 解析最小 frontmatter 契约，并为 ingestion 保留诊断。 */
 export function parseKnowledgeDocumentResult(name: string, content: string, lastChanged: string): KnowledgeParseResult {
   const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(content);
   if (!match) return { error: 'Knowledge frontmatter must start and end with ---.' };
@@ -58,7 +43,7 @@ export function parseKnowledgeDocumentResult(name: string, content: string, last
   return { doc: { name, source: source.trim(), lastChanged, body } };
 }
 
-/** Read callers only need whether a document is usable; sync keeps the reason. */
+/** 普通读取只关心文档是否可用；同步路径另行保留失败原因。 */
 export function parseKnowledgeDocument(name: string, content: string, lastChanged: string): KnowledgeDoc | undefined {
   return parseKnowledgeDocumentResult(name, content, lastChanged).doc;
 }

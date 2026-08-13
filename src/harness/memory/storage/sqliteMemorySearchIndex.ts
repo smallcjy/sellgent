@@ -32,7 +32,7 @@ interface SparseSourceUnit {
   title: string;
   context: string;
   body: string;
-  /** Original contextual text for embedding; never FTS-expanded tokens or scope metadata. */
+  /** embedding 使用的原始上下文文本，不含 FTS 扩展 token 或作用域元数据。 */
   denseText: string;
   contentHash: string;
   indexHash: string;
@@ -40,7 +40,7 @@ interface SparseSourceUnit {
   knowledgeChunkId?: string;
 }
 
-/** SQLite sparse/dense retrieval indexes and bounded diagnostics. */
+/** SQLite sparse/dense 派生索引及有界诊断记录。 */
 export class SqliteMemorySearchIndex implements MemorySearchIndex {
   private readonly db: DatabaseSync;
 
@@ -51,9 +51,8 @@ export class SqliteMemorySearchIndex implements MemorySearchIndex {
   }
 
   /**
-   * Search the local, rebuildable sparse index. This is intentionally outside
-   * MemoryStore: canonical memory writes remain a narrow boundary, while
-   * BM25/FTS are replaceable derived data.
+   * 查询可重建的本地 sparse 索引。BM25/FTS 属于可替换派生数据，刻意不进入只负责
+   * canonical Memory 写入的 MemoryStore 边界。
    */
   async searchSparse(request: SparseRetrievalRequest): Promise<SparseCandidate[]> {
     const match = sparseMatchQuery(request.query);
@@ -141,12 +140,9 @@ export class SqliteMemorySearchIndex implements MemorySearchIndex {
   }
 
   /**
-   * Build or resume the local dense index from canonical retrieval units.
-   *
-   * The provider call is deliberately injected: this index owns derived state,
-   * vector validation, and scope-safe retrieval, but never credentials or HTTP.
-   * A failed batch leaves valid prior batches reusable and returns an error state
-   * instead of exposing a partial dense index to a browser task.
+   * 从 canonical retrieval unit 构建或续建 dense 索引。provider 调用通过依赖注入；
+   * Index 只拥有派生状态、向量校验和安全作用域检索，不拥有 credential 或 HTTP。
+   * 批次失败时保留此前完整批次，不能向浏览器任务暴露半成品索引。
    */
   async synchronizeDenseIndex(
     provider: DenseEmbeddingProvider,
@@ -211,9 +207,7 @@ export class SqliteMemorySearchIndex implements MemorySearchIndex {
     }
 
     this.transaction(() => {
-      // A vector may only survive when its source unit and source hash still
-      // exist. This makes deletes and content changes restart-safe without an
-      // FK to the intentionally rebuildable sparse unit table.
+      // 只有源 unit 及其 hash 仍存在时向量才能保留，使删除和内容更新在重启后仍可收敛。
       this.db.prepare(
         `DELETE FROM retrieval_embeddings
          WHERE model_id = ? AND NOT EXISTS (
@@ -227,7 +221,7 @@ export class SqliteMemorySearchIndex implements MemorySearchIndex {
     return { status: 'ready', modelId, sources: sources.length, embedded, reused };
   }
 
-  /** Scoped exact-cosine retrieval for evaluation and type-policy composition. */
+  /** 供评估和类型策略组合使用的作用域内精确 cosine 检索。 */
   async searchDense(request: SparseRetrievalRequest, dense: DenseQuery): Promise<DenseCandidate[]> {
     try {
       return await this.searchDenseCandidates(request, dense);
@@ -237,8 +231,7 @@ export class SqliteMemorySearchIndex implements MemorySearchIndex {
   }
 
   /**
-   * Store bounded, content-free retrieval diagnostics. Candidate text and the
-   * raw user request deliberately never cross this persistence boundary.
+   * 保存有界且不含正文的检索诊断；候选文本与用户原始请求不得越过该持久化边界。
    */
   recordRerankDiagnostic(diagnostic: RerankDiagnostic): void {
     this.ensureRerankDiagnosticSchema();
@@ -843,16 +836,14 @@ export class SqliteMemorySearchIndex implements MemorySearchIndex {
 }
 
 /**
- * Preserve raw text while adding stable CJK bigrams and compact identifiers.
- * `unicode61` alone treats an uninterrupted Chinese sentence as one token;
- * the appended tokens make short field names and embedded terms searchable.
+ * 保留原文并附加稳定 CJK bigram 与紧凑标识符，使短字段名和嵌入术语仍可检索。
  */
 function sparseIndexText(text: string): string {
   const normalized = text.normalize('NFKC').toLowerCase();
   return `${normalized}\n${sparseTerms(normalized).join(' ')}`.trim();
 }
 
-/** Compile user text into quoted FTS5 terms; raw user text is never MATCH syntax. */
+/** 将用户文本编译为带引号的 FTS5 term；原始输入绝不直接作为 MATCH 语法。 */
 function sparseMatchQuery(query: string): string {
   const normalized = query.normalize('NFKC').toLowerCase();
   const groups: string[] = [];
@@ -896,9 +887,8 @@ function sparseQuote(term: string): string {
 }
 
 /**
- * Synthetic conflict fixtures must remain searchable, but cannot crowd every
- * sourced document out of a bounded knowledge candidate pool. Reserve half of
- * the pool for non-synthetic provenance, then fill the rest by retrieval rank.
+ * 合成冲突 fixture 必须可检索，但不能挤出有来源的真实文档；候选池至少保留一半给
+ * 非合成来源，其余再按检索排名填充。
  */
 function reserveNonSyntheticKnowledge<T>(
   ranked: readonly T[],
@@ -1062,9 +1052,7 @@ function sparseHeadingPath(raw: string): string[] {
 
 
 /**
- * Hash precisely the fields that change the evidence a retriever may see.
- * Usage counters and timestamps affect ranking/recency, not the content of a
- * memory, so they deliberately do not invalidate a future vector or chunk.
+ * 只 hash 会改变检索证据内容的字段；使用次数和时间仅影响排序，不应使向量或分块失效。
  */
 function memoryContentHash(entry: MemoryEntry): string {
   return createHash('sha256')
@@ -1089,7 +1077,7 @@ function memoryContentHash(entry: MemoryEntry): string {
     .digest('hex');
 }
 
-/** Read a required text column from a SQLite result row. */
+/** 从 SQLite 结果行读取必需文本列。 */
 function stringField(row: Record<string, unknown>, name: string): string {
   const value = row[name];
   if (typeof value !== 'string') {
@@ -1098,13 +1086,13 @@ function stringField(row: Record<string, unknown>, name: string): string {
   return value;
 }
 
-/** Read an optional text column from a SQLite result row. */
+/** 从 SQLite 结果行读取可选文本列。 */
 function nullableStringField(row: Record<string, unknown>, name: string): string | undefined {
   const value = row[name];
   return typeof value === 'string' ? value : undefined;
 }
 
-/** SQLite returns numbers here, but preserve an explicit failure for a corrupt file. */
+/** SQLite 正常返回数字；数据库损坏时保留显式失败而非静默转换。 */
 function numberField(row: Record<string, unknown>, name: string): number {
   const value = row[name];
   const number = typeof value === 'bigint' ? Number(value) : value;

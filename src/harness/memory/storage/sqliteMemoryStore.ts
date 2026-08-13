@@ -21,14 +21,9 @@ const RUNTIME_MEMORY_LINEAGE: MemoryLineage = {
 };
 
 /**
- * Local SQLite implementation of the memory store.
- *
- * JSONL remains readable for migration, but this store is the runtime source
- * of truth. The public MemoryStore boundary stays unchanged: Kernel and CLI
- * continue to ask for memories, never for SQL rows or database files.
- *
- * Retrieval indexes may share this database file, but are managed through a
- * separate MemorySearchIndex implementation.
+ * MemoryStore 的本地 SQLite 实现，也是运行时 canonical 真相源。JSONL 只保留迁移读取；
+ * Kernel 与 CLI 仍只依赖 MemoryStore。检索索引可共享同一 SQLite 文件，但由独立
+ * MemorySearchIndex 管理。
  */
 export class SqliteMemoryStore implements MemoryStore {
   private readonly db: DatabaseSync;
@@ -232,9 +227,8 @@ export class SqliteMemoryStore implements MemoryStore {
   }
 
   /**
-   * Import a JSONL snapshot once per content hash. Existing UUIDs are never
-   * overwritten: after cutover SQLite may contain new runtime memories that
-   * are intentionally absent from the old JSONL file.
+   * 每个内容 hash 只导入一次 JSONL snapshot，且不覆盖已有 UUID；切换后 SQLite 可能已有
+   * 旧 JSONL 中不存在的新运行时记录。
    */
   importLegacyJsonl(
     sourcePath: string,
@@ -312,7 +306,7 @@ export class SqliteMemoryStore implements MemoryStore {
       );
   }
 
-  /** Fill metadata added after the initial SQLite cutover without rewriting records. */
+  /** 补齐首次 SQLite 切换后新增的元数据，不重写 canonical 记录。 */
   private backfillMemoryMetadata(): void {
     const rows = this.db
       .prepare(
@@ -435,9 +429,7 @@ export class SqliteMemoryStore implements MemoryStore {
 }
 
 /**
- * Hash precisely the fields that change the evidence a retriever may see.
- * Usage counters and timestamps affect ranking/recency, not the content of a
- * memory, so they deliberately do not invalidate a future vector or chunk.
+ * 只 hash 会改变检索证据内容的字段；使用计数和时间不应使向量或分块失效。
  */
 function memoryContentHash(entry: MemoryEntry): string {
   return createHash('sha256')
@@ -462,7 +454,7 @@ function memoryContentHash(entry: MemoryEntry): string {
     .digest('hex');
 }
 
-/** Read a required text column from a row written by SqliteMemoryStore itself. */
+/** 从 SqliteMemoryStore 自己写入的行读取必需文本列。 */
 function stringField(row: Record<string, unknown>, name: string): string {
   const value = row[name];
   if (typeof value !== 'string') {
@@ -471,13 +463,13 @@ function stringField(row: Record<string, unknown>, name: string): string {
   return value;
 }
 
-/** Read an optional text column from a SQLite result row. */
+/** 从 SQLite 结果行读取可选文本列。 */
 function nullableStringField(row: Record<string, unknown>, name: string): string | undefined {
   const value = row[name];
   return typeof value === 'string' ? value : undefined;
 }
 
-/** SQLite returns numbers here, but preserve an explicit failure for a corrupt file. */
+/** SQLite 正常返回数字；损坏文件必须显式失败。 */
 function numberField(row: Record<string, unknown>, name: string): number {
   const value = row[name];
   const number = typeof value === 'bigint' ? Number(value) : value;
@@ -487,7 +479,7 @@ function numberField(row: Record<string, unknown>, name: string): number {
   return number;
 }
 
-/** A malformed route is unsafe to recall, so a corrupt SQLite file fails closed. */
+/** 畸形 route 无法安全召回，因此数据库损坏时 fail-closed。 */
 function parseLandmarks(raw: string | undefined): RouteDetail['landmarks'] {
   if (!raw) throw new Error('SQLite route row is missing landmarks.');
   let parsed: unknown;

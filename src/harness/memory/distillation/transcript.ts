@@ -4,85 +4,45 @@ import { BROWSER_TOOL_NAME, KNOWLEDGE_TOOL_NAME } from '../../kernel/tools.js';
 import { originOf } from '../retrieval/controller.js';
 
 /**
- * Compress a whole session into the material a template is distilled from.
- *
- * Why the whole session, and not the last run
- * -------------------------------------------
- * Teaching is multi-turn. A user teaching SKU registration says "first pick the
- * colour", then "now the retail price", then "no, clear that row and do it
- * again" — twenty turns of it. The trajectory the kernel keeps is per-turn and
- * single-slot, so by the time they ask to save a template, nineteen of those
- * turns have been overwritten by the twentieth. Measured on a real teaching
- * session: 10 steps captured out of 124, and the 10 were the last thing typed
- * rather than the point of the lesson.
- *
- * The session transcript has all of it, and it is already on disk. So the
- * material comes from here instead, and the distiller is the one that decides
- * which stretch of it is the workflow.
- *
- * What survives compression, and why
- * ----------------------------------
- * A raw transcript is ~566k characters, almost all of it page snapshots. What
- * is worth keeping is the part a page snapshot cannot reconstruct:
- *
- * - **User messages, verbatim.** The teaching itself. On the session this was
- *   built against, every word the user typed came to 939 characters — the
- *   cheapest and densest thing in the file, so it is never truncated.
- * - **Command purposes.** Already one line of prose about intent, written for
- *   the progress display. `fill @e3 5499` says nothing a later session can use;
- *   "填写1602A的零售价" does.
- * - **The first line of each tool result**, capped. Enough to tell a success
- *   from a failure, not enough to drag a snapshot in.
- *
- * Errors are kept deliberately. "@e183 is no longer the element you selected"
- * and a command repeated three times are where the pitfalls section comes from
- * — they exist only in the turns that went wrong, which is exactly the material
- * the old writes-only filter threw away.
- *
- * Assistant prose is dropped. The model narrating its own reasoning is not
- * something the user taught, and it is the bulkiest text left after snapshots.
+ * 将完整会话压缩为模板蒸馏材料。保留用户原话、命令的语义 purpose 和工具结果首行，
+ * 丢弃大体积页面 snapshot 与 assistant 自述；错误结果刻意保留，用于提取已知坑点。
+ * 教学跨越多个回合，因此不能只取 Kernel 当前轮的 trajectory。
  */
 
-/** The compressed session, ready to hand to the distiller. */
+/** 可直接交给蒸馏器的压缩会话。 */
 export interface CompressedTranscript {
-  /** The transcript as prose, one line per event. */
+  /** 每个事件一行的会话文本。 */
   text: string;
-  /** The origin most of the work happened on, or '' when undecidable. */
+  /** 主要工作发生的 origin；无法判断时为空串。 */
   origin: string;
-  /** Knowledge documents read during the session, in first-use order. */
+  /** 会话中读取的知识文档，按首次使用顺序。 */
   knowledgeUsed: string[];
-  /** Capability ids whose operations were actually dispatched in the session. */
+  /** 会话中实际 dispatch 过操作的 Capability ID。 */
   capabilitiesUsed: string[];
-  /** Turns dropped from the front to fit the budget. Zero when nothing was. */
+  /** 为满足预算从开头丢弃的回合数。 */
   droppedTurns: number;
-  /** Turns represented in `text`. */
+  /** text 中保留的回合数。 */
   turnCount: number;
 }
 
 export interface CompressOptions {
   /**
-   * Token ceiling for the transcript. Omitted or zero means no ceiling.
-   *
-   * Half the context budget is the intended value: the distiller call carries
-   * the system prompt as well, and a transcript that filled the window would
-   * leave nothing to answer with.
+   * transcript token 上限；缺失或为零表示不限。通常使用上下文预算的一半，为蒸馏 Prompt
+   * 和模型输出保留空间。
    */
   budget?: number;
   charsPerToken?: number;
 }
 
-/** Tool-result lines that carry no information worth a line of transcript. */
+/** 不值得占用 transcript 行的无信息工具结果。 */
 const NOISE = /^(✓\s*Done|acknowledged)\.?$/i;
 
-/** How much of a tool result's first line is kept. */
+/** 工具结果首行最多保留的字符数。 */
 const RESULT_CHARS = 70;
 
 /**
- * Compress a session transcript into distillation material.
- *
- * Pure: no IO, no clock, no LLM. The whole thing is decidable from the messages,
- * which is what lets an old session be templated long after its browser is gone
- * — there is nothing live to ask.
+ * 将会话压缩为蒸馏材料。该过程是无 I/O、时钟和 LLM 的纯函数，因此浏览器结束后仍能
+ * 从旧会话确定性生成材料。
  */
 export function compressTranscript(
   messages: readonly ChatCompletionMessageParam[],
@@ -92,11 +52,8 @@ export function compressTranscript(
   const charsPerToken = opts.charsPerToken ?? 4;
   const budget = opts.budget ?? 0;
 
-  // Drop from the front, one turn at a time, until it fits. The front is where
-  // the throwaway goes — greetings, opening the site, getting the permission
-  // level right — and the back is where teaching gets specific, so losing the
-  // oldest turn costs the least. Never drops the last one: a transcript of
-  // nothing is worse than a transcript over budget.
+  // 超预算时按整回合从开头淘汰，优先移除问候和准备过程；最后一轮永不丢弃，
+  // 因为空 transcript 比超预算更不可用。
   let start = 0;
   if (budget > 0) {
     while (start < turns.length - 1) {
@@ -119,7 +76,7 @@ export function compressTranscript(
   };
 }
 
-/** One line per event: the user's words, what was attempted, what came back. */
+/** 每个事件一行：用户原话、尝试内容与返回结果。 */
 function render(turns: readonly ChatCompletionMessageParam[][]): string {
   const lines: string[] = [];
 
@@ -127,8 +84,7 @@ function render(turns: readonly ChatCompletionMessageParam[][]): string {
     for (const m of turn) {
       if (m.role === 'user') {
         const content = typeof m.content === 'string' ? m.content : '';
-        // Newlines become separators rather than line breaks so one user
-        // message stays one visually distinct block in the rendered transcript.
+        // 消息内换行转为分隔符，使一条用户消息在 transcript 中仍保持一个可辨识块。
         lines.push('', `[USER] ${content.trim().replace(/\n+/g, ' / ')}`);
         continue;
       }
@@ -143,8 +99,7 @@ function render(turns: readonly ChatCompletionMessageParam[][]): string {
             const purpose = typeof parsed?.purpose === 'string' ? parsed.purpose : '';
             const command = Array.isArray(parsed?.command) ? parsed.command : [];
             const verb = typeof command[0] === 'string' ? command[0] : '?';
-            // A malformed call still gets a line: the model asking for
-            // something unparseable, then retrying, is itself a pitfall.
+            // 非法调用仍保留一行；无法解析后重试本身可能是需要蒸馏的坑点。
             lines.push(`  · ${purpose || '(no purpose given)'}   [${verb}]`);
           } else if (name === KNOWLEDGE_TOOL_NAME) {
             const parsed = safeParse(args);
@@ -166,11 +121,8 @@ function render(turns: readonly ChatCompletionMessageParam[][]): string {
 }
 
 /**
- * The informative first line of a tool result, or '' when there is none.
- *
- * Page snapshots are the reason this exists: they are the bulk of a transcript
- * and none of its meaning. They are recognised by the delimiter the browser
- * wraps them in rather than by size, so a short snapshot is dropped too.
+ * 提取工具结果中有信息量的首行。页面 snapshot 按浏览器边界标记识别并丢弃，
+ * 而不是按大小猜测，因此短 snapshot 也不会混入。
  */
 function firstLine(content: unknown): string {
   if (typeof content !== 'string') return '';
@@ -184,7 +136,7 @@ function firstLine(content: unknown): string {
   return first.length > RESULT_CHARS ? `${first.slice(0, RESULT_CHARS)}…` : first;
 }
 
-/** Capability provenance is written by the kernel at dispatch, not inferred from model text. */
+/** Capability 来源由 Kernel 在 dispatch 时记录，不能从模型文本推断。 */
 function capabilityUse(turns: readonly ChatCompletionMessageParam[][]): string[] {
   const seen = new Set<string>();
   const ids: string[] = [];
@@ -202,15 +154,8 @@ function capabilityUse(turns: readonly ChatCompletionMessageParam[][]): string[]
 }
 
 /**
- * The origin the session actually worked on.
- *
- * By frequency rather than by last-seen: a teaching session opens a login page,
- * bounces through a redirect, and then spends thirty turns on one product form.
- * The form is the origin a template belongs to, and it is the one that appears
- * most. Last-seen would pick whatever the final stray read touched.
- *
- * Two sources, because both appear in real transcripts: the `origin=` marker on
- * page-content headers, and a bare URL returned by `get url`.
+ * 会话实际工作的 origin。按出现频率而非最后一次出现选择，避免登录跳转或结束前偶发读取
+ * 覆盖主要工作页面。兼容页面内容头的 origin= 标记和 get url 返回的裸 URL。
  */
 function dominantOrigin(turns: readonly ChatCompletionMessageParam[][]): string {
   const counts = new Map<string, number>();
@@ -246,11 +191,8 @@ function dominantOrigin(turns: readonly ChatCompletionMessageParam[][]): string 
 }
 
 /**
- * Knowledge documents read during the session, in first-use order.
- *
- * Taken from the calls that were made, not from what exists on disk — same rule
- * the trajectory used. A document earns its place in the template by having
- * been useful on the run being templated.
+ * 会话中实际读取的知识文档，按首次使用顺序；不从磁盘现存文件推断，只有在本次成功运行中
+ * 真正使用过的文档才能进入模板。
  */
 function knowledgeRead(turns: readonly ChatCompletionMessageParam[][]): string[] {
   const seen = new Set<string>();
@@ -273,7 +215,7 @@ function knowledgeRead(turns: readonly ChatCompletionMessageParam[][]): string[]
   return names;
 }
 
-/** Tool arguments as an object, or undefined. Malformed calls are real. */
+/** 将工具参数解析为对象；非法调用返回 undefined，并作为真实轨迹事实保留。 */
 function safeParse(raw: string): Record<string, unknown> | undefined {
   try {
     const parsed: unknown = JSON.parse(raw);

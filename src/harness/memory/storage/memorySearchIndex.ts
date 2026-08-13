@@ -6,7 +6,7 @@ import type {
   SparseRetrievalRequest,
 } from './retrievalTypes.js';
 
-/** Rebuildable retrieval facilities over canonical memory and knowledge data. */
+/** 基于 canonical Memory 与知识数据构建、可重建的检索设施。 */
 export interface MemorySearchIndex {
   searchSparse(request: SparseRetrievalRequest): Promise<SparseCandidate[]>;
   synchronizeDenseIndex(

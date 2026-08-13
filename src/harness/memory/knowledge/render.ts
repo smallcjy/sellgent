@@ -6,38 +6,8 @@ import { knowledgeRefs } from './templateStore.js';
 import { KnowledgeStore } from './knowledgeStore.js';
 
 /**
- * Render recalled memories as prompt context.
- *
- * Memory enters the loop here and only here — as text the model reads before
- * deciding. There is no memory-driven execution mode and no replay of stored
- * actions: the model still looks at the live page and still chooses each action
- * itself, and every write still goes through the gate. Memory changes what the
- * model knows going in, never what it is allowed to do.
- *
- * The framing matters as much as the content. These are notes from earlier
- * sessions, and the page may have changed since — so they are presented as
- * things the user said, to be checked against the page, not as instructions
- * that override what the model can see.
- *
- * Returns both the rendered text and the IDs of the memories that were included,
- * so the caller can track which memories contributed to this turn's outcome.
- */
-/**
- * Render one route as prompt context.
- *
- * Separate from `renderMemories` because a route earns a stronger framing than a
- * note does, and it earns it structurally: by the time this is called, code has
- * confirmed the origin matches and every stored landmark resolves on the live
- * page (`checkLandmarks`). The model is never asked whether the route is still
- * valid — STALE (2605.06527) puts that judgement at 55.2%, so it is not a
- * question worth asking.
- *
- * What is still not claimed: that the route is complete, or that the page beyond
- * the landmarks is unchanged. So it reads as directions, and the last line is
- * the one that has to survive every future edit to this function.
- *
- * Returns both the rendered text and the route's ID, so the caller can track
- * which memory contributed to this turn's outcome.
+ * 将已通过 origin 与 landmark 校验的 route 渲染为 Prompt 上下文。route 只是导航提示，
+ * 不保证后续页面完全未变，也不能跳过实时感知或任何写入确认。返回 ID 供结果归因。
  */
 export function renderRoute(entry: MemoryEntry): { text: string; id: string } {
   const route = entry.route;
@@ -100,27 +70,12 @@ export function renderMemories(entries: readonly MemoryEntry[]): { text: string;
   return { text, ids: entries.map((e) => e.id) };
 }
 
-/**
- * The share of the context budget that referenced knowledge may occupy.
- *
- * Injected content bypasses trimming: `viewForLlm` sizes the view, and the loop
- * splices the notes in afterwards, so what gets dropped under pressure is the
- * page observation the model is working from — never the notes. Attaching a
- * document to a template therefore competes directly with the model's ability
- * to see the page it is editing, and nothing in the existing code would stop a
- * large one.
- *
- * A cap does two jobs. It bounds that competition, and it turns "the documents
- * outgrew the prompt" from a slow degradation into a message with numbers in
- * it — which is what tells us progressive disclosure has become worth building.
- * Until the cap is actually hit, it has not.
- */
 export interface RenderTemplateOptions {
-  /** Memory base directory, containing `knowledge/`. */
+  /** 包含 knowledge/ 的 Memory 基础目录。 */
   baseDir: string;
-  /** The turn's context budget in tokens. */
+  /** 当前回合上下文预算。 */
   budget: number;
-  /** Character-to-token ratio, from session config. */
+  /** 来自 Session 配置的字符/token 比例。 */
   charsPerToken: number;
 }
 
@@ -129,38 +84,16 @@ export type RenderTemplateResult =
   | { ok: false; reason: string };
 
 /**
- * Render a task template as prompt context, resolving any knowledge documents
- * it references.
- *
- * Templates are explicitly invoked by name (`/templateName <data>`), not
- * recalled by goal matching. By the time this is called, the user has chosen
- * to run this template with their data.
- *
- * The template body is markdown (route + field mappings + known pitfalls) and
- * is injected almost verbatim — the model reads it as natural language
- * directions from the user. Stronger framing than a recalled note, because the
- * user explicitly invoked it this session.
- *
- * **References are left where they are, not substituted.** A `[[name]]` in the
- * body renders as `[[name]]`, and the document is appended below. Substituting
- * the full text inline would bury the sentence around it — and that sentence is
- * the load-bearing part: "work it out from the discount ladder, and if you
- * can't, stop and ask me" is what tells the model what to do with the document.
- * A few thousand characters spliced into the middle of that line hides the
- * half the user actually wrote. So the instruction stays where the user put it,
- * and the knowledge goes underneath.
- *
- * A missing reference refuses the invocation before the browser moves. Size is
- * decided later by the unified request packer against the real remaining turn
- * budget; this renderer cannot know the page observation, tool schemas, or
- * current history and therefore must not enforce a guessed percentage share.
+ * 将用户显式选择的模板渲染为 Prompt 上下文，并解析其知识引用。[[name]] 保留在模板原位，
+ * 文档正文另附于下方，避免大段内容切断用户写下的使用说明。引用缺失时在浏览器动作前拒绝；
+ * 最终大小由能看到页面、历史和工具 schema 的统一 packer 决定，本层不猜测预算比例。
  */
 export async function renderTemplate(
   template: Template,
   data: string,
   opts: RenderTemplateOptions,
 ): Promise<RenderTemplateResult> {
-  // Extract the body (everything after frontmatter)
+  // 模板正文是 frontmatter 结束后的全部内容。
   const frontmatterEnd = template.content.indexOf('---', 3);
   const body = frontmatterEnd === -1 ? template.content : template.content.slice(frontmatterEnd + 3).trim();
 
@@ -222,31 +155,14 @@ export async function renderTemplate(
 }
 
 /**
- * Render the catalogue of available knowledge documents.
- *
- * Names and sources only. This rides in the prompt every round, so it has to
- * stay small — the corpus is what gets read on demand, and a catalogue that
- * grew with document size would defeat the point of having one.
- *
- * Everything is listed, unfiltered by origin or task. Deciding which documents
- * are "relevant" before the model has seen them is the retrieval problem
- * ROADMAP §6 defers, and at this corpus size a menu is just a menu. When the
- * list becomes noise, that is the signal to revisit — not before.
- *
- * Returns '' when there are no documents, so nothing is said about a feature
- * the user has not used.
+ * 渲染知识目录。每轮只注入名称与来源，正文按需读取；无文档时返回空串，避免提示未使用功能。
  */
 export function renderKnowledgeCatalogue(
   docs: ReadonlyArray<{ name: string; source: string; lastChanged: string }>,
 ): string {
   if (docs.length === 0) return '';
 
-  // The name is quoted and alone on the left of the colon because the first
-  // real run showed why it has to be: given `- name — source · date`, the model
-  // passed the entire line as the name. It recovered on the next round from the
-  // refusal, but a round spent on a formatting ambiguity is a round the format
-  // should not have cost. Everything that is not the name now reads as prose
-  // about the name.
+  // 名称单独加引号，使模型不会把来源与日期一并当作文档名传给 knowledge 工具。
   return [
     '## Knowledge documents available',
     '',
@@ -263,12 +179,8 @@ export function renderKnowledgeCatalogue(
 }
 
 /**
- * Render one document the model asked for, as a tool result.
- *
- * Same framing as the template-referenced path: grounds for judgement, not
- * steps, with the freshness claim kept deliberately weak. The difference is
- * that no template body explains how to use this one — the model chose it — so
- * the instruction to work out how it applies has to be here.
+ * 将模型主动读取的文档渲染为工具结果。文档是决策依据而非执行步骤，且没有自动
+ * freshness 保证；模型必须结合当前任务、用户指令和实时页面判断其适用性。
  */
 export function renderLoadedKnowledge(doc: KnowledgeDoc): string {
   return [
@@ -288,8 +200,8 @@ export function renderLoadedKnowledge(doc: KnowledgeDoc): string {
 }
 
 /**
- * Render retrieved chunks as evidence. The type intentionally lacks
- * `indexText`, so retrieval-only contextual prefixes cannot enter this path.
+ * 将检索分块渲染为 evidence。输入类型刻意不暴露 indexText，防止仅供检索的上下文前缀
+ * 越过 evidence 边界进入模型回答依据。
  */
 export function renderKnowledgeEvidence(chunks: readonly KnowledgeEvidenceChunk[]): string {
   if (chunks.length === 0) return '';
@@ -310,20 +222,8 @@ export function renderKnowledgeEvidence(chunks: readonly KnowledgeEvidenceChunk[
 }
 
 /**
- * Render the referenced documents as their own section.
- *
- * The framing is the whole point of keeping this separate from the template
- * body. The template body says what to do; these say what to decide by. Read as
- * instructions they would be wrong — a pricing manual is not a sequence of
- * steps — and the model has no way to tell the two apart once they are in the
- * same prompt unless the difference is stated.
- *
- * The freshness claim is deliberately weak. Routes get a landmark check because
- * a route points at page elements code can resolve; a pricing rule points at
- * nothing on the page, so when the platform changes its commission or the
- * company changes its policy, no check here can notice. Saying the date is all
- * you know is the honest version, and it is what stops the date from being
- * read as a validity guarantee.
+ * 将模板引用文档渲染为独立章节，明确区分“模板说明做什么”和“知识文档依据什么判断”。
+ * 文档没有可由页面 landmark 验证的新鲜度，只能展示维护日期，不能暗示仍然有效。
  */
 function renderKnowledge(docs: readonly KnowledgeDoc[]): string {
   const sections = docs.map((d) =>

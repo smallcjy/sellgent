@@ -7,18 +7,9 @@ import { isValidMemoryEntry, normalizeMemoryText, shouldRecallMemory } from './s
 const DEFAULT_RECALL_LIMIT = 8;
 
 /**
- * Local JSONL implementation of the memory store (one file, one entry per line).
- *
- * Same conventions as `JsonlSessionStore`: append-only for writes, per-line
- * fault tolerance on read (a corrupt line is skipped, never fatal), and the
- * file itself is the only source of truth — no sidecar index to drift out of
- * sync with it.
- *
- * Deletion is the one operation that rewrites the file. It has to: the user
- * asked for the memory to be gone, and an append-only tombstone would leave the
- * text on disk. `forget()` therefore rewrites without the deleted line.
- *
- * Single-process assumption, as elsewhere: no file locking.
+ * MemoryStore 的本地 JSONL 实现：一行一条记录，读取时跳过损坏行，不维护可能漂移的旁路索引。
+ * 普通写入 append-only；forget 必须重写文件，因为 tombstone 仍会把用户要求删除的正文留在盘上。
+ * 与项目其他本地存储一致，假定单进程访问，不做文件锁。
  */
 export class JsonlMemoryStore implements MemoryStore {
   constructor(private readonly filePath: string) {}
@@ -26,12 +17,7 @@ export class JsonlMemoryStore implements MemoryStore {
   async remember(entry: NewMemoryEntry): Promise<void> {
     const existing = await this.all();
 
-    // Fold near-duplicates instead of appending. Repeating a correction is the
-    // signal that it matters, not a reason to store it twice — and a corpus
-    // padded with restatements crowds out everything else at recall time.
-    // Routes fold on their goal, not their text: two routes can describe the
-    // same steps while leading somewhere different, and folding those together
-    // would leave one goal pointing at the other's landmarks.
+    // 近重复纠正折叠而非追加；route 按 goal 折叠，不能只按相似路径合并不同目标的 landmark。
     const duplicate = existing.find((e) =>
       e.kind === entry.kind &&
       e.origin === entry.origin &&
@@ -41,9 +27,7 @@ export class JsonlMemoryStore implements MemoryStore {
         : normalizeMemoryText(e.text) === normalizeMemoryText(entry.text)),
     );
 
-    // A re-taught route replaces its predecessor rather than bumping a counter.
-    // The new landmarks were captured on the page as it is now, and keeping the
-    // older ones would be keeping the staler evidence of the two.
+    // 重新教授的 route 用最新页面 landmark 替换旧记录，而不是保留更陈旧的证据。
     if (duplicate && entry.kind === 'route') {
       duplicate.text = entry.text;
       duplicate.route = entry.route;
@@ -60,11 +44,8 @@ export class JsonlMemoryStore implements MemoryStore {
       return;
     }
 
-    // A strategy that shows up under a second account on the same origin is not
-    // account-specific after all — it is how this user works the site. Promote
-    // it rather than keeping two copies that recall would both return.
-    // Routes never promote: promotion means "this does not depend on the
-    // account", which is exactly what a route cannot claim.
+    // 同一策略在同 origin 的第二个账号出现时提升为站点知识，避免重复召回；route 依赖账号
+    // 可见页面，绝不能做这种跨账号提升。
     const sibling = existing.find(
       (e) =>
         entry.kind === 'working_strategy' &&
@@ -104,13 +85,9 @@ export class JsonlMemoryStore implements MemoryStore {
     return all
       .filter((e) => {
         if (e.origin !== origin) return false;
-        // Routes are retrieved by goal and gated on landmarks, not recalled by
-        // page. Letting one through here would inject a route hint with no
-        // expiry check behind it.
+        // route 必须按目标检索并校验 landmark，不能从普通页面召回路径绕过过期检查。
         if (e.kind === 'route') return false;
-        // Site knowledge holds for every account on the origin. A strategy
-        // holds only for the account that taught it — applying one account's
-        // strategy to another is the leak this split exists to prevent.
+        // site knowledge 对 origin 内账号共享；strategy 仅适用于教授它的账号。
         if (e.kind === 'site_knowledge') return true;
         return account !== undefined && e.account === account;
       })
@@ -126,15 +103,14 @@ export class JsonlMemoryStore implements MemoryStore {
           e.kind === 'route' &&
           e.origin === origin &&
           e.route !== undefined &&
-          // Scoped like a strategy: a route often depends on what this account is
-          // allowed to see, so it does not cross accounts.
+          // route 依赖账号可见内容，因此与 strategy 一样不能跨账号。
           account !== undefined &&
           e.account === account,
       )
       .filter((e) => shouldRecallMemory(e));
   }
 
-  /** Newest first. Corrupt lines are skipped; a bad line never hides the rest. */
+  /** 最新优先；损坏行跳过，单行错误不能隐藏其他记录。 */
   async all(): Promise<MemoryEntry[]> {
     let raw: string;
     try {
@@ -151,7 +127,7 @@ export class JsonlMemoryStore implements MemoryStore {
         const parsed = JSON.parse(trimmed) as MemoryEntry;
         if (isValidMemoryEntry(parsed)) entries.push(parsed);
       } catch {
-        // Half-written tail line or hand-edited garbage. Skip it.
+        // 跳过未写完的尾行或手工破坏内容。
       }
     }
 
@@ -180,7 +156,7 @@ export class JsonlMemoryStore implements MemoryStore {
     await this.rewrite(all);
   }
 
-  /** Replace the file wholesale. Used by deletion and by in-place updates. */
+  /** 整体替换文件，供删除和原位更新使用。 */
   private async rewrite(entries: MemoryEntry[]): Promise<void> {
     await mkdir(dirname(this.filePath), { recursive: true });
     const body = entries.map((e) => JSON.stringify(e)).join('\n');

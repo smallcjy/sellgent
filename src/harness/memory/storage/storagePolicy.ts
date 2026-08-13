@@ -1,16 +1,13 @@
 import type { MemoryEntry } from './memoryStore.js';
 
-/** Compare texts ignoring case and surrounding whitespace. */
+/** 忽略大小写和首尾空白比较 Memory 文本。 */
 export function normalizeMemoryText(text: string): string {
   return text.trim().toLowerCase();
 }
 
 /**
- * Should this memory be recalled, based on its success/failure history?
- *
- * New memories (fewer than 3 uses) are always recalled — they need chances to
- * prove themselves. Established memories with a failure rate over 50% are
- * filtered out: they hurt more than they help.
+ * 根据成功/失败历史判断是否召回。使用不足三次的新 Memory 需要获得验证机会；已有足够
+ * 样本且失败率超过 50% 时过滤，避免持续注入弊大于利的内容。
  */
 export function shouldRecallMemory(entry: MemoryEntry): boolean {
   const success = entry.successCount ?? 0;
@@ -22,7 +19,7 @@ export function shouldRecallMemory(entry: MemoryEntry): boolean {
   return failureRate < 0.5; // Stop recalling if it fails more than it succeeds
 }
 
-/** A line has to carry the fields recall depends on, or it is not usable. */
+/** 记录必须包含召回所依赖的字段，否则不可使用。 */
 export function isValidMemoryEntry(entry: MemoryEntry): boolean {
   const base =
     typeof entry?.id === 'string' &&
@@ -35,9 +32,7 @@ export function isValidMemoryEntry(entry: MemoryEntry): boolean {
     typeof entry?.learnedAt === 'string';
   if (!base) return false;
 
-  // A route without landmarks has no expiry check, and a hand-edited or
-  // half-written one is exactly the case that would sail through as
-  // "always valid". Dropping the line is the safe reading.
+  // 无 landmark 的 route 无法检查过期；手改或半写记录必须直接丢弃，不能当作永久有效。
   if (entry.kind === 'route') {
     const r = entry.route;
     return (

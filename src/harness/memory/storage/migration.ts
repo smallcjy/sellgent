@@ -13,10 +13,7 @@ export interface LegacyMemoryImporter {
 }
 
 /**
- * Migrate a readable JSONL memory file into SQLite.
- *
- * Invalid JSONL lines stay invalid and are excluded exactly as the legacy
- * store did; their absence is never mistaken for a successful import count.
+ * 将可读 JSONL Memory 迁移到 SQLite。无效行沿用旧 Store 语义直接排除，不能计作成功导入。
  */
 export async function migrateJsonlMemoryStore(
   sourcePath: string,

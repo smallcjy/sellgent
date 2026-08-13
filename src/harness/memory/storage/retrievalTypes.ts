@@ -3,7 +3,7 @@ import type { MemoryEntry } from './memoryStore.js';
 
 export type SparseRetrievalKind = MemoryEntry['kind'] | 'knowledge';
 
-/** A page scope resolved by code before retrieval starts. */
+/** 检索开始前由确定性代码解析的页面作用域。 */
 export type SparseRetrievalScope =
   | { origin: string; account: { status: 'identified'; id: string } }
   | { origin: string; account: { status: 'unavailable' } };
@@ -15,7 +15,7 @@ export interface SparseRetrievalRequest {
   limit: number;
 }
 
-/** Retrieval metadata only. Knowledge bodies remain behind KnowledgeStore's evidence boundary. */
+/** 仅检索元数据；知识正文保留在 KnowledgeStore 的 evidence 边界之后。 */
 export interface SparseCandidate {
   unitId: string;
   parentId: string;
@@ -29,9 +29,9 @@ export interface SparseCandidate {
   lastChanged?: string;
   headingPath?: string[];
   memory?: MemoryEntry;
-  /** Stable knowledge chunk ID for late evidence materialization only. */
+  /** 稳定知识分块 ID，仅用于后置 evidence 实体化。 */
   knowledgeChunkId?: string;
-  /** Internal contextual text for embedding/rerank only; never evidence to inject. */
+  /** 仅供 embedding/rerank 的内部上下文文本，绝不能作为 evidence 注入。 */
   retrievalText: string;
 }
 
@@ -48,7 +48,7 @@ export interface DenseIndexResult {
   reused: number;
 }
 
-/** RRF keeps raw lexical and semantic ranks for diagnostics without mixing score scales. */
+/** RRF 保留原始 lexical/semantic rank 供诊断，不混合两种 score 尺度。 */
 export interface HybridCandidate extends Omit<SparseCandidate, 'lexicalRank' | 'lexicalScore'> {
   lexicalRank?: number;
   lexicalScore?: number;

@@ -1,4 +1,4 @@
-/** Result of importing the legacy JSONL source into SQLite. */
+/** 将旧 JSONL 数据源导入 SQLite 的结果。 */
 export interface JsonlMigrationResult {
   sourcePresent: boolean;
   imported: number;

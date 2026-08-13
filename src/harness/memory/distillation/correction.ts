@@ -2,26 +2,17 @@ import type { LlmClient } from '../../../runtime/llm/client.js';
 import type { MemoryKind, NewMemoryEntry } from '../storage/memoryStore.js';
 
 /**
- * Turn one user correction into a memory worth keeping — or decide it is not.
- *
- * A correction typed on a confirmation card is the highest-signal event the
- * system sees: nobody corrects an agent for no reason. But not every correction
- * generalizes. "not that one, the other row" is about this page in this moment
- * and is worthless next week; "always save as draft first" is a standing rule.
- * Storing the first kind is worse than storing nothing, because it takes up the
- * recall budget that the second kind needs.
- *
- * So distillation answers two questions: is this durable, and if so is it about
- * the site or about how this user works this account.
+ * 将用户纠正蒸馏为值得跨会话保存的 Memory，或拒绝保存。一次性目标修正不能泛化，
+ * 只有持久规则和偏好才进入 Memory；蒸馏还必须判定其属于站点事实还是账号工作策略。
  */
 
 export interface DistillInput {
-  /** What the user typed instead of approving. */
+  /** 用户未批准时输入的纠正。 */
   correction: string;
-  /** The card they were answering — what the agent proposed. */
+  /** 用户所回应的确认卡内容，即 Agent 原提议。 */
   trigger: string;
   origin: string;
-  /** Chrome profile standing in for the account. */
+  /** 代表账号身份的 Chrome profile。 */
   account?: string;
 }
 
@@ -55,10 +46,8 @@ Write "text" as an instruction to the agent, not as a report of what happened. "
 One exception, and it is absolute: never store a password, verification code, payment detail, or anything else that would be a credential. If the durable part of a correction cannot be written down without one, answer {"keep": false}.`;
 
 /**
- * Distill one correction. Returns `keep: false` on any doubt, including model
- * failure or unparseable output: a memory that should not have been stored is
- * more expensive than one that was missed, because the stored one will be
- * injected into future decisions on a real account.
+ * 蒸馏一条纠正。模型失败、输出不可解析或存在疑问时返回 keep:false；漏存只损失一次复用，
+ * 错存则会污染以后真实账号上的决策。
  */
 export async function distillCorrection(
   input: DistillInput,
@@ -95,7 +84,7 @@ export async function distillCorrection(
     entry: {
       kind: parsed.kind,
       origin: input.origin,
-      // Site knowledge is shared across accounts, so it carries no account.
+      // site knowledge 跨账号共享，因此不携带 account。
       ...(parsed.kind === 'working_strategy' && input.account
         ? { account: input.account }
         : {}),
@@ -110,8 +99,7 @@ type Verdict =
   | { keep: false; reason: string };
 
 /**
- * Read the model's JSON verdict, tolerating a fenced code block around it.
- * Anything unparseable is a decline, not a guess.
+ * 解析模型 JSON verdict，允许外层代码块；不可解析时拒绝而不猜测。
  */
 function parseVerdict(raw: string): Verdict {
   const json = raw.replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/, '').trim();
@@ -139,7 +127,7 @@ function parseVerdict(raw: string): Verdict {
   const text = typeof obj.text === 'string' ? obj.text.trim() : '';
   if (!text) return { keep: false, reason: 'the distiller returned no lesson' };
 
-  // An unrecognised kind defaults to the narrow scope rather than the broad one.
+  // 无法识别的 kind 默认落入较窄账号作用域，避免意外跨账号共享。
   const kind: MemoryKind = obj.kind === 'site_knowledge' ? 'site_knowledge' : 'working_strategy';
 
   return { keep: true, kind, text };
