@@ -6,7 +6,7 @@ import type { DenseEmbeddingContract, DenseEmbeddingProvider } from '../../../ru
 import type { JsonlMigrationResult } from './migration.js';
 import type { MemoryEntry, MemoryStore, NewMemoryEntry, RouteDetail } from './memoryStore.js';
 import type { MemorySearchIndex } from './memorySearchIndex.js';
-import { normalizeMemoryText, shouldRecallMemory } from './storagePolicy.js';
+import { normalizeMemoryText } from './storagePolicy.js';
 import type { DenseCandidate, DenseIndexResult, DenseQuery, HybridCandidate, RerankDiagnostic, SparseCandidate, SparseRetrievalKind, SparseRetrievalRequest, SparseRetrievalScope } from './retrievalTypes.js';
 
 const DEFAULT_RECALL_LIMIT = 8;
@@ -64,9 +64,8 @@ const RUNTIME_MEMORY_LINEAGE: MemoryLineage = {
  * of truth. The public MemoryStore boundary stays unchanged: Kernel and CLI
  * continue to ask for memories, never for SQL rows or database files.
  *
- * The database deliberately contains only canonical memory records in R1-A.
- * Knowledge metadata and retrieval chunks arrive in the next R1 change, so a
- * partial migration cannot accidentally make a document look searchable.
+ * Canonical memory records, retrieval indexes, and diagnostics share this
+ * database file but remain behind their respective public interfaces.
  */
 export class SqliteMemoryStore implements MemoryStore, MemorySearchIndex {
   private readonly db: DatabaseSync;

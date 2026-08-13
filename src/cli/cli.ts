@@ -20,17 +20,9 @@ import type { LlmClient } from '../runtime/llm/client.js';
 /**
  * The terminal surface: one conversation, nothing else.
  *
- * Salvaged from the old CLI: raw-mode line editing, cross-restart history, and
- * the Ctrl-C semantics (interrupt a running turn; press again while idle to
- * exit). Left behind: the whole command surface — prefix string matching for
- * `undo`, `sessions ...`, `workspace ...`. Those were an interface the product
- * no longer has. One entrance means one entrance.
- *
- * One command came back: `/permission`. The level it sets is the only thing a
- * user cannot express by talking to the agent, because the agent is precisely
- * what it constrains — asking the model to widen its own permissions is not a
- * request the model may be allowed to honour. It stays a slash command so it is
- * visibly not part of the conversation.
+ * Raw-mode line editing, cross-restart history, and Ctrl-C semantics stay here.
+ * Slash commands are reserved for runtime controls that must not be delegated to
+ * the agent, including permission, profile, session, and memory management.
  */
 
 /** How many history lines to recall, so the file cannot slow startup forever. */
@@ -142,8 +134,6 @@ export class Cli {
    * Null when no progress line is pending rewrite.
    */
   private lastProgressText: string | null = null;
-  /** The kernel instance, set by start() for /memory template command. */
-  private kernel?: Kernel;
   /**
    * The live session, set by start(). This is the material `/memory template`
    * distils from: the whole conversation, not the last run.
@@ -268,7 +258,6 @@ export class Cli {
     sessionStore?: SessionStore,
     context?: { budget: number; charsPerToken: number },
   ): Promise<void> {
-    this.kernel = kernel;
     this.session = session;
     this.sessionStore = sessionStore;
     if (context) {

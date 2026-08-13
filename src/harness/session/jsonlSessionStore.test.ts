@@ -44,7 +44,7 @@ test('create()：新建具名会话，list() 中可见该名字', async () => {
 test('create()：未传 name 时，list() 派生名取自首条 user 消息（确定性截断，不引 LLM）', async () => {
   const { dir, file } = await tempDir();
   const store = new JsonlSessionStore(file);
-  const handle = await store.create();
+  await store.create();
   await store.append([sys('S'), user('look up SKU12345'), asstText('done')]);
   const metas = await store.list();
   assert.equal(metas.length, 1);

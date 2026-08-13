@@ -316,7 +316,6 @@ export class MemoryService implements MemoryPort {
   async recallTemplate(
     templateName: string,
     data: string,
-    signal?: AbortSignal,
   ): Promise<{ ok: true; text: string } | { ok: false; reason: string }> {
     if (!this.deps.templateStore || !this.deps.account) {
       return { ok: false, reason: 'Templates are not available in this build.' };

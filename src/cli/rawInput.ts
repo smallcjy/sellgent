@@ -31,7 +31,6 @@ import {
   setLine,
   moveUp,
   moveDown,
-  type LineState,
   type InputHistory,
 } from './lineEditor.js';
 import { renderInputBox, renderInline, boxDims } from './boxInput.js';

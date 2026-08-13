@@ -1,4 +1,4 @@
-import type { DenseEmbeddingContract, DenseEmbeddingProvider } from '../../../runtime/llm/client.js';
+import type { DenseEmbeddingContract } from '../../../runtime/llm/client.js';
 import type { MemoryEntry } from './memoryStore.js';
 
 export type SparseRetrievalKind = MemoryEntry['kind'] | 'knowledge';

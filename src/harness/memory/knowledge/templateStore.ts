@@ -104,9 +104,8 @@ export interface DerivedIndexResult {
 }
 
 /**
- * Compatibility contract for vectors written by a future embedding provider.
- * The provider is deliberately metadata-only here: R1 does not call an
- * embedding API or choose a retrieval ranking algorithm.
+ * Compatibility contract for vectors persisted by the configured embedding
+ * provider. This store validates and retains vectors but never calls a provider.
  */
 export interface EmbeddingModel {
   provider: string;

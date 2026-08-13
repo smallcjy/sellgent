@@ -1,7 +1,6 @@
-import type { Channel, ChannelOutcome, VerifiedChannelOutcome } from '../channel/channel.js';
+import type { Channel, VerifiedChannelOutcome } from '../channel/channel.js';
 import { CapabilityRuntime, type CapabilityInvocation } from '../memory/capability/runtime.js';
-import { classify } from '../channel/verbs.js';
-import { parseRefMap, type Perception } from '../perception/perception.js';
+import type { Perception } from '../perception/perception.js';
 import type { RiskLevel } from '../../runtime/logging/operationLog.js';
 import type { PermissionLevel } from '../../runtime/config/config.js';
 import { createCredential, type ApprovalMode } from './credential.js';
@@ -12,7 +11,7 @@ import {
   type AskFn,
   type ConfirmStrength,
 } from './confirmation.js';
-import { judge, type Verdict } from './judge.js';
+import { judge } from './judge.js';
 import { readbackTarget, readbackState } from './readback.js';
 import { classifySensitivity, type SensitivityReason } from './sensitivity.js';
 import { validateElementType, findNearbyTextboxes } from './elementTypeValidation.js';
@@ -501,10 +500,6 @@ export class Gate {
 
     const intent = probeResult.intent;
     const sensitivity = intent.sensitivity!;
-    // The target's role, resolved once during the probe above. It decides
-    // whether this write has a readable state at all — see `readbackState`.
-    const role = probeResult.role;
-
     // Decide whether to ask, based on permission level and sensitivity.
     const decision = this.decide(sensitivity.level);
     let approvalMode: ApprovalMode = 'auto';
@@ -906,61 +901,6 @@ export class Gate {
     });
 
     return { ...outcome, verdict };
-  }
-
-  /**
-   * Find one element by the name it shows, and require it to be the only one.
-   *
-   * The self-verifying half of "the model names, code addresses". A name that
-   * matches nothing, or matches several, is refused — because the alternative is
-   * picking one and being right by luck, which is how a price lands in the wrong
-   * country's column. `count === 1` is the same judgement the address derivation
-   * uses, applied to a name instead of a position.
-   *
-   * Whitespace is normalised before comparing: the real page renders 「确 定」
-   * with a space inside it, and a check that failed on that would refuse the
-   * confirm button on every modal.
-   */
-  private async resolveByName(
-    name: string,
-    signal?: AbortSignal,
-  ): Promise<
-    | { ok: true; ref: string; name: string; role: string }
-    | { ok: false; reason: string }
-  > {
-    const wanted = squash(name);
-    const refs = await this.perception.refMap(signal);
-    if (refs.size === 0) {
-      return { ok: false, reason: 'The page could not be read after opening the dropdown.' };
-    }
-
-    const hits = [...refs].filter(([, id]) => squash(id.name) === wanted);
-
-    if (hits.length === 1) {
-      const [ref, id] = hits[0]!;
-      return { ok: true, ref, name: id.name, role: id.role };
-    }
-
-    if (hits.length === 0) {
-      const names = [...refs]
-        .map(([, id]) => id.name)
-        .filter((n) => n.trim())
-        .slice(0, 12);
-      return {
-        ok: false,
-        reason:
-          `Nothing on the page reads "${name}". What is showing: ` +
-          `${names.join(', ') || '(no named elements)'}. ` +
-          `Take ["snapshot","-i"] and choose from what is actually there.`,
-      };
-    }
-
-    return {
-      ok: false,
-      reason:
-        `"${name}" matches ${hits.length} elements, so there is no way to tell which ` +
-        `one you meant. Take ["snapshot","-i"] and click the one you want by its ref.`,
-    };
   }
 
   /**
