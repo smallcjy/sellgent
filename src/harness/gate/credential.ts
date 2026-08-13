@@ -62,10 +62,7 @@ export interface ApprovalCredential {
   used: boolean;
 }
 
-/**
- * Create a new approval credential. Only the gate may call this.
- */
-export function createCredential(params: {
+export interface CredentialRequest {
   target: string;
   columnVerified?: boolean;
   pageDigest: string;
@@ -75,7 +72,12 @@ export function createCredential(params: {
   permissionLevel: PermissionLevel;
   sensitivity: WriteSensitivity;
   sensitivityReason?: SensitivityReason;
-}): ApprovalCredential {
+}
+
+/**
+ * Create a new approval credential. Only the gate may call this.
+ */
+export function createCredential(params: CredentialRequest): ApprovalCredential {
   return {
     [CREDENTIAL_BRAND]: true,
     id: generateId(),

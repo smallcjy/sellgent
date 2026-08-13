@@ -143,6 +143,30 @@ async function main(): Promise<void> {
       neighbour.text.includes('19.90'),
       `read "${neighbour.text}"`,
     );
+
+    const batch = await gate.requestBatchWrite(
+      [
+        ['fill', `@${refs[0]}`, '11.10'],
+        ['fill', `@${refs[1]}`, '12.20'],
+      ],
+      'set two fixture prices',
+    );
+    check(
+      'batch executes both approved writes',
+      batch.length === 2 && batch.every((outcome) => outcome.kind === 'ran'),
+      `outcomes=${batch.map((outcome) => outcome.kind).join(',')}`,
+    );
+    check(
+      'batch credentials retain per-column bindings',
+      batch.every((outcome) => outcome.kind === 'ran' && outcome.audit?.columnVerified === true),
+    );
+    const firstBatchValue = await perception.value(`@${refs[0]}`);
+    const secondBatchValue = await perception.value(`@${refs[1]}`);
+    check(
+      'batch readback matches both approved values',
+      firstBatchValue.text.includes('11.10') && secondBatchValue.text.includes('12.20'),
+      `read "${firstBatchValue.text}" and "${secondBatchValue.text}"`,
+    );
   } finally {
     await channel.close();
   }
