@@ -1,4 +1,6 @@
-import type { Perception } from './perception.js';
+interface GeometryReader {
+  box(ref: string, signal?: AbortSignal): Promise<{ x: number; y: number; width?: number } | undefined>;
+}
 
 /**
  * Which column is this cell in?
@@ -119,7 +121,7 @@ const REF_LINE = /\[(?:[^\]]*\s)?ref=(e\d+)\b/;
  */
 export async function resolveColumns(
   snapshot: string,
-  perception: Perception,
+  perception: GeometryReader,
   signal?: AbortSignal,
 ): Promise<CellColumn[]> {
   const headerRefs = collectHeaderRefs(snapshot);
@@ -267,7 +269,7 @@ function collectCellRefs(snapshot: string): { ref: string; container?: string }[
  */
 async function measureHeaderRows(
   headers: readonly { ref: string; label: string }[],
-  perception: Perception,
+  perception: GeometryReader,
   signal?: AbortSignal,
 ): Promise<HeaderRow[]> {
   const measured: Column[] = [];

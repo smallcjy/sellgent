@@ -1,14 +1,15 @@
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { JsonlMemoryStore } from './jsonlMemoryStore.js';
-import { SqliteMemoryStore } from './sqliteMemoryStore.js';
+import type { MemoryEntry } from './memoryStore.js';
+import type { JsonlMigrationResult } from './migrationTypes.js';
 
-/** Result of importing the legacy JSONL source into the SQLite memory store. */
-export interface JsonlMigrationResult {
-  sourcePresent: boolean;
-  imported: number;
-  existing: number;
-  skipped: boolean;
+export interface LegacyMemoryImporter {
+  importLegacyJsonl(
+    sourcePath: string,
+    contentHash: string,
+    entries: readonly MemoryEntry[],
+  ): JsonlMigrationResult;
 }
 
 /**
@@ -19,7 +20,7 @@ export interface JsonlMigrationResult {
  */
 export async function migrateJsonlMemoryStore(
   sourcePath: string,
-  target: SqliteMemoryStore,
+  target: LegacyMemoryImporter,
 ): Promise<JsonlMigrationResult> {
   let raw: string;
   try {

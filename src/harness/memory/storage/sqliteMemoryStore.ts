@@ -3,7 +3,7 @@ import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { DenseEmbeddingContract, DenseEmbeddingProvider } from '../../../runtime/llm/client.js';
-import type { JsonlMigrationResult } from './migration.js';
+import type { JsonlMigrationResult } from './migrationTypes.js';
 import type { MemoryEntry, MemoryStore, NewMemoryEntry, RouteDetail } from './memoryStore.js';
 import type { MemorySearchIndex } from './memorySearchIndex.js';
 import { normalizeMemoryText } from './storagePolicy.js';

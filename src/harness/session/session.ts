@@ -12,9 +12,11 @@ import { splitTurns } from './tokenEstimate.js';
 
 export {
   ContextBudgetError,
+} from './contextPacking.js';
+export {
   collapseSupersededObservations,
   observationKey,
-} from './contextPacking.js';
+} from './observationLifecycle.js';
 export type {
   ContextBudgetDiagnostics,
   ContextDropReason,
