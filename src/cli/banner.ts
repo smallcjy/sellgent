@@ -1,11 +1,5 @@
 /**
- * CLI banner: browser mascot + branding + hints.
- *
- * The mascot is a browser window with a face — three traffic-light dots in the
- * title bar, a separator, then eyes and a smile. It reads as a browser at a
- * glance, and the anthropomorphism signals "an agent that uses the browser".
- *
- * Narrow terminals (< 50 cols) degrade to a single-glyph icon + wordmark.
+ * 生成 CLI 品牌区与操作提示。窄终端退化为单字形布局，避免横向换行破坏输入区域。
  */
 
 import { stdout } from 'node:process';
@@ -14,7 +8,7 @@ import pkg from '../../package.json' assert { type: 'json' };
 
 const VERSION = `v${pkg.version}`;
 
-/** The browser mascot (5 rows). Cyan when colour is on, plain otherwise. */
+/** 浏览器拟人图标；颜色是否生效由样式层统一决定。 */
 const MASCOT = [
   '╭─────────╮',
   '│ ○ ○ ○   │',
@@ -23,20 +17,16 @@ const MASCOT = [
   '╰─────────╯',
 ].map(cyan);
 
-/** Width of the mascot (in terminal columns). */
+/** 图标占用的终端列数，用于对齐右侧文案。 */
 const MASCOT_WIDTH = visibleWidth(MASCOT[0]);
 
 /**
- * Render the full banner.
- *
- * @param permissionLines Pre-formatted permission-level bullet(s). Passed in
- *   rather than built here because the CLI owns the permission adapter and
- *   the colour rules (`full-access` is yellow, others are dim).
+ * 渲染启动横幅。权限文案由 CLI 预先生成，本层只负责布局，不解释或改变权限语义。
  */
 export function renderBanner(permissionLines: string[]): string {
   const cols = stdout.columns ?? 80;
 
-  // Narrow terminal: fallback to single-glyph + wordmark.
+  // 窄终端使用单行品牌区，避免提示文本挤压图标。
   if (cols < 50) {
     return [
       '',
@@ -48,14 +38,13 @@ export function renderBanner(permissionLines: string[]): string {
     ].join('\n');
   }
 
-  // Full layout: mascot on the left, text on the right, vertically centered.
+  // 常规终端将品牌文案垂直对齐到图标中部。
   const lines: string[] = [''];
 
   for (let r = 0; r < MASCOT.length; r++) {
     const mascotRow = MASCOT[r] + ' '.repeat(MASCOT_WIDTH - visibleWidth(MASCOT[r]));
     let textRow = '';
 
-    // Center the wordmark + version on the mascot's middle row.
     if (r === 2) {
       textRow = `   ${bold(cyan('sellgent'))}  ${gray(VERSION)}`;
     } else if (r === 3) {

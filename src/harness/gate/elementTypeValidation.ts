@@ -1,30 +1,6 @@
 /**
- * Element type validation: refuse a write whose verb does not fit the element.
- *
- * The failure this exists for: the model sends `fill` at a combobox and the text
- * lands nowhere useful, so every later step in the task builds on a field that
- * was never set. On the page that motivated this, the two controls sit in the
- * same row and the dropdown carries no accessible name at all —
- *
- *   - combobox [expanded=false, ref=e5]: 选择主色系
- *   - textbox "自定义名称" [ref=e6]
- *
- * — so the only text distinguishing them is the dropdown's *current value*,
- * which reads exactly like a placeholder. Prose in the prompt did not fix it
- * (measured: no change), because the model is not disobeying an instruction, it
- * is misreading the page.
- *
- * The check runs in the gate, before the card. Three reasons it belongs there:
- * the role can be probed without the model asking, the user is never shown a
- * card they would have to decline, and the refusal text goes back to the model
- * as an observation it can act on.
- *
- * **A refusal must never rest on a failed lookup.** An unreadable role means we
- * do not know, and "we do not know" is not evidence of a mismatch — so it
- * passes. That branch is also how this module failed silently once already:
- * `describe()` returned undefined for every ref, every call took the permissive
- * branch, and nothing appeared in any log. Hence the regression rows in
- * `samples/perception/refResolution.samples.ts`, and hence the debug line below.
+ * 在确认卡出现前校验写入动词与元素角色是否相容，避免把文本写入下拉框等无效目标。
+ * 只有已解析出的明确冲突才拒绝；角色探测失败表示未知，不能作为拒绝依据。
  */
 
 import type { Perception } from '../perception/perception.js';
@@ -34,20 +10,16 @@ export type ValidationResult =
   | { valid: true }
   | { valid: false; reason: string; suggestions?: string[] };
 
-/** Verbs that type free text into an element. */
+/** 会向元素输入自由文本的动词。 */
 const TEXT_ENTRY_VERBS = new Set(['fill', 'type']);
 
 /**
- * Roles that accept typed text.
- *
- * `combobox` is deliberately absent even though some are editable: agent-browser
- * reports the ARIA role, which does not say whether this one has a text input
- * behind it. Refusing an editable combobox costs one retry through `select`;
- * allowing a plain `<select>` costs the whole task.
+ * 可接受自由文本的角色。`combobox` 即使可能可编辑也刻意排除，因为 ARIA role 无法证明
+ * 存在文本输入；安全失败方向是让模型改用 `select` 重新观察。
  */
 const TEXT_ENTRY_ROLES = new Set(['textbox', 'searchbox', 'textarea', 'input', 'spinbutton']);
 
-/** Roles that pick from a fixed set. Typing at these is the bug. */
+/** 从固定集合选择值的角色 */
 const SELECTION_ROLES = new Set([
   'combobox',
   'select',
@@ -65,15 +37,12 @@ const SELECTION_ROLES = new Set([
   'tab',
 ]);
 
-/** A ref as the model writes it: `@e4`, or `e4`. */
+/** 模型可使用的两种元素引用形式。 */
 const REF_PATTERN = /^@?e\d+$/;
 
 /**
- * Check that a command's verb fits its target element.
- *
- * Only text-entry verbs are checked; everything else passes. Returns valid when
- * the target is not a ref or its role cannot be read — see the note above on why
- * an unknown role must not produce a refusal.
+ * 校验文本输入命令的目标角色。非 ref、非文本动词或无法解析角色时保持放行，避免将探测
+ * 故障误判为页面不允许操作。
  */
 export async function validateElementType(
   command: readonly string[],
@@ -90,19 +59,13 @@ export async function validateElementType(
   const role = description?.role?.toLowerCase();
 
   if (!role) {
-    // Not a mismatch — a lookup that did not answer. Logged because this exact
-    // branch silently swallowed every call once, and a validator that never
-    // fires looks identical to one that finds nothing wrong.
+    // 未解析到角色不是冲突；保留诊断以区分“校验通过”和“校验器未获得事实”。
     debugLog(`[elementType] role unresolved for ${target}; ${verb} passed unchecked`);
     return { valid: true };
   }
 
   if (SELECTION_ROLES.has(role)) {
-    // The label is often the dropdown's *current value* rather than a name, so
-    // it is quoted as "reads" instead of presented as what the element is
-    // called. When resolution fell back to the role itself there is no label to
-    // report, and repeating the role back ("a combobox (reads \"combobox\")")
-    // would be noise in text the model has to act on.
+    // 下拉框标签可能只是当前值，因此仅以 reads 呈现，不声称它是元素名称。
     const label = description?.label;
     const reads = label && label.toLowerCase() !== role ? ` (reads "${label}")` : '';
     return {
@@ -129,15 +92,8 @@ export async function validateElementType(
 }
 
 /**
- * List the text fields on the page, so a refusal can name the alternatives.
- *
- * Reads `data.refs` from the `--json` envelope — the browser's own role map,
- * rather than a regex over rendered lines. The earlier version of this parsed
- * text that `--json` never produces, so it always returned nothing and the
- * refusal carried no alternatives at all.
- *
- * Best-effort throughout: an empty list still leaves the caller with a refusal
- * that explains itself.
+ * 尽力列出当前页面的文本字段，为拒绝结果提供可行动的替代目标。解析失败只省略建议，
+ * 不撤销已经由元素角色证明的拒绝。
  */
 export async function findNearbyTextboxes(
   perception: Perception,
@@ -161,7 +117,7 @@ export async function findNearbyTextboxes(
   }
 }
 
-/** "an option", "a combobox". The refusal is prose the model reads. */
+/** 为模型读取的英文拒绝文案选择不定冠词。 */
 function article(word: string): string {
   return /^[aeiou]/i.test(word) ? 'an' : 'a';
 }
@@ -171,11 +127,7 @@ function capitalize(word: string): string {
 }
 
 /**
- * Pull the ref map out of a snapshot, from either form it arrives in.
- *
- * `structure()` goes through `read` (plain text) while `describe()` goes through
- * `probe` (`--json`). Handling both here means callers do not have to know which
- * one they were handed — the mistake that produced the dead regex.
+ * 从 JSON envelope 或渲染文本中解析 ref 映射，隔离 `read` 与 `probe` 的传输格式差异。
  */
 function parseRefs(
   text: string,
@@ -202,12 +154,11 @@ function parseRefs(
         return out;
       }
     } catch {
-      // Not an envelope. Fall through to the text form.
+      // 非 JSON envelope 时继续按渲染文本解析。
     }
   }
 
-  // Plain text. `[ref=eN]` may be preceded by other attributes, and the name may
-  // be absent — both observed on the page this module was written for.
+  // 渲染文本允许 ref 前存在其他属性，也允许元素没有 accessible name。
   for (const line of text.split('\n')) {
     const match = /^\s*-?\s*([a-zA-Z]+)\s*(?:"((?:[^"\\]|\\.)*)")?[^\[]*\[[^\]]*\bref=(e\d+)\b/.exec(
       line,

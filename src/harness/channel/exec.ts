@@ -85,7 +85,7 @@ export function execChannel(
     let settled = false;
 
     const child = spawnFn(options.binaryPath, args, {
-      shell: false, // 安全边界：浏览器 argv 永远不能进入 shell。
+      shell: false,
       timeout: options.timeoutMs,
     });
 

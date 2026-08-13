@@ -24,6 +24,7 @@ export interface RuntimeCommandDeps {
   ask(prompt: string): Promise<string>;
 }
 
+/** 路由仅影响运行时配置的斜杠命令；未识别命令返回 false，交回 Agent 指令路径。 */
 export async function handleRuntimeCommand(
   instruction: string,
   deps: RuntimeCommandDeps,
@@ -74,6 +75,7 @@ async function handlePermission(instruction: string, deps: RuntimeCommandDeps): 
   }
 
   const loosening = LEVEL_ORDER.indexOf(requested) > LEVEL_ORDER.indexOf(current);
+  // 放宽权限必须在旧级别仍生效时确认；收紧权限可立即执行。
   if (loosening) {
     console.log(
       '\n' +

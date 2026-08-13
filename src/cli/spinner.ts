@@ -51,7 +51,7 @@ export class Spinner {
   }
 }
 
-/** Keep an in-place progress line from wrapping and leaving terminal debris. */
+/** 将原地进度限制在一行内，避免自动换行留下无法擦除的残影。 */
 function fitToTerminal(text: string): string {
   const width = Math.max(20, (stdout.columns ?? 80) - 1);
   if (text.length <= width) return text;

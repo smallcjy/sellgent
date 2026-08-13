@@ -39,9 +39,14 @@ export type CapabilityExecutionResult =
       writes: number;
     };
 
+/**
+ * 执行当前模型回合已披露的 Capability。分发前重新确认页面仍允许该工具；read 直接运行
+ * 固定程序，composite-write 必须经 Gate，成功写入后使能力激活缓存失效。
+ */
 export class CapabilityExecutor {
   constructor(private readonly deps: CapabilityExecutionDeps) {}
 
+  /** 未命中 Capability 时不消费调用；命中后所有拒绝都转换为可配对回填的工具结果。 */
   async execute(
     call: ToolCall,
     disclosed: ActiveCapabilitySet,

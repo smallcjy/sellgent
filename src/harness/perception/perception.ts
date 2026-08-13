@@ -118,29 +118,8 @@ export class Perception {
   }
 
   /**
-   * One element's observable state, read without taking a snapshot.
-   *
-   * This is what makes a click checkable. `value` answers for the verbs that
-   * set a value; nothing answered for `click`, `check`, and `uncheck`, so the
-   * judge saw `attempted: false` and passed every one of them. Measured on one
-   * real run: 96 clicks, 0 verified — and upstream returns
-   * `{"success":true,"error":null}` for a click that landed on nothing, so
-   * "it exited 0" was the only evidence there was. That is INVARIANTS #9.
-   *
-   * **A snapshot is deliberately not used here.** Taking one rebinds every
-   * `@eN` to document order (measured: after `snapshot`, a held `@e5` addressed
-   * a newly-prepended row rather than the element it was chosen for). A check
-   * that invalidated the refs around it would break the batch it is meant to
-   * protect. Per-element reads leave numbering alone.
-   *
-   * One probe per call, picked by role:
-   *   checkbox / radio / switch  → `is checked`      → `checked`
-   *   everything else            → `get attr aria-expanded` → `expanded`
-   *
-   * Returns undefined when nothing could be read — a plain button carries no
-   * state, and a click that navigated away leaves nothing to read at all. Both
-   * are "we could not look", which the judge must treat as unverified rather
-   * than as failure. Same rule as `value` and `box`.
+   * 不创建 snapshot 地读取单个元素状态，避免核查过程重新绑定模型仍持有的 ref。按角色选择
+   * checked 或 expanded 探测；无状态或不可读时返回 undefined，语义是未核实而非失败。
    */
   async state(
     target: string,
@@ -166,9 +145,7 @@ export class Perception {
         return checked === undefined ? undefined : { checked };
       }
 
-      // `aria-expanded` is absent on plain buttons, and absent has to read as
-      // "nothing to judge" rather than as `false` — otherwise every button on
-      // the page reports an unchanged state and gets called a failure.
+      // 普通按钮缺少 aria-expanded，必须保留为未知，不能伪造为折叠状态。
       const expanded = extractValue(outcome.result.stdout);
       if (expanded !== 'true' && expanded !== 'false') return undefined;
       return { expanded: expanded === 'true' };
@@ -178,12 +155,7 @@ export class Perception {
   }
 
   /**
-   * Layer 2 — wait for a condition.
-   *
-   * Waiting on an observable condition instead of a fixed delay is the
-   * difference between "the page settled" and "some milliseconds passed".
-   * A timeout is a legitimate answer here: it tells the model the condition
-   * never became true, which is a different failure than never having looked.
+   * 等待可观察条件而非固定延时；超时也是页面事实，表示条件未在期限内成立。
    */
   async waitFor(
     condition: { kind: 'text' | 'selector'; value: string },
@@ -192,30 +164,14 @@ export class Perception {
     return this.observe(['wait', condition.kind, condition.value], signal);
   }
 
-  /**
-   * What changed since the last snapshot in this session.
-   *
-   * Serves two callers: the loop, deciding whether an action landed, and the
-   * gate, deciding whether the page moved between approval and execution.
-   */
+  /** 返回当前浏览器会话自上次 snapshot 以来的差异，供 Kernel 与 Gate 判断页面变化。 */
   async changes(signal?: AbortSignal): Promise<Observation> {
     return this.observe(['diff', 'snapshot'], signal);
   }
 
   /**
-   * What one element *is*, in the words the page uses for it.
-   *
-   * A probe, and the gate's reason for wanting it is the confirmation card: the
-   * only thing argv carries for a click is `@e7`, and a card that asks someone to
-   * approve `click @e7` is asking them to judge something they were never shown.
-   * The snapshot already holds the accessible name the page gives that element —
-   * "Price", "Delete product", "Pay now" — so the card shows that instead.
-   *
-   * The same string decides how hard the write is asked about: "Pay now" is the
-   * only evidence available that a click moves money.
-   *
-   * Returns undefined when the ref cannot be resolved. That is not a failure —
-   * the card falls back to the raw ref, which is worse to read but still true.
+   * 解析元素的页面角色与可读标签，供确认卡和敏感度分类使用。无法解析时返回 undefined，
+   * 调用方仍可如实展示原始 ref，不能凭空补充目标身份。
    */
   async describe(
     target: string,
@@ -234,15 +190,8 @@ export class Perception {
   }
 
   /**
-   * The whole ref → identity map, as the browser reports it right now.
-   *
-   * A probe: taken to check something, never because the model asked. `describe`
-   * answers "what is this one ref"; this answers "what does the page say about
-   * all of them", which is what a freshness check needs — the interesting case
-   * is a ref that still resolves but resolves to something *else*.
-   *
-   * Empty map when the page cannot be read. Callers must treat that as "we do
-   * not know" rather than "nothing is there".
+   * 读取当前完整 ref→身份映射，供新鲜度检查发现“同一 ref 已指向其他元素”。页面不可读时
+   * 返回空映射，其含义是未知而非页面没有元素。
    */
   async refMap(signal?: AbortSignal): Promise<Map<string, RefIdentity>> {
     try {
@@ -255,24 +204,15 @@ export class Perception {
   }
 
   /**
-   * The ref → identity map, with each table cell's column filled in.
-   *
-   * Split from `refMap` rather than folded into it because the column costs
-   * geometry — one command per header and per cell — and only a page with
-   * column headers can produce one. Callers that do not need to tell two cells
-   * of the same table apart should keep using `refMap` and pay nothing.
-   *
-   * The identities still come from the JSON form, so both sides of any later
-   * comparison agree about unnamed containers (see the note in `parseRefMap`).
-   * Only the column is added, and only where geometry could answer.
+   * 在身份映射上按需补充表格列。几何探测成本较高，只有需要区分同 role/name 单元格的
+   * Gate 路径应调用；无法解析列时仍保留基础身份。
    */
   async refMapWithColumns(signal?: AbortSignal): Promise<Map<string, RefIdentity>> {
     const identities = await this.refMap(signal);
     if (identities.size === 0) return identities;
 
     try {
-      // The rendered form is what carries `columnheader` lines; the JSON form
-      // reports the role but not the layout this needs to read.
+      // 渲染形式携带表头布局；JSON ref 映射只提供身份，不提供几何关系。
       const outcome = await this.channel.read(['snapshot', '-i'], signal);
       if (outcome.kind === 'refused') return identities;
 
@@ -282,19 +222,14 @@ export class Perception {
         if (identity) identities.set(ref, { ...identity, column });
       }
     } catch {
-      // No columns is the same answer as a page without a table: say nothing
-      // rather than guess. The role+name identity is still valid on its own.
+      // 列探测失败时保留 role/name，不猜测列身份。
     }
     return identities;
   }
 
   /**
-   * Where the browser currently is.
-   *
-   * A probe, like `value` — the gate takes this look to stamp a credential, and
-   * the model never asked for it. Returns the URL, or an empty string when it
-   * cannot be read: the digest is audit metadata, and a page whose address we
-   * failed to read is not a reason to refuse a write the user approved.
+   * 读取浏览器当前 URL，供 credential 与审计摘要绑定页面。不可读时返回空串；URL 摘要是
+   * 辅助元数据，探测故障本身不否定用户批准。
    */
   async currentUrl(signal?: AbortSignal): Promise<string> {
     try {
@@ -306,7 +241,7 @@ export class Perception {
         const parsed = JSON.parse(text) as { data?: { url?: unknown } };
         if (parsed?.data?.url) return String(parsed.data.url);
       } catch {
-        /* fall through */
+        /* 非 JSON envelope 时使用原始文本。 */
       }
       return text;
     } catch {
@@ -320,9 +255,7 @@ export class Perception {
   ): Promise<Observation> {
     const outcome = await this.channel.read(argv, signal);
 
-    // A refusal is itself an observation. Handing it back in the same shape
-    // means the model reads why it was refused and can pick another route,
-    // rather than seeing an exception and retrying the same command.
+    // 拒绝也是可供模型调整路线的观察结果，不转换成促使盲目重试的异常。
     if (outcome.kind === 'refused') {
       return { command: argv, text: outcome.message, exitCode: null };
     }
@@ -331,15 +264,8 @@ export class Perception {
 }
 
 /**
- * Pull the value out of a probe's JSON envelope.
- *
- * Probes ask for `--json`, so the value arrives at `data.value`. The raw-text
- * fallback matters: a probe is verification, and verification that broke on an
- * envelope change would report every write as unverified rather than as failed.
- *
- * An absent or null value becomes `''`, because that is what the page is
- * saying — the field is empty. Returning "unknown" instead would turn an
- * observation into a non-observation.
+ * 从 probe envelope 提取字段值，并兼容原始文本响应。缺失或 null 表示确实读到空值，
+ * 与探测本身失败的 undefined 语义不同。
  */
 function extractValue(stdout: string): string {
   const text = stdout.trim();
@@ -352,20 +278,15 @@ function extractValue(stdout: string): string {
       return value === null || value === undefined ? '' : String(value).trim();
     }
   } catch {
-    // Not the envelope. Fall through to the text as it came.
+    // 非 JSON envelope 时保留浏览器返回的原始文本。
   }
 
   return text;
 }
 
 /**
- * Pull the boolean out of an `is checked` envelope.
- *
- * Undefined for anything that is not a boolean, including a missing key. The
- * caller treats that as "we could not look", which is not the same observation
- * as `false` — a checkbox that reads false did answer, and one whose state
- * could not be read did not. Merging them would let an unreadable probe report
- * a click as having failed to toggle anything.
+ * 从 `is checked` envelope 提取布尔状态；非布尔值返回 undefined，保持“未读取”与 false
+ * 这一真实页面状态的区别。
  */
 function parseChecked(stdout: string): boolean | undefined {
   const text = stdout.trim();
@@ -380,12 +301,8 @@ function parseChecked(stdout: string): boolean | undefined {
 }
 
 /**
- * Pull `{x, y}` out of a `get box` envelope.
- *
- * The payload carries the box alongside launch bookkeeping, so the two
- * coordinates are read by name rather than by position. Anything missing or
- * non-numeric returns undefined: a partial box would compare unequal to itself
- * and report a still page as having moved.
+ * 从 `get box` envelope 读取命名坐标。缺失或非数值坐标整体视为不可测，避免用残缺几何
+ * 制造页面已移动的假象。
  */
 function parseBox(
   stdout: string,
@@ -399,44 +316,20 @@ function parseBox(
     };
     const { x, y, width } = parsed?.data ?? {};
     if (typeof x === 'number' && typeof y === 'number' && Number.isFinite(x) && Number.isFinite(y)) {
-      // Width rides along for callers that need the horizontal span; a box
-      // without one is still a position, so it is optional rather than fatal.
+      // width 仅供区间计算；只有位置的 box 对滚动核查仍然有效。
       return typeof width === 'number' && Number.isFinite(width)
         ? { x, y, width }
         : { x, y };
     }
   } catch {
-    // Not the envelope. No box, no answer.
+    // 无法解析 envelope 时不返回部分坐标。
   }
   return undefined;
 }
 
 /**
- * Find one ref's role and label.
- *
- * `describe` asks through `probe`, which requests `--json`, so what arrives is
- * an envelope carrying an authoritative `data.refs` map:
- *
- *   {"data":{"refs":{"e5":{"name":"","role":"combobox"},
- *                    "e6":{"name":"自定义名称","role":"textbox"}}, ...}}
- *
- * That map is read first, because it is the browser's own answer rather than
- * our reading of a rendered line. This function used to parse only plain text
- * and so returned `undefined` for every ref under `--json` — silently, which
- * made every caller that guards on the role fall through to its permissive
- * branch. Samples for both forms live in
- * `samples/perception/refResolution.samples.ts`.
- *
- * The text fallback stays for the non-JSON form. Two shapes it has to survive:
- *
- *   - textbox "Price" [ref=e2]: 5999
- *   - heading "Element types" [level=1, ref=e1]      ← attributes before the ref
- *   - combobox [expanded=false, ref=e5]: 选择主色系   ← no accessible name at all
- *
- * The last one is why `label` and `role` are returned separately. An unnamed
- * combobox whose only human-readable text is its current value would otherwise
- * be indistinguishable from a text field — for a card, and for anything else
- * asking what this element is.
+ * 解析单个 ref 的角色与标签。身份优先来自浏览器 JSON 映射，文本形式仅作兼容回退；无名
+ * 元素的当前值可以作为展示标签，但绝不能提升为 accessible name。
  */
 export function describeRef(
   snapshot: string,
@@ -447,15 +340,12 @@ export function describeRef(
   const { role, name } = entry;
   if (!role && !name) return undefined;
 
-  // A label is for a human reading a card, so an unnamed element falls back to
-  // whatever text it does show — its current value in the text form, else its
-  // role. Identity does not: see the note in `parseRefMap` on why the value is
-  // kept out of `name`.
+  // 展示标签可回退到当前值或 role；身份映射仍保持真实的空 name。
   const label = name || valueOf(snapshot, ref) || role;
   return { label, ...(role ? { role } : {}) };
 }
 
-/** The text after `]:` on a ref's line — an element's rendered value, if any. */
+/** 读取 ref 行 `]:` 后的渲染值，仅用于人类可读展示。 */
 function valueOf(snapshot: string, ref: string): string {
   if (snapshot.trimStart().startsWith('{')) return '';
   const marker = new RegExp(`\\bref=${ref}\\b`);
@@ -464,28 +354,8 @@ function valueOf(snapshot: string, ref: string): string {
 }
 
 /**
- * Parse a snapshot into ref → identity, from either form it arrives in.
- *
- * `structure()` goes through `read` (plain text); `describe()` and `refMap()`
- * go through `probe` (`--json`). One parser handles both so callers never have
- * to know which they were handed — that mistake is exactly what produced the
- * dead code path this replaced, twice, in two different files.
- *
- * JSON first, because `data.refs` is the browser's own role map rather than our
- * reading of a rendered line:
- *
- *   {"data":{"refs":{"e5":{"name":"","role":"combobox"},
- *                    "e6":{"name":"自定义名称","role":"textbox"}}, ...}}
- *
- * Text fallback has to survive three observed shapes:
- *
- *   - textbox "Price" [ref=e2]: 5999
- *   - heading "Element types" [level=1, ref=e1]      ← attributes before the ref
- *   - combobox [expanded=false, ref=e5]: 选择主色系   ← no accessible name at all
- *
- * The last is why `name` may be empty: an unnamed `<select>` whose only readable
- * text is its current value. Reporting that value as if it were a name is how a
- * dropdown comes to look like a text field.
+ * 将 JSON envelope 或渲染 snapshot 统一解析为 ref→身份映射。只有带引号的 accessible name
+ * 才进入身份；行尾当前值不参与身份比较，避免传输格式切换造成伪新鲜度变化。
  */
 export function parseRefMap(text: string): Map<string, RefIdentity> {
   const out = new Map<string, RefIdentity>();
@@ -508,25 +378,19 @@ export function parseRefMap(text: string): Map<string, RefIdentity> {
         return out;
       }
     } catch {
-      // Not an envelope. Fall through to the text form.
+      // 非 JSON envelope 时继续解析渲染文本。
     }
   }
 
   for (const line of text.split('\n')) {
-    // `\b` keeps `ref=e1` from matching `ref=e10`; `[^\[]*` lets other
-    // attributes sit between the name and the bracket holding the ref.
+    // 精确匹配 ref 边界，并允许名称与 ref 之间存在其他属性。
     const m = /^\s*-?\s*([a-zA-Z]+)\s*(?:"((?:[^"\\]|\\.)*)")?[^[]*\[[^\]]*\bref=(e\d+)\b/.exec(
       line,
     );
     if (!m) continue;
     const [, role, quoted, ref] = m;
 
-    // Only a quoted accessible name becomes `name`. The text after `]:` is the
-    // element's *current value*, and the JSON form reports `name: ""` for the
-    // same element — promoting the value here would make the two forms disagree
-    // about an element that never changed, which reads as an identity change to
-    // anything comparing them. It is also how a valueless dropdown comes to look
-    // like a labelled text field.
+    // 当前值不能提升为 name，否则 JSON 与文本形式会为同一元素生成不同身份。
     out.set(ref!, {
       role: role ?? '',
       name: quoted?.replace(/\\(.)/g, '$1').trim() ?? '',

@@ -245,14 +245,14 @@ export class OperationLog {
   async executedWrites(): Promise<OperationLogEntry[]> {
     const all = await this.load();
     const writes = all.filter((entry): entry is OperationLogEntry => entry.recordType === 'write_operation');
-    const reconciledTo = new Map<string, OperationStatus>(); // 原条目 ts → 对账后态
+    const reconciledTo = new Map<string, OperationStatus>();
     for (const e of writes) {
       if (e.status === 'reconciled' && e.reconciledOf)
         reconciledTo.set(e.reconciledOf, e.reconciledStatus ?? 'unknown');
     }
     return writes.filter((e) => {
-      if (e.status === 'reconciled') return false; // 对账条目本身不算独立写
-      const finalStatus = reconciledTo.get(e.timestamp) ?? e.status; // 被对账则取对账后态
+      if (e.status === 'reconciled') return false;
+      const finalStatus = reconciledTo.get(e.timestamp) ?? e.status;
       return finalStatus === 'executed';
     });
   }

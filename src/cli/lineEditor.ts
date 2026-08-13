@@ -143,9 +143,7 @@ export function cursorAt(
 }
 
 /**
- * Buffer index at or before the given visual column within a row range.
- * Used to re-map "same column, adjacent row" back to a cursor position when
- * the user presses ↑/↓ inside a multi-row buffer.
+ * 将可视列映射回缓冲区索引；宽字符越过目标列时停在字符前，避免光标落入码点内部。
  */
 function colToIndex(buffer: string, rowStart: number, rowEnd: number, targetCol: number): number {
   let col = 0;
@@ -153,17 +151,14 @@ function colToIndex(buffer: string, rowStart: number, rowEnd: number, targetCol:
   while (i < rowEnd) {
     const cp = String.fromCodePoint(buffer.codePointAt(i) ?? 0);
     const w = charWidth(cp);
-    if (col + w > targetCol) break; // next char overshoots; stay here
+    if (col + w > targetCol) break;
     col += w;
     i += cp.length;
   }
   return i;
 }
 
-/**
- * Move cursor up one visual row, keeping the same column.
- * Returns null when already on the first row — caller decides (history nav).
- */
+/** 上移一个可视行并尽量保持列；已在首行时交由调用方切换到历史导航。 */
 export function moveUp(state: LineState, textWidth: number): LineState | null {
   const rows = layout(state.buffer, textWidth);
   const { row, col } = cursorAt(state.buffer, state.cursor, rows);
@@ -172,10 +167,7 @@ export function moveUp(state: LineState, textWidth: number): LineState | null {
   return { ...state, cursor: colToIndex(state.buffer, prev.start, prev.end, col) };
 }
 
-/**
- * Move cursor down one visual row, keeping the same column.
- * Returns null when already on the last row — caller decides (history nav).
- */
+/** 下移一个可视行并尽量保持列；已在末行时交由调用方处理历史导航。 */
 export function moveDown(state: LineState, textWidth: number): LineState | null {
   const rows = layout(state.buffer, textWidth);
   const { row, col } = cursorAt(state.buffer, state.cursor, rows);
@@ -190,9 +182,9 @@ export function moveDown(state: LineState, textWidth: number): LineState | null 
  * 纯状态机——不做任何 I/O（落盘 / 读文件在 CLI 层）。
  */
 export class InputHistory {
-  private entries: string[] = []; // index 0 = 最新
-  private navIndex = -1; // -1 = 未导航（草稿态）
-  private draft = ''; // 进入导航前暂存的当前输入
+  private entries: string[] = [];
+  private navIndex = -1;
+  private draft = '';
 
   /** 装入历史（传入顺序须为「最新在前」，与 readline.history 约定一致）。 */
   load(lines: string[]): void {
@@ -222,7 +214,7 @@ export class InputHistory {
   prev(current: string): string {
     if (this.entries.length === 0) return current;
     if (this.navIndex === -1) {
-      this.draft = current; // 暂存草稿
+      this.draft = current;
       this.navIndex = 0;
     } else if (this.navIndex < this.entries.length - 1) {
       this.navIndex += 1;
@@ -232,7 +224,7 @@ export class InputHistory {
 
   /** ↓：向更新移动。回到草稿态则显示暂存的草稿。返回应显示的文本。 */
   next(current: string): string {
-    if (this.navIndex === -1) return current; // 已在草稿态
+    if (this.navIndex === -1) return current;
     if (this.navIndex === 0) {
       this.navIndex = -1;
       return this.draft;

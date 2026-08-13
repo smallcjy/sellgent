@@ -20,7 +20,7 @@ export interface Config {
     /** 单次 LLM 请求超时（毫秒）。 */
     timeoutMs: number;
   };
-  /** Optional dense retrieval provider. Absent means local BM25-only retrieval. */
+  /** 可选稠密检索 provider；缺失时只使用本地 BM25。 */
   embedding?: {
     provider: 'openai-compatible' | 'dashscope';
     apiKey: string;
@@ -30,7 +30,7 @@ export interface Config {
     version: string;
     timeoutMs: number;
   };
-  /** Optional cross-encoder precision gate after local hybrid retrieval. */
+  /** 本地混合检索后的可选 cross-encoder 精排配置。 */
   rerank?: {
     provider: 'dashscope';
     apiKey: string;
@@ -48,11 +48,11 @@ export interface Config {
   session: SessionConfig;
   maxRounds: number;
   logFile: string;
-  /** Root directory for cross-session memories, templates, and knowledge documents. */
+  /** 跨会话 Memory、模板和知识文档的根目录。 */
   memoryDir: string;
-  /** Cross-session memory file (JSONL). Separate from sessions and the audit log. */
+  /** 旧版跨会话 Memory JSONL，与 Session 和审计日志相互独立。 */
   memoryFile: string;
-  /** Queryable local memory database. JSONL is imported here once, then retained only as migration input. */
+  /** 可查询的本地 Memory 数据库；JSONL 一次性导入后仅保留为迁移输入。 */
   memoryDbFile: string;
   /** Ctrl+C 双击退出窗口（毫秒）。空闲态窗口内再次 Ctrl+C 视为安全退出。 */
   ctrlCExitWindowMs: number;
@@ -62,21 +62,18 @@ export interface Config {
   trace: TraceConfig;
   /** Debug 诊断日志开关（DEBUG_ENABLED，默认 false）。控制排障 / debug 日志是否输出。 */
   debug: DebugConfig;
-  /** Workspace governance is opt-in; disabled preserves the v0.8 conversational path. */
+  /** Workspace 治理显式启用；关闭时保持既有对话路径。 */
   workspace: { enabled: boolean };
-  /** Browser automation configuration. Tech-neutral: all fields optional. */
+  /** 浏览器自动化配置；字段均可选，未绑定特定实现。 */
   browser?: {
     engine?: 'chrome' | 'firefox' | 'webkit';
     profilePath?: string;
     sessionFile?: string;
     headless?: boolean;
-    /** Show the browser window. `BROWSER_HEADED=true` env var. */
+    /** 是否显示浏览器窗口，对应 `BROWSER_HEADED=true`。 */
     headed?: boolean;
     commandTimeout?: number;
-    /**
-     * Extra Chrome launch flags, appended after the built-in stealth defaults.
-     * `BROWSER_CHROME_ARGS` env var, comma-separated.
-     */
+    /** 追加在内置 stealth 默认值之后的 Chrome 启动参数，由逗号分隔环境变量提供。 */
     chromeArgs?: string[];
     chromePath?: string;
     startupTimeoutMs?: number;
@@ -110,20 +107,8 @@ export interface DebugConfig {
 }
 
 /**
- * Permission level: how often the user is asked before a change.
- *
- * Three levels:
- * - `default` — every write shows a confirmation card. Sensitive operations
- *   (credentials, payments, deletions) require strong confirmation (type the
- *   full word).
- * - `accept-writes` — ordinary writes (fill, click, type, select...) run
- *   without asking. Sensitive operations still require strong confirmation.
- * - `full-access` — all writes run without asking. Startup banner warns, each
- *   auto-approved write prints a notice, and the audit log records `auto`
- *   instead of `human`.
- *
- * Switchable at runtime via `/permission <level>`. Upgrading to a less strict
- * level asks for confirmation of the switch itself.
+ * 写入确认频率：default 逐次确认，accept-writes 仅对敏感写强确认，full-access 自动放行。
+ * 向更宽松级别切换本身必须确认；自动放行仍告知用户并以 auto 写入审计。
  */
 export type PermissionLevel = 'default' | 'accept-writes' | 'full-access';
 
@@ -144,11 +129,7 @@ export interface GateConfig {
   lowAutoApprove: boolean;
   /** 选用哪个内置策略（GATE_POLICY，默认 'default'）。 */
   policy: 'default' | 'lenient';
-  /**
-   * Permission level — how often the user is asked.
-   * Env: PERMISSION_LEVEL, default 'default'.
-   * Switchable at runtime via `/permission <level>`.
-   */
+  /** 写入确认级别；由环境变量初始化，并可通过 `/permission` 在运行时切换。 */
   permissionLevel: PermissionLevel;
 }
 
@@ -279,11 +260,7 @@ function loadRerankConfig(): Pick<Config, 'rerank'> {
 }
 
 /**
- * Parse the permission level, falling back to the strictest.
- *
- * An unrecognised value falls back to `default` rather than throwing: a typo in
- * `.env` should not decide that everything runs unasked, and it should not stop
- * the product from starting either. Fail toward asking.
+ * 解析权限级别。未知值安全回退到最严格的 default，既不因配置拼写错误扩大权限，也不中断启动。
  */
 export function parsePermissionLevel(raw: string | undefined): PermissionLevel {
   switch (raw?.trim().toLowerCase()) {
@@ -353,12 +330,12 @@ export function loadConfig(): Config {
     workspace: {
       enabled: boolEnv('WORKSPACE_ENABLED', false),
     },
-    // Browser automation: tech-neutral (NF-7.1), only construct if ANY BROWSER_* env var exists.
+    // 仅存在任一浏览器环境变量时构造配置，避免默认路径绑定具体实现。
     ...loadBrowserConfig(),
   };
 }
 
-/** Load browser config from BROWSER_* env vars. Returns empty object if none set (NF-7.1). */
+/** 从浏览器环境变量构造可选配置；全部缺失时不创建 browser 对象。 */
 function loadBrowserConfig(): Pick<Config, 'browser'> {
   const engine = process.env.BROWSER_ENGINE;
   const profilePath = process.env.BROWSER_PROFILE_PATH;
@@ -371,13 +348,13 @@ function loadBrowserConfig(): Pick<Config, 'browser'> {
   const startupTimeoutRaw = process.env.CHROME_STARTUP_TIMEOUT_MS;
   const cleanupTimeoutRaw = process.env.CHROME_CLEANUP_TIMEOUT_MS;
 
-  // Only construct browser object if ANY BROWSER_* env var exists (tech-neutral NF-7.1).
+  // 任一浏览器相关变量存在才进入显式配置模式。
   const hasBrowserConfig = engine || profilePath || sessionFile || headlessRaw || headedRaw || commandTimeoutRaw || chromeArgsRaw || chromePath || startupTimeoutRaw || cleanupTimeoutRaw;
   if (!hasBrowserConfig) return {};
 
   const browser: NonNullable<Config['browser']> = {};
 
-  // engine: validate enum, undefined if invalid. Map 'chromium' to 'chrome' for compatibility.
+  // `chromium` 保留为旧配置兼容别名；未知 engine 不进入运行配置。
   if (engine === 'chromium' || engine === 'chrome') {
     browser.engine = 'chrome';
   } else if (engine === 'firefox' || engine === 'webkit') {
@@ -386,20 +363,19 @@ function loadBrowserConfig(): Pick<Config, 'browser'> {
 
   if (profilePath) browser.profilePath = profilePath;
 
-  // sessionFile defaults to '.claude/browser_session.json' when ANY BROWSER_* var exists.
+  // 显式浏览器配置模式下保留旧 session 文件默认值。
   browser.sessionFile = sessionFile ?? '.claude/browser_session.json';
 
-  // headless: true only if BROWSER_HEADLESS === 'true' (case sensitive).
+  // 只接受精确的 true，避免宽松解析意外隐藏或显示窗口。
   if (headlessRaw === 'true') browser.headless = true;
   if (headedRaw === 'true') browser.headed = true;
 
-  // commandTimeout: parseInt base 10, undefined if invalid.
+  // 非法命令超时保持缺失，由 Channel 使用自身默认值。
   if (commandTimeoutRaw) {
     const parsed = Number.parseInt(commandTimeoutRaw, 10);
     if (Number.isFinite(parsed) && parsed > 0) browser.commandTimeout = parsed;
   }
-  // chromeArgs: comma-separated, blanks dropped. A flag's own value must not
-  // contain a comma — upstream splits `--args` on it.
+  // 上游按逗号拆分参数，因此单个 flag 的值不能包含逗号。
   if (chromeArgsRaw) {
     const parsed = chromeArgsRaw.split(',').map((arg) => arg.trim()).filter(Boolean);
     if (parsed.length > 0) browser.chromeArgs = parsed;
@@ -417,15 +393,11 @@ function positiveTimeout(raw: string | undefined, fallback: number): number {
 }
 
 /**
- * 启动期配置自愈：token 缺失或过期时自动续期。
- * 是 async 函数，调用方必须 await（不能 fire-and-forget）；直接原地更新传入的 config
- * 对象（不会另开一份 loadConfig() 副本），续期成功后同步写回 process.env，保证同进程内
- * 后续 loadConfig() 也能读到新值。续期失败时错误向上抛出，由调用方 catch 后退出进程，
- * 不允许带着无效 token 静默启动。
+ * 保留可等待的启动配置检查边界。当前浏览器会话承载平台身份，无需续期服务端 token，
+ * 因此实现为空；异步签名为既有启动调用方保留兼容性。
  */
 export async function checkConfig(_config: Config): Promise<void> {
-  // Platform API credentials are no longer part of startup. The browser channel
-  // carries the user own logged-in session instead of a server-side token.
+  // 启动已不再持有平台 API 凭证；用户身份由浏览器已登录会话承载。
 }
 
 /** 上下文 token 预算 = max(0, 窗口 − 输出安全余量)。 */

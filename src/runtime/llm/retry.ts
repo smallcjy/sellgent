@@ -23,10 +23,7 @@ export interface RetryInfo {
   reason: string;
 }
 
-/**
- * 退避延迟：指数 + ±25% jitter + 上限；Retry-After 头优先。
- * @param attempt 第几次重试（从 1 计）。
- */
+/** 计算带随机抖动和上限的指数退避；provider 给出 Retry-After 时优先遵循。 */
 export function getRetryDelay(
   attempt: number,
   cfg: RetryConfig,

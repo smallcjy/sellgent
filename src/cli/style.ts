@@ -41,13 +41,13 @@ export const magenta = (t: string): string => wrap('35', t);
 
 /** 字形常量（对齐 Claude Code 风格）。非 TTY 下同样可用（纯 Unicode，不依赖着色）。 */
 export const glyph = {
-  toolCall: '⏺', // 工具调用行首标记
-  resultBranch: '⎿', // 工具结果子行（树枝）
-  prompt: '›', // 用户输入 / 确认提示的前导符
+  toolCall: '⏺',
+  resultBranch: '⎿',
+  prompt: '›',
   warn: '⚠',
   bullet: '•',
   arrow: '→',
-  more: '⋯', // 内容被截断（还有看不见的行）
+  more: '⋯',
 } as const;
 
 /** 一条水平分隔线（默认宽度贴合确认预览的既有 50 宽约定）。 */
@@ -100,18 +100,18 @@ export function charWidth(ch: string): number {
 /** 是否为占 2 列的宽字符（CJK 统一表意 / 全角 / 假名 / 韩文 / CJK 标点等常见区间）。 */
 function isWide(cp: number): boolean {
   return (
-    (cp >= 0x1100 && cp <= 0x115f) || // Hangul Jamo
-    (cp >= 0x2e80 && cp <= 0x303e) || // CJK 部首 / 康熙 / 标点
-    (cp >= 0x3041 && cp <= 0x33ff) || // 假名 / 韩文兼容 / CJK 符号
-    (cp >= 0x3400 && cp <= 0x4dbf) || // CJK 扩展 A
-    (cp >= 0x4e00 && cp <= 0x9fff) || // CJK 统一表意
-    (cp >= 0xa000 && cp <= 0xa4cf) || // 彝文
-    (cp >= 0xac00 && cp <= 0xd7a3) || // 韩文音节
-    (cp >= 0xf900 && cp <= 0xfaff) || // CJK 兼容表意
-    (cp >= 0xfe30 && cp <= 0xfe4f) || // CJK 兼容形式
-    (cp >= 0xff00 && cp <= 0xff60) || // 全角 ASCII / 标点
-    (cp >= 0xffe0 && cp <= 0xffe6) || // 全角符号
-    (cp >= 0x20000 && cp <= 0x3fffd) // CJK 扩展 B+
+    (cp >= 0x1100 && cp <= 0x115f) ||
+    (cp >= 0x2e80 && cp <= 0x303e) ||
+    (cp >= 0x3041 && cp <= 0x33ff) ||
+    (cp >= 0x3400 && cp <= 0x4dbf) ||
+    (cp >= 0x4e00 && cp <= 0x9fff) ||
+    (cp >= 0xa000 && cp <= 0xa4cf) ||
+    (cp >= 0xac00 && cp <= 0xd7a3) ||
+    (cp >= 0xf900 && cp <= 0xfaff) ||
+    (cp >= 0xfe30 && cp <= 0xfe4f) ||
+    (cp >= 0xff00 && cp <= 0xff60) ||
+    (cp >= 0xffe0 && cp <= 0xffe6) ||
+    (cp >= 0x20000 && cp <= 0x3fffd)
   );
 }
 

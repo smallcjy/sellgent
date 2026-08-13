@@ -1,19 +1,7 @@
 /**
- * Raw-mode 自绘输入器（display-only I/O 层）—— 把按键解码 + 编辑状态（lineEditor）
- * + 闭合框渲染（boxInput）粘合起来，并把光标定位转义序列发到 stdout。
- *
- * 为什么自绘而非 readline：完整闭合输入框（文字落在四边框内）无法用 readline 实现——它每次
- * 按键 `clearScreenDown` 会擦掉光标下方的底边框。故本层进入 raw 模式亲自解码按键、整块重绘。
- *
- * 安全相关的行为：
- * - raw 模式下 Ctrl+C 不再触发 SIGINT，而是作为按键 `\x03` 到达——本层把它转交给注入的
- *   `onCtrlC` 回调，CLI 仍用既有 `resolveCtrlCAction` 裁决（运行中取消 / 空闲双击退出），
- *   语义与 readline 版逐字节等价。
- * - 确认等待中被 abort（Ctrl+C→controller.abort）→ 内联读取以 `aborted` 收尾 →
- *   `ask()` 返回空串 → 写不执行（默认安全方向）。
- * - 非 TTY（管道 / CI / 测试）无法进 raw 模式：降级为 readline 行读取，行为与旧版一致。
- *
- * 纯逻辑（缓冲编辑 / 历史 / 框渲染）已在 lineEditor.ts / boxInput.ts 单测覆盖；本层只做 I/O 粘合。
+ * 将按键解码、纯编辑状态与闭合框渲染连接到终端 I/O。raw 模式下 Ctrl+C 交回 CLI 统一
+ * 裁决；确认等待被取消时返回非批准结果。非 TTY 环境降级为 readline，本层不参与 Agent
+ * 控制流或 Gate 决策。
  */
 
 import { stdin, stdout } from 'node:process';
@@ -37,10 +25,10 @@ import { renderInputBox, renderInline, boxDims } from './boxInput.js';
 
 /** 一次行读取的结果。 */
 export type ReadResult =
-  | { kind: 'line'; value: string } // 用户按 Enter 提交（可能空串）
-  | { kind: 'eof' } // Ctrl+D / 流结束
-  | { kind: 'aborted' } // 被注入的 AbortSignal 取消（确认等待中 Ctrl+C）
-  | { kind: 'interrupt' }; // readBox 中按下 Ctrl+C（由 CLI 走 resolveCtrlCAction 裁决 warn/exit）
+  | { kind: 'line'; value: string }
+  | { kind: 'eof' }
+  | { kind: 'aborted' }
+  | { kind: 'interrupt' };
 
 /** Node keypress 事件的 key 结构（部分字段）。 */
 interface KeyInfo {
@@ -113,8 +101,8 @@ export class RawInput {
     if (!this.tty) return this.readFallback(`› `);
     return new Promise<ReadResult>((resolve) => {
       let state = emptyLine();
-      let lineCount = 0; // 上次绘制占用的物理行数（用于重绘时清除旧块）
-      let cursorLine = 0; // 上次绘制后光标停在块内第几行（0 基）
+      let lineCount = 0;
+      let cursorLine = 0;
 
       const draw = (): void => {
         const r = renderInputBox(state, stdout.columns ?? 80);
@@ -186,7 +174,7 @@ export class RawInput {
         } else if (isPrintable(str, key)) {
           state = insert(state, str);
         } else {
-          return; // 未知控制键：忽略，不重绘
+          return;
         }
         draw();
       };
@@ -325,7 +313,7 @@ function composeRedraw(
     out += `\x1b[${prevCursorLine}A`;
   }
   out += `\r`;
-  out += `\x1b[0J`; // 清除光标及其下方，去掉旧块残影（框变矮时靠这一句擦净）
+  out += `\x1b[0J`;
   out += lines.join('\n');
   // 打印后光标在末行行尾；上移到目标行、回首列、右移到目标列。
   const up = lines.length - 1 - cursorLine;

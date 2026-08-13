@@ -17,6 +17,7 @@ export type Support = 'supports' | 'contradicts' | 'mentions_only' | 'not_applic
 
 export type Sufficiency = 'sufficient' | 'insufficient' | 'conflict';
 
+/** Planner 生成的单个独立证据需求；exactTerms 必须能在原请求中找到。 */
 export interface RetrievalIntent {
   intentId: string;
   question: string;
@@ -27,11 +28,16 @@ export interface RetrievalIntent {
   rewriteReason: RewriteReason;
 }
 
+/** 一次最多三个 intent 的有界检索计划，版本字段用于拒绝不兼容的模型输出。 */
 export interface RetrievalPlan {
   version: 'retrieval-plan-v1';
   intents: RetrievalIntent[];
 }
 
+/**
+ * Controller 内部证据表示，可携带持久对象用于后续实体化；跨入 Kernel 前必须转换为
+ * EvidencePack，不能把 retrievalText 或未验证 route 直接注入模型。
+ */
 export interface ControllerEvidence {
   evidenceId: string;
   kind: ControllerKind;
@@ -48,6 +54,7 @@ export interface ControllerEvidence {
   memory?: MemoryEntry;
 }
 
+/** Judge 对单个候选的结构化裁决；只接受本轮已提供的 evidenceId。 */
 export interface EvidenceDecision {
   evidenceId: string;
   relevance: Relevance;
@@ -76,6 +83,7 @@ export interface EvidenceAssessment {
   retryPlan?: RetrievalPlan;
 }
 
+/** 单轮 Controller 的诊断快照，不包含候选正文。 */
 export interface ControllerRoundDiagnostic {
   round: 1 | 2;
   queries: Array<{ intentId: string; query: string; kinds: ControllerKind[] }>;
@@ -84,6 +92,7 @@ export interface ControllerRoundDiagnostic {
 }
 
 
+/** 完整检索运行的有界诊断，记录重试理由和最终 fail-closed 状态。 */
 export interface RetrievalControllerDiagnostic {
   originalNeed: string;
   plan: RetrievalPlan;
@@ -104,6 +113,7 @@ export type RetrievalStageName =
   | 'route_validation'
   | 'round_wall';
 
+/** 单个检索阶段的时延与降级元数据，不持久化 query 或 evidence 正文。 */
 export interface RetrievalStageSpan {
   stage: RetrievalStageName;
   round?: 1 | 2;
@@ -130,6 +140,10 @@ export interface RetrievalEvidenceAttribution {
   fallbackReason?: string;
 }
 
+/**
+ * evidence 从候选到 returned、injected、used 的归因轨迹；布尔状态只能单向推进，未注入的
+ * evidence 不能记为 used。
+ */
 export interface RetrievalAttributionTrace {
   retrievalRunId: string;
   queryHash: string;

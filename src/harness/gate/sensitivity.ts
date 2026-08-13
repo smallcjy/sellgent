@@ -1,31 +1,11 @@
 /**
- * The second axis of classification: how much this write can cost.
- *
- * `verbs.ts` answers "does this change anything". That was enough while every
- * write was confirmed the same way. Once the user can say "stop asking about
- * ordinary changes", something has to define *ordinary* — otherwise
- * `accept-writes` would let a payment through on the same footing as typing a
- * price, and the permission level would be a blunt on/off switch rather than the
- * blast-radius line PRODUCT.md describes.
- *
- * Three categories are sensitive, and they are the three PRODUCT.md names:
- * payment, deletion, credential-or-verification-code. Session identity is a
- * fourth, added because `cookies` / `state` / `auth` replace who the browser is
- * logged in as, which is the same blast radius as handing over a credential.
- *
- * Deliberately not here: order, inventory, shipping, or any other e-commerce
- * vocabulary. Those are domain knowledge, and PRODUCT.md keeps domain knowledge
- * out of the core. The words below are the ones that describe *cost*, not the
- * ones that describe a shop.
- *
- * The failure mode is silent in exactly the way the verb classifier's is: call
- * "Pay now" ordinary and, at `accept-writes`, it runs with nobody asked. Hence
- * the regression table in `samples/gate/sensitivity.samples.ts`.
+ * 在“是否写入”之外判定写入的影响半径，确保宽松权限仍不能静默放行付款、删除、凭证或
+ * 会话身份变更。这里只编码安全成本，不引入订单、库存等领域词汇。
  */
 
 export type WriteSensitivity = 'ordinary' | 'sensitive';
 
-/** Why a write is sensitive. Shown on the card and recorded in the audit log. */
+/** 敏感原因会同时进入确认卡和审计日志。 */
 export type SensitivityReason =
   | 'payment'
   | 'deletion'
@@ -34,18 +14,13 @@ export type SensitivityReason =
 
 export interface SensitivityVerdict {
   level: WriteSensitivity;
-  /** Present only when sensitive. */
+  /** 仅敏感写入存在。 */
   reason?: SensitivityReason;
-  /** The text that matched, so the card can say what tripped it. */
+  /** 触发分类的文本，供确认卡解释原因。 */
   matched?: string;
 }
 
-/**
- * Verbs that are sensitive whatever they point at.
- *
- * These do not edit a page, they change who the browser is. A saved auth state
- * loaded over the current one is not an edit — it is a different account.
- */
+/** 无论目标为何都属敏感的动词；它们会改变浏览器代表的会话身份。 */
 const SENSITIVE_VERBS: Record<string, SensitivityReason> = {
   auth: 'credential',
   credentials: 'credential',
@@ -55,15 +30,8 @@ const SENSITIVE_VERBS: Record<string, SensitivityReason> = {
 };
 
 /**
- * Words that mark a target as sensitive, by category.
- *
- * Both English and Chinese: the pages this runs against are whatever the user's
- * back office is written in, and a list that only covers English would call
- * 「删除」 ordinary. This is not the old `locator.ts` word table — that one
- * encoded *how to find* domain objects, which is domain logic. These encode
- * *what costs money or access*, which is the blast-radius line itself.
- *
- * Matched case-insensitively as substrings, so "Pay now" and "支付订单" both hit.
+ * 按安全成本分类的中英文目标词。使用不区分大小写的子串匹配，只识别资金、删除和访问权，
+ * 不承担领域对象定位。
  */
 const SENSITIVE_WORDS: ReadonlyArray<readonly [SensitivityReason, readonly string[]]> = [
   [
@@ -94,15 +62,8 @@ const SENSITIVE_WORDS: ReadonlyArray<readonly [SensitivityReason, readonly strin
 ];
 
 /**
- * Classify one write.
- *
- * `targetLabel` is the target's accessible name when the gate could resolve it
- * from a snapshot — "Price", "Delete product", "Card number". It is the strongest
- * signal available, because for a `click` the argv holds nothing but `@e7`.
- *
- * The value being written is deliberately **not** matched. Typing the word
- * "delete" into a note field is not a deletion, and treating it as one would
- * train the user to dismiss strong confirmations.
+ * 根据动词与目标身份判定敏感度。刻意不扫描写入值，避免把在备注中输入“delete”等内容
+ * 误判为删除操作并稀释强确认信号。
  */
 export function classifySensitivity(input: {
   verb: string;
@@ -114,9 +75,7 @@ export function classifySensitivity(input: {
     return { level: 'sensitive', reason: verbReason, matched: input.verb };
   }
 
-  // What the write points at: the resolved label, plus the target argument
-  // itself when it carries words rather than a bare `@eN` ref — a selector like
-  // `text=Delete` or `button:has-text("Pay now")` names its own target.
+  // 目标事实来自已解析标签；非裸 ref 的 selector 本身也可携带目标语义。
   const haystack = [input.targetLabel, describableTarget(input.args)]
     .filter((s): s is string => typeof s === 'string' && s.trim() !== '')
     .join(' ')
@@ -135,14 +94,14 @@ export function classifySensitivity(input: {
   return { level: 'ordinary' };
 }
 
-/** The target argument, unless it is an opaque element ref. */
+/** 返回可描述的目标参数；裸元素 ref 不携带敏感度语义。 */
 function describableTarget(args: readonly string[]): string | undefined {
   const target = args[1];
   if (!target) return undefined;
   return /^@e\d+$/.test(target) ? undefined : target;
 }
 
-/** One line for the card and the audit log. */
+/** 为确认卡和审计日志生成稳定的人类可读原因。 */
 export function describeSensitivity(reason: SensitivityReason): string {
   switch (reason) {
     case 'payment':

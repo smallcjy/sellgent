@@ -4,31 +4,31 @@ import type {
 } from 'openai/resources/chat/completions';
 import type { RetryInfo } from './retry.js';
 
-/** One tool call requested by the model. Part of the LLM wire protocol, not the kernel. */
+/** 模型请求的一次工具调用，属于 LLM 线协议而非 Kernel 内部状态。 */
 export interface ToolCall {
-  /** OpenAI tool call id; results must be written back against it. */
+  /** OpenAI tool call ID；工具结果必须用它配对回填。 */
   id: string;
-  /** Tool name. */
+  /** 线协议中的工具名。 */
   name: string;
-  /** Raw argument string as emitted by the model (JSON text, possibly malformed). */
+  /** 模型原样输出的参数文本；可能不是合法 JSON，解析责任属于分发边界。 */
   rawArguments: string;
 }
 
-/** One complete model response, ready to append to the conversation. */
+/** 已完整收流、可按协议写入对话历史的模型响应。 */
 export interface LlmResponse {
   text: string | null;
   toolCalls: ToolCall[];
   raw: ChatCompletionMessageParam;
 }
 
-/** Optional UI and cancellation hooks for a single chat request. */
+/** 单次 LLM 请求的取消与增量呈现钩子。 */
 export interface ChatOptions {
   signal?: AbortSignal;
   onTextDelta?: (delta: string) => void;
   onRetry?: (info: RetryInfo) => void;
 }
 
-/** The loop-facing LLM contract; concrete clients own SDK transport details. */
+/** Kernel 主循环依赖的 LLM 边界；具体客户端独占 SDK 与传输细节。 */
 export interface LlmClient {
   readonly retryCount?: number;
   chat(

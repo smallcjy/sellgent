@@ -3,18 +3,24 @@ export type JsonValue = JsonPrimitive | readonly JsonValue[] | { readonly [key: 
 export type JsonObject = { readonly [key: string]: JsonValue };
 export type CapabilityEffect = 'read' | 'composite-write';
 
+/** Capability 向模型公开的工具协议；名称与 schema 在一个 registry generation 内不可变。 */
 export interface CapabilityTool {
   readonly name: string;
   readonly description: string;
   readonly parameters: JsonObject;
 }
 
+/** 对页面程序结果执行的确定性断言，不允许由模型解释通过与否。 */
 export interface CapabilityAssertion {
   readonly pointer: string;
   readonly equals?: JsonPrimitive;
   readonly equalsPointer?: string;
 }
 
+/**
+ * Capability 的单个命名操作。read 只运行随 artifact 安装的程序；composite-write 必须进入
+ * Gate，artifact 本身不能获得写入凭证。
+ */
 export interface CapabilityOperation {
   readonly name: string;
   readonly tool: CapabilityTool;
@@ -38,12 +44,14 @@ export interface WindowedTextRuntime {
   readonly uniform: Readonly<Record<string, { readonly column: string; readonly slots: number }>>;
 }
 
+/** 页面是否可激活 Capability 的探测协议；URL 匹配只是候选条件，断言必须全部成立。 */
 export interface CapabilityActivation {
   readonly urlPatterns: readonly string[];
   readonly probeOperation: string;
   readonly assertions: readonly CapabilityAssertion[];
 }
 
+/** read 操作成功后的事实提取协议；验证结果可形成经验记录，但永不表示发生了写入。 */
 export interface CapabilityVerification {
   readonly operation: string;
   readonly assertions: readonly CapabilityAssertion[];
@@ -82,12 +90,17 @@ export interface CapabilityLoadDiagnostic {
   readonly message: string;
 }
 
+/**
+ * Registry 的不可变读取视图。generation 变化表示磁盘 artifact 集合已更新，旧模型回合仍须
+ * 绑定其原始 snapshot，不能在分发时偷偷切换工具定义。
+ */
 export interface CapabilityRegistrySnapshot {
   readonly generation: number;
   readonly capabilities: readonly InstalledPageCapability[];
   readonly diagnostics: readonly CapabilityLoadDiagnostic[];
 }
 
+/** Capability 加载与查找边界；refresh 才允许推进 generation。 */
 export interface CapabilityRegistry {
   refresh(): CapabilityRegistrySnapshot;
   current(): CapabilityRegistrySnapshot;
@@ -97,6 +110,7 @@ export interface CapabilityRegistry {
   ): InstalledPageCapability | undefined;
 }
 
+/** 由确定性验证产生的只读经验记录，不包含模型声明的事实或任何写入结果。 */
 export interface CapabilityExperience {
   readonly recordType: 'capability_experience';
   readonly timestamp: string;

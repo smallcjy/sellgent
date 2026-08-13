@@ -36,14 +36,14 @@ export async function consumeStream(
 
     if (delta.content) {
       text += delta.content;
-      onTextDelta?.(delta.content); // 文字即时
+      onTextDelta?.(delta.content);
     }
 
     for (const tc of delta.tool_calls ?? []) {
       const e = toolAcc.get(tc.index) ?? { id: '', name: '', args: '' };
       if (tc.id) e.id = tc.id;
       if (tc.function?.name) e.name = tc.function.name;
-      if (tc.function?.arguments) e.args += tc.function.arguments; // 拼 JSON 分片
+      if (tc.function?.arguments) e.args += tc.function.arguments;
       toolAcc.set(tc.index, e);
     }
   }

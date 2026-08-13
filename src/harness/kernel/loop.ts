@@ -109,6 +109,11 @@ export class Kernel {
     });
   }
 
+  /**
+   * 执行一个有界 Agent 回合。用户指令先写入 Session；每轮 assistant 消息必须先于对应
+   * tool result 持久化。取消或异常可能发生在副作用之后，因此会补齐 unknown 工具结果，
+   * 保持历史协议合法并要求下一轮重新观察页面。
+   */
   async runTurn(
     session: Session,
     instruction: string,
@@ -128,7 +133,6 @@ export class Kernel {
       recordTiming: debugRuntimeTiming,
     });
     const browser = this.browserExecutor;
-    // trajectory 保存语义目的而非 argv；`fill @e3 5499` 中的临时 ref 对后续会话无用。
     const trajectory: Trajectory = { steps: [], writes: 0, knowledgeUsed: [] };
     const roundContext = new RoundContext({
       memory: this.deps.memory,
@@ -196,8 +200,6 @@ export class Kernel {
         // 才有合法且顺序一致的配对对象。
         session.addAssistant(response.raw);
 
-        // 无工具调用表示模型已用正文作答，应直接结束而不是强迫它再调用 finish。
-        // 该路径与显式 finish 都属于成功出口，二者都必须触发 route offer。
         if (response.toolCalls.length === 0) {
           const summary = response.text ?? undefined;
           await this.maybeOfferRoute(trajectory, instruction, summary, signal);
@@ -234,14 +236,11 @@ export class Kernel {
       return this.stop(session, 'max_rounds', round);
     } catch (error) {
       if (isAbortError(error)) {
-        // abort 可能发生在副作用发出后、tool result 返回前；补齐 unknown 结果既保持协议合法，
-        // 也迫使下一轮先检查当前页面，而不是把取消误当成未执行。
         session.completePendingToolCalls(
           'This tool call was cancelled. Its effect is unknown; inspect the current page before doing anything else.',
         );
         return this.stop(session, 'aborted', round);
       }
-      // 未处理异常同样不能留下悬空 tool_calls，否则下一轮会在到达模型前被协议拒绝。
       session.completePendingToolCalls(
         'This tool call did not complete because this turn stopped unexpectedly. Inspect the current page before deciding what to do next.',
       );

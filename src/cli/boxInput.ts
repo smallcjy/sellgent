@@ -28,7 +28,7 @@ export interface BoxRender {
 
 /** 提示符 `› `（含尾随空格）的可见宽度。 */
 const PROMPT = `${glyph.prompt} `;
-const PROMPT_WIDTH = visibleWidth(PROMPT); // = 2
+const PROMPT_WIDTH = visibleWidth(PROMPT);
 
 /**
  * 框内内容区最多显示多少可视行，超出则在框内纵向滚动。
@@ -44,7 +44,7 @@ const MAX_CONTENT_ROWS = 10;
  * - 结构（每行）：`│` + ` ` + inner(innerWidth) + ` ` + `│` = innerWidth + 4 = totalWidth。
  */
 export function boxDims(cols: number): { totalWidth: number; innerWidth: number } {
-  const usable = Math.max(24, (cols || 80) - 1); // 留最后一列
+  const usable = Math.max(24, (cols || 80) - 1);
   const totalWidth = Math.min(usable, 120);
   const innerWidth = Math.max(20, totalWidth - 4);
   return { totalWidth, innerWidth };

@@ -31,7 +31,7 @@ export class RefWitness {
    * 整体替换为最新 snapshot；其中缺失的 ref 视为已消失，不能沿用旧记录。
    */
   record(refs: Map<string, RefIdentity>): void {
-    if (refs.size === 0) return; // 页面不可读时没有新事实，保留上一份可用 witness。
+    if (refs.size === 0) return;
     this.seen = new Map(refs);
     this.observed = true;
   }

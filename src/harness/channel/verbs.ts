@@ -41,7 +41,7 @@ const READ_VERBS = new Set<string>([
   'hover',
   'focus',
 
-  'tab', // list/new/select 为读，close 在下方按写处理。
+  'tab',
 ]);
 
 /**

@@ -32,7 +32,7 @@ export function tokenize(text: string): string[] {
   const pattern = /[a-z0-9]+|[一-鿿]/gi;
   for (const match of text.toLowerCase().matchAll(pattern)) {
     const token = match[0];
-    if (token.length === 1 && /[a-z0-9]/i.test(token)) continue; // 单个拉丁字符通常没有检索意义。
+    if (token.length === 1 && /[a-z0-9]/i.test(token)) continue;
     if (STOPWORDS.has(token)) continue;
     out.push(token);
   }

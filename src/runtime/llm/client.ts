@@ -13,7 +13,7 @@ import { consumeStream } from './streamAccumulator.js';
 
 export type { ChatOptions, LlmClient, LlmResponse } from './types.js';
 
-/** Compatibility contract for one dense vector space. Never contains credentials. */
+/** 单一稠密向量空间的兼容契约，不包含凭证。 */
 export interface DenseEmbeddingContract {
   provider: string;
   model: string;
@@ -24,7 +24,7 @@ export interface DenseEmbeddingContract {
   encoding: 'float32-le-v1';
 }
 
-/** Embeddings are supplied by an adapter; persistence owns no network transport. */
+/** Embedding 由适配器提供；持久化层不拥有网络传输。 */
 export interface DenseEmbeddingProvider {
   readonly contract: DenseEmbeddingContract;
   embedDocuments(texts: readonly string[], signal?: AbortSignal): Promise<readonly Float32Array[]>;
@@ -42,7 +42,7 @@ export interface OpenAiClientOptions {
   retry: RetryConfig;
 }
 
-/** OpenAI-compatible embedding endpoint options. Credentials stay in configuration only. */
+/** OpenAI-compatible embedding 端点配置；凭证只停留在配置边界。 */
 export interface OpenAiEmbeddingClientOptions {
   apiKey: string;
   baseURL: string;
@@ -51,7 +51,7 @@ export interface OpenAiEmbeddingClientOptions {
   version: string;
   timeoutMs: number;
   retry: RetryConfig;
-  /** Optional safe progress hook for evaluation/CLI visibility. */
+  /** 仅暴露脱敏重试元数据的可选进度回调。 */
   onRetry?: (info: RetryInfo) => void;
 }
 
@@ -67,15 +67,12 @@ export function createEmbeddingClient(
 }
 
 /**
- * Dense embedding adapter for OpenAI-compatible providers such as DashScope.
- *
- * It deliberately has no logging surface: neither retrieval text nor provider
- * responses can become runtime-visible diagnostics. SQLite owns the durable
- * vector format; this adapter only requests and validates a vector batch.
+ * OpenAI-compatible 稠密向量适配器。刻意不提供日志面，检索正文和 provider 响应不能进入
+ * 运行时诊断；SQLite 拥有持久向量格式，本层只请求并校验批次。
  */
 export class OpenAiEmbeddingClient implements DenseEmbeddingProvider {
   readonly contract: DenseEmbeddingContract;
-  /** Monotonic metadata counter; retrieval records only the per-call delta. */
+  /** 单调重试计数；检索链只记录单次调用前后的差值。 */
   retryCount = 0;
   private readonly client: OpenAI;
 
@@ -132,8 +129,7 @@ export class OpenAiEmbeddingClient implements DenseEmbeddingProvider {
         signal,
       );
     } catch {
-      // Upstream errors sometimes echo request data. Keep the public failure
-      // deliberately content-free so memory and knowledge text cannot leak.
+      // 上游错误可能回显请求正文，对外统一为无内容错误以防 Memory 或知识文本泄漏。
       throw new Error('Embedding request failed.');
     }
   }
@@ -142,10 +138,10 @@ export class OpenAiEmbeddingClient implements DenseEmbeddingProvider {
 const EMBEDDING_QUERY_INSTRUCTION =
   'Represent the browser task query for retrieving directly applicable memory and knowledge evidence.';
 
-/** Native DashScope adapter with asymmetric query/document vector semantics. */
+/** 使用非对称 query/document 向量语义的 DashScope 原生适配器。 */
 export class DashscopeEmbeddingClient implements DenseEmbeddingProvider {
   readonly contract: DenseEmbeddingContract;
-  /** Monotonic metadata counter; retrieval records only the per-call delta. */
+  /** 单调重试计数；检索链只记录单次调用前后的差值。 */
   retryCount = 0;
   private readonly client: OpenAI;
 
@@ -219,14 +215,14 @@ export class DashscopeEmbeddingClient implements DenseEmbeddingProvider {
   }
 }
 
-/** Contract for a versioned rerank deployment. Never contains credentials. */
+/** 带版本的 rerank 部署契约，不包含凭证。 */
 export interface RerankContract {
   provider: 'dashscope';
   model: string;
   version: string;
 }
 
-/** Text is an internal retrieval payload and must never be rendered directly. */
+/** 内部 rerank 候选；text 只能用于检索，不能直接渲染给模型或用户。 */
 export interface RerankCandidate {
   unitId: string;
   text: string;
@@ -238,7 +234,7 @@ export interface RerankResult {
   rank: number;
 }
 
-/** Cross-encoder adapter boundary. Memory code never owns a provider transport. */
+/** Cross-encoder 适配边界；Memory 代码不拥有 provider 传输。 */
 export interface RerankProvider {
   readonly contract: RerankContract;
   rerank(
@@ -255,7 +251,7 @@ export interface DashscopeRerankClientOptions {
   version: string;
   timeoutMs: number;
   retry: RetryConfig;
-  /** Optional safe progress hook for evaluation/CLI visibility. */
+  /** 仅暴露脱敏重试元数据的可选进度回调。 */
   onRetry?: (info: RetryInfo) => void;
 }
 
@@ -265,16 +261,12 @@ const RERANK_MAX_ITEM_TOKENS = 3_800;
 const RERANK_MAX_REQUEST_TOKENS = 28_000;
 
 /**
- * qwen3-rerank adapter for DashScope's dedicated compatible endpoint.
- *
- * The shared OpenAI-compatible transport owns HTTP and authentication. This
- * wrapper only validates the small provider response contract and removes
- * upstream error bodies before they can reach logs or runtime-visible product
- * text.
+ * DashScope qwen3-rerank 适配器。共享传输层负责 HTTP 与认证；本层只校验响应契约，并在
+ * 错误越过边界前移除可能含候选正文的上游响应体。
  */
 export class DashscopeRerankClient implements RerankProvider {
   readonly contract: RerankContract;
-  /** Monotonic metadata counter; retrieval records only the per-call delta. */
+  /** 单调重试计数；检索链只记录单次调用前后的差值。 */
   retryCount = 0;
   private readonly client: OpenAI;
 
@@ -353,9 +345,9 @@ export class OpenAiClient implements LlmClient {
             messages,
             tools,
             tool_choice: 'auto',
-            stream: true, // 流式开
+            stream: true,
           },
-          { timeout: this.opts.timeoutMs, signal: opts?.signal }, // SDK 原生超时 + 请求级取消
+          { timeout: this.opts.timeoutMs, signal: opts?.signal },
         );
 
         const response = await consumeStream(stream, opts?.onTextDelta);
@@ -375,7 +367,7 @@ export class OpenAiClient implements LlmClient {
         this.retryCount++;
         opts?.onRetry?.(info);
       },
-      opts?.signal, // 取消不重试：withRetry 每次 attempt 前查 aborted
+      opts?.signal,
     );
   }
 }

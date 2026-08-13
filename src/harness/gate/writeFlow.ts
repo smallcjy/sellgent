@@ -45,8 +45,6 @@ export async function requestBatchWrite(
 ): Promise<VerifiedChannelOutcome[]> {
   if (commands.length === 0) return [];
 
-  // 批量操作只合并人工决策，不合并 credential 绑定：仅允许不会重构 DOM 的值写入，
-  // 且每条命令仍单独签发并消费 credential。
   for (const command of commands) {
     const verb = command[0];
     if (!verb || !VALUE_WRITING_VERBS.has(verb)) {
@@ -59,8 +57,6 @@ export async function requestBatchWrite(
     }
   }
 
-  // 展示统一确认卡前先完成全部 freshness、元素类型和 intent 检查，避免后续预检拒绝
-  // 让用户面对“部分已批准、部分未检查”的含糊状态。
   const intents: WriteIntent[] = [];
   for (const command of commands) {
     const refusal = await preflightWrite(deps, command, signal);
@@ -131,7 +127,6 @@ export async function requestBatchWrite(
       readback,
     );
     outcomes.push({ ...outcome, verdict });
-    // 已完成写入不做自动回滚；首个失败立即停止后续项目，避免扩大未知状态。
     if (verdict && !verdict.ok) break;
   }
   return outcomes;

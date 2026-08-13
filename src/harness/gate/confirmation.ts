@@ -219,10 +219,7 @@ function renderBatchCard(
       }
     }
   } else {
-    // Table plans often contain several equally-sized field patterns (for
-    // example 30 prices, 30 stocks, and 90 dimensions). Showing all 210 rows
-    // makes the confirmation less readable, not more. Collapse only groups the
-    // caller explicitly named; ordinary batches retain their item-by-item card.
+    // 仅折叠调用方显式命名的表格字段组；普通批次仍逐项展示，避免隐藏未声明的操作。
     const grouped = [...groups.values()].filter((items) => items[0]?.groupLabel && items.length >= 3);
     const groupedItems = new Set(grouped.flat());
     for (const items of grouped) {
@@ -258,11 +255,7 @@ function renderBatchCard(
   return drawCard(title, titlePlain, purpose, rows, border);
 }
 
-/**
- * Draw the card frame — border, title, wrapped purpose, body rows — shared by
- * the single-write and batch cards. Same box math either way; only the rows
- * (and whether they are field pairs or free text) differ between callers.
- */
+/** 使用同一套边框与列宽规则渲染单写和批量确认卡，保证风险信息的视觉结构一致。 */
 function drawCard(
   title: string,
   titlePlain: string,
@@ -270,7 +263,7 @@ function drawCard(
   rows: string[],
   border: (s: string) => string,
 ): string {
-  // Purpose sentence: bold and above the rows so it reads first.
+  // 目的说明置于操作行之前，确保用户先理解整体意图再审阅细节。
   const purposeLines = purpose?.trim() ? wrap(purpose.trim(), 64).map((l) => bold(l)) : [];
 
   const contentWidth = Math.max(
@@ -301,19 +294,13 @@ function padBorder(cell: string, bodyWidth: number, border: (s: string) => strin
   return border('│') + '  ' + cell + ' '.repeat(Math.max(0, bodyWidth - visibleWidth(cell))) + border('│');
 }
 
-/** A blank value is a fact about the field, not a missing row. */
+/** 空值是字段事实，不等同于缺失操作行。 */
 function display(value: unknown): string {
   const text = String(value);
   return text.trim() === '' ? '(empty)' : text;
 }
 
-/**
- * Wrap on word boundaries; the purpose is a sentence, not a column.
- *
- * `width` is in terminal columns. Chinese has no spaces, so a long Chinese
- * sentence arrives as one "word" — it is broken by column instead, which is the
- * right break for a script that has no word boundaries to respect.
- */
+/** 英文优先按词边界换行；无空格的 CJK 文本按终端列宽拆分，避免单个“词”撑破确认卡。 */
 function wrap(text: string, width: number): string[] {
   const lines: string[] = [];
   let line = '';
@@ -330,7 +317,7 @@ function wrap(text: string, width: number): string[] {
       continue;
     }
     flush();
-    // A single word wider than the box: break it by column.
+    // 超宽单词按终端列切分，保证边框宽度稳定。
     if (visibleWidth(word) <= width) {
       line = word;
       continue;

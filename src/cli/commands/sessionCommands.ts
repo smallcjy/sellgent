@@ -3,6 +3,10 @@ import type { SessionStore } from '../../harness/session/sessionStore.js';
 import { systemPrompt } from '../../harness/kernel/prompt.js';
 import { bold, cyan, dim } from '../style.js';
 
+/**
+ * 显式选择并恢复一个完整用户回合。读取失败或取消时返回 undefined，调用方必须保留当前
+ * Session 与其持久化绑定，不能先切换活动会话再尝试加载。
+ */
 export async function resumeSession(
   sessionStore: SessionStore | undefined,
   ask: (prompt: string) => Promise<string>,

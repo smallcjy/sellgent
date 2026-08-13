@@ -4,6 +4,10 @@ export type ParsedBrowserCall =
   | { ok: true; command: string[]; purpose: string }
   | { ok: false; message: string };
 
+/**
+ * 解析模型提供的 browser 线协议。坏 JSON 或非字符串 argv 只回写错误，不进入 Channel；
+ * purpose 缺失时使用命令文本作为可审计说明。
+ */
 export function parseBrowserCall(raw: string): ParsedBrowserCall {
   let args: unknown;
   try {
@@ -58,6 +62,10 @@ export function capabilityPurpose(input: unknown): string {
   return typeof purpose === 'string' && purpose.trim() ? purpose.trim() : '';
 }
 
+/**
+ * 解析模型的回合终止声明。协议损坏时安全收敛为 done 与通用摘要，避免把解析故障误报成
+ * 任务阻塞；该结果只结束当前 Agent 回合，不代表浏览器副作用已验证。
+ */
 export function parseFinish(raw: string): { outcome: 'done' | 'blocked'; summary: string } {
   try {
     const args = JSON.parse(raw || '{}') as { outcome?: unknown; summary?: unknown };
@@ -77,6 +85,10 @@ export type ParsedBrowserBatchCall =
   | { ok: true; commands: ReadonlyArray<readonly string[]>; purpose?: string }
   | { ok: false; message: string };
 
+/**
+ * 解析至少两条命令组成的批量调用。这里只验证线协议形状，读写分类、确认与部分失败语义
+ * 仍由 Gate 的批量执行边界负责。
+ */
 export function parseBrowserBatchCall(raw: string): ParsedBrowserBatchCall {
   let args: unknown;
   try {
@@ -119,6 +131,7 @@ export type ParsedBrowserChooseCall =
   | { ok: true; spec: ChooseSpec; purpose?: string }
   | { ok: false; message: string };
 
+/** 解析受控下拉选择协议；trigger、option 与可选确认目标会在 Gate 内重新感知后执行。 */
 export function parseBrowserChooseCall(raw: string): ParsedBrowserChooseCall {
   let args: unknown;
   try {

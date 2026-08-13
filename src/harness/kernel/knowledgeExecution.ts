@@ -38,6 +38,7 @@ export interface KnowledgeToolResult {
 export class KnowledgeToolExecutor {
   constructor(private readonly deps: KnowledgeExecutionDeps) {}
 
+  /** 显式加载一份知识文档；失败只形成工具结果，不改变主循环或已归因知识集合。 */
   async load(name: string): Promise<KnowledgeToolResult> {
     if (!this.deps.memory?.loadKnowledge) {
       return { content: 'No knowledge documents are available.', knowledgeNames: [] };
@@ -53,6 +54,10 @@ export class KnowledgeToolExecutor {
     return { content: loaded.text, knowledgeNames: [name] };
   }
 
+  /**
+   * 执行有界 evidence controller 并记录整体时延。可选检索层异常被转换为暂时不可用结果，
+   * 只有成功返回的 EvidencePack 才能进入后续注入与使用归因。
+   */
   async retrieve(
     query: string,
     instruction: string,

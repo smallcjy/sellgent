@@ -261,7 +261,7 @@ export class Channel {
    * 不经过 Gate；会话已消失时忽略错误。
    */
   async close(): Promise<void> {
-    if (!this.dispatched) return; // 从未打开浏览器，无需启动进程执行关闭。
+    if (!this.dispatched) return;
     try {
       await execChannel(['close'], {
         binaryPath: this.config.binaryPath,
