@@ -6,12 +6,14 @@ import { DatabaseSync } from 'node:sqlite';
 import type { ChatCompletionMessageParam } from 'openai/resources/chat/completions';
 import { debugLog } from '../../runtime/logging/debug.js';
 import { durableApprovalRequestId } from '../approval/contract.js';
+import { completionEffectFrontier } from '../durable/completionFrontier.js';
 import { durableCompletionId } from '../durable/completionState.js';
 import { durableIntentDigest } from '../durable/effectContract.js';
 import {
   durableActionId,
   RunCheckpointError,
   type CommitToolResultInput,
+  type CompletionWitnessInput,
   type CreateRunInput,
   type DurableAction,
   type DurableActionStatus,
@@ -763,6 +765,46 @@ export class SqliteRunStore implements RunStore {
     });
   }
 
+  async recordCompletionWitness(
+    claim: RunClaim,
+    candidateId: string,
+    witness: CompletionWitnessInput,
+  ): Promise<DurableRun> {
+    return this.mutate(claim, 'COMPLETION_WITNESS_RECORDED', (run, now) => {
+      const candidate = run.completion;
+      if (!candidate || candidate.id !== candidateId || candidate.status !== 'checking') {
+        throw transitionError(run, `completion candidate ${candidateId} is not checking`);
+      }
+      if (candidate.outcome !== 'done') {
+        throw transitionError(run, 'a blocked completion candidate cannot record a success witness');
+      }
+      dispatchModelRound(run, candidate.round);
+      const expectedActionIds = completionEffectFrontier(run).map((action) => action.id);
+      if (!sameStrings(witness.actionIds, expectedActionIds)) {
+        throw transitionError(run, 'completion witness does not match the final effect frontier');
+      }
+      if (!isFactDigest(witness.urlDigest) || !isFactDigest(witness.structureDigest)) {
+        throw transitionError(run, 'completion witness contains an invalid page digest');
+      }
+      candidate.witness = {
+        generation: claim.generation,
+        observedAt: now,
+        urlDigest: witness.urlDigest,
+        structureDigest: witness.structureDigest,
+        actionIds: [...witness.actionIds],
+      };
+      return {
+        logicalStepId: `completion:${candidate.round}:${candidate.toolCallId ?? 'model'}`,
+        candidateId,
+        witnessGeneration: claim.generation,
+        urlDigest: witness.urlDigest,
+        structureDigest: witness.structureDigest,
+        actionIds: [...witness.actionIds],
+        eventRound: candidate.round,
+      };
+    });
+  }
+
   async resolveCompletion(
     claim: RunClaim,
     candidateId: string,
@@ -782,9 +824,24 @@ export class SqliteRunStore implements RunStore {
           throw transitionError(run, `cannot resolve completion while waiting for ${run.wait.kind}`);
         }
         const checkpoint = dispatchModelRound(run, candidate.round);
+        if (decision.status === 'verified' && candidate.outcome === 'done') {
+          const expectedActionIds = completionEffectFrontier(run).map((action) => action.id);
+          if (
+            candidate.witness?.generation !== claim.generation
+            || !sameStrings(candidate.witness.actionIds, expectedActionIds)
+          ) {
+            throw transitionError(
+              run,
+              `completion candidate ${candidateId} has no witness from generation ${claim.generation}`,
+            );
+          }
+        }
         candidate.status = decision.status;
         candidate.resolvedAt = now;
-        if (decision.status === 'rejected') candidate.reason = decision.reason;
+        if (decision.status === 'rejected') {
+          candidate.reason = decision.reason;
+          delete candidate.witness;
+        }
 
         if (candidate.source === 'finish_tool') {
           const callId = candidate.toolCallId!;
@@ -1383,6 +1440,14 @@ function transitionError(run: DurableRun, message: string): RunCheckpointError {
   return new RunCheckpointError(
     `Run ${run.id} ${message} from ${run.status}/${run.phase} at round ${run.round}.`,
   );
+}
+
+function sameStrings(left: readonly string[], right: readonly string[]): boolean {
+  return left.length === right.length && left.every((value, index) => value === right[index]);
+}
+
+function isFactDigest(value: string): boolean {
+  return /^[a-f0-9]{64}$/.test(value);
 }
 
 function statusForStopReason(reason: PendingRunTerminal['stopReason']): DurableRunStatus {

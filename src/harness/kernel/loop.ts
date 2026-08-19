@@ -56,6 +56,7 @@ import {
   ActionRecoveryCheckpointError,
 } from '../durable/actionRecovery.js';
 import { CompletionGate } from '../durable/completionGate.js';
+import { BrowserCompletionRevalidator } from './completionRevalidation.js';
 
 /**
  * Agent 主循环：观察 → 决策 → 执行 → 再观察 → 判断。
@@ -118,6 +119,7 @@ export class Kernel {
   private readonly operationRecorder: OperationRecorder;
   private readonly actionRecovery: ActionRecovery;
   private readonly completionGate: CompletionGate;
+  private readonly completionRevalidator: BrowserCompletionRevalidator;
 
   constructor(private readonly deps: KernelDeps) {
     this.capabilityRuntime = new CapabilityRuntime(deps.channel);
@@ -145,12 +147,17 @@ export class Kernel {
       ui: deps.ui,
     });
     const actionAudit = new ActionAudit(deps.log);
+    const effectReconciler = new BrowserEffectReconciler(deps.perception);
     this.actionRecovery = new ActionRecovery({
       audit: actionAudit,
-      effect: new BrowserEffectReconciler(deps.perception),
+      effect: effectReconciler,
       fence: deps.runStore,
     });
     this.completionGate = new CompletionGate(actionAudit);
+    this.completionRevalidator = new BrowserCompletionRevalidator(
+      deps.perception,
+      effectReconciler,
+    );
   }
 
   /**
@@ -827,7 +834,19 @@ export class Kernel {
     if (!candidate || candidate.status !== 'checking') {
       throw new RunCheckpointError(`Run ${run.id} has no completion candidate to resolve.`);
     }
-    const decision = await this.completionGate.inspect(run, candidate);
+    let decision = await this.completionGate.inspect(run, candidate);
+    if (decision.status === 'verified' && candidate.outcome === 'done') {
+      const revalidation = await this.completionRevalidator.inspect(run, signal);
+      if (revalidation.status === 'rejected') {
+        decision = revalidation;
+      } else {
+        await this.deps.runStore.recordCompletionWitness(
+          claim,
+          candidate.id,
+          revalidation.witness,
+        );
+      }
+    }
     const resolved = await this.deps.runStore.resolveCompletion(claim, candidate.id, decision);
     if (candidate.source === 'finish_tool') {
       appendRoundToolResults(session, resolved, candidate.round);

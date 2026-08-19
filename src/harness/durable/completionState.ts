@@ -11,11 +11,31 @@
  * @property requestedAt - 候选与模型或工具边界一起提交的时间。
  * @property resolvedAt - 系统提交决议的时间。
  * @property reason - 拒绝候选时提供给下一轮的非敏感原因。
+ * @property witness - `done` 通过前由当前 recovery generation 提交的实时页面证据摘要。
  *
  * @remarks
  * `checking` 是 Run phase 的正交子游标。它存在时不得启动新的模型、工具或浏览器写入；
  * 进程恢复只能继续完成检查。后续外部 witness 也归属该对象，不能反向把模型声明当成事实。
  */
+export type DurableCompletionWitness = {
+  /** 生成 witness 的唯一 Run owner generation；恢复后旧 generation 自动失效。 */
+  generation: number;
+  /** 只读探查完成并提交 witness 的时间。 */
+  observedAt: string;
+  /** 探查结束时实时页面 URL 的非敏感摘要。 */
+  urlDigest: string;
+  /** 同一页面边界下 accessibility structure 的非敏感摘要。 */
+  structureDigest: string;
+  /** 按最终效果 frontier 顺序验证的稳定 Action ID。 */
+  actionIds: string[];
+};
+
+/** 浏览器 revalidator 交给 RunStore 的 witness；owner 元数据只能由存储层签发。 */
+export type CompletionWitnessInput = Omit<
+  DurableCompletionWitness,
+  'generation' | 'observedAt'
+>;
+
 export type DurableCompletionState = {
   id: string;
   round: number;
@@ -27,6 +47,7 @@ export type DurableCompletionState = {
   requestedAt: string;
   resolvedAt?: string;
   reason?: string;
+  witness?: DurableCompletionWitness;
 };
 
 /** Kernel 或 ToolDispatcher 交给 RunStore 的 completion 候选输入。 */

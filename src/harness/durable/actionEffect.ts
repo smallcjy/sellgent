@@ -16,3 +16,11 @@ export type ActionEffectReconciler = {
     signal?: AbortSignal,
   ): Promise<ActionEffectResult>;
 };
+
+/** 已收敛 Action 在任务完成前再次读取 expected-after 效果的只读端口。 */
+export type ActionExpectedEffectVerifier = {
+  verifyExpectedAfter(
+    action: DurableAction,
+    signal?: AbortSignal,
+  ): Promise<ActionEffectResult>;
+};

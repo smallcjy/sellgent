@@ -7,12 +7,16 @@ import type {
   DurableActionAuthorization,
 } from '../approval/contract.js';
 import type {
+  CompletionWitnessInput,
   DurableCompletionState,
+  DurableCompletionWitness,
   PrepareCompletionInput,
 } from '../durable/completionState.js';
 
 export type {
+  CompletionWitnessInput,
   DurableCompletionState,
+  DurableCompletionWitness,
   PrepareCompletionInput,
 } from '../durable/completionState.js';
 
@@ -462,6 +466,11 @@ export type RunStore = {
   prepareCompletion(
     claim: RunClaim,
     input: PrepareCompletionInput,
+  ): Promise<DurableRun>;
+  recordCompletionWitness(
+    claim: RunClaim,
+    candidateId: string,
+    witness: CompletionWitnessInput,
   ): Promise<DurableRun>;
   resolveCompletion(
     claim: RunClaim,

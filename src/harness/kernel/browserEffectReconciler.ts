@@ -2,6 +2,7 @@ import { durableFactDigest } from '../durable/effectContract.js';
 import type {
   ActionEffectReconciler,
   ActionEffectResult,
+  ActionExpectedEffectVerifier,
 } from '../durable/actionEffect.js';
 import type { Perception } from '../perception/perception.js';
 import { SemanticTargetResolver } from '../perception/semanticTarget.js';
@@ -16,7 +17,9 @@ import type {
  * 本类不持有 Channel 写能力，也不接收旧 ref 或 approval credential；类型边界使恢复路径
  * 只能重新定位目标并读取状态，不能重放中断动作。
  */
-export class BrowserEffectReconciler implements ActionEffectReconciler {
+export class BrowserEffectReconciler implements
+  ActionEffectReconciler,
+  ActionExpectedEffectVerifier {
   private readonly targets: SemanticTargetResolver;
 
   constructor(private readonly perception: Perception) {
@@ -30,8 +33,16 @@ export class BrowserEffectReconciler implements ActionEffectReconciler {
     if (action.status !== 'unknown') {
       return recoveryRequired('The interrupted write is not in the UNKNOWN state.');
     }
+    return this.verifyExpectedAfter(action, signal);
+  }
+
+  /** Completion 检查只读取并比较 expected-after；不要求 Action 仍处于 UNKNOWN。 */
+  async verifyExpectedAfter(
+    action: DurableAction,
+    signal?: AbortSignal,
+  ): Promise<ActionEffectResult> {
     if (action.reconciliation.kind === 'unsupported' || !action.target) {
-      return recoveryRequired('This interrupted write has no automatic reconciliation contract.');
+      return recoveryRequired('This write has no automatic expected-after verification contract.');
     }
 
     const url = await this.perception.currentUrl(signal);
