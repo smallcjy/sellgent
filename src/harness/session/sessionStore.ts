@@ -295,6 +295,18 @@ export type DurableRunMeta = Pick<
 /** Run 发生进程级恢复后使用的稳定写入凭据。 */
 export type RunClaim = { runId: string; generation: number };
 
+declare const fencedRunClaimBrand: unique symbol;
+
+/**
+ * 已在 RunStore 内重新确认所有权、且 generation 暂时不能前进的 claim。
+ *
+ * @remarks 只能由 {@link RunStore.withClaimFence} 的回调获得；需要跨存储副作用的代码
+ * 接受该类型而不是普通 {@link RunClaim}，避免先检查 generation、后写外部存储的竞态。
+ */
+export type FencedRunClaim = RunClaim & {
+  readonly [fencedRunClaimBrand]: true;
+};
+
 /** 新 Run 的冻结输入。 */
 export type CreateRunInput = {
   sessionId: string;
@@ -361,6 +373,14 @@ export type RunStore = {
   get(runId: string): Promise<DurableRun | null>;
   listActive(): Promise<DurableRunMeta[]>;
   claim(runId: string): Promise<DurableRun | null>;
+  /**
+   * 在 claim 仍为当前 owner 且 generation 无法前进期间执行一个短外部投影。
+   * 回调不得再次调用 RunStore；失败时不得吞掉 fencing 或持久化错误。
+   */
+  withClaimFence<T>(
+    claim: RunClaim,
+    operation: (fencedClaim: FencedRunClaim) => Promise<T>,
+  ): Promise<T>;
   recordRecoveryObservation(
     claim: RunClaim,
     observation: { url: string; snapshot: string },

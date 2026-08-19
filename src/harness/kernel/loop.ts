@@ -140,6 +140,7 @@ export class Kernel {
     this.actionRecovery = new ActionRecovery({
       audit: new ActionAudit(deps.log),
       effect: this.browserExecutor,
+      fence: deps.runStore,
     });
   }
 
@@ -558,7 +559,7 @@ export class Kernel {
         return { run: blocked, blocked: true };
       }
 
-      const reconciliation = await this.actionRecovery.reconcile(run.id, action, signal);
+      const reconciliation = await this.actionRecovery.reconcile(claim, action, signal);
       if (reconciliation.status === 'verified') {
         trajectory.steps.push(action.purpose);
         trajectory.writes++;

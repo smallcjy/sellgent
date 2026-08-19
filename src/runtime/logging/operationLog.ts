@@ -73,6 +73,8 @@ export interface ActionReconciliationLogEntry {
   timestamp: string;
   runId: string;
   actionId: string;
+  /** 审计追加时由 RunStore 持有并冻结的恢复 generation。 */
+  fence: { kind: 'run_generation'; generation: number };
   actor: 'system';
   actionVerb: string;
   reconciliationKind: 'fill_value';

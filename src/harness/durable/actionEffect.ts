@@ -10,9 +10,9 @@ export type ActionEffectResult =
  *
  * @remarks 实现只能观察并比较效果，不得重放 Action 或使用旧浏览器 ref。
  */
-export interface ActionEffectReconciler {
+export type ActionEffectReconciler = {
   reconcileAction(
     action: DurableAction,
     signal?: AbortSignal,
   ): Promise<ActionEffectResult>;
-}
+};

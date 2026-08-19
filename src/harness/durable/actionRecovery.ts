@@ -1,11 +1,16 @@
-import type { DurableAction } from '../session/sessionStore.js';
+import type {
+  DurableAction,
+  RunClaim,
+  RunStore,
+} from '../session/sessionStore.js';
 import type { ActionAudit, ActionAuditEvidence } from './actionAudit.js';
 import type { ActionEffectReconciler, ActionEffectResult } from './actionEffect.js';
 
-interface ActionRecoveryDeps {
+type ActionRecoveryDeps = {
   audit: ActionAudit;
   effect: ActionEffectReconciler;
-}
+  fence: Pick<RunStore, 'withClaimFence'>;
+};
 
 /** UNKNOWN Action 收敛后交给 RunStore 原子提交的完整结果。 */
 export type ActionRecoveryResult = ActionEffectResult & {
@@ -30,17 +35,26 @@ export class ActionRecoveryCheckpointError extends Error {
  *
  * @remarks
  * 该协调器永远不执行写操作。原执行审计存在时，它与实时页面共同证明恢复成功；
- * 原执行审计缺失时，它只记录“expected-after 效果存在、执行归因未知”。
+ * 原执行审计缺失时，它只在 RunStore claim fence 内记录“expected-after 效果存在、
+ * 执行归因未知”。
  */
 export class ActionRecovery {
   constructor(private readonly deps: ActionRecoveryDeps) {}
 
+  /**
+   * 收敛一个 UNKNOWN Action，不重放其浏览器写入。
+   *
+   * @param claim - 当前恢复 owner 的 generation claim。
+   * @param action - 与 pending tool call 绑定的 durable Action。
+   * @param signal - 只读页面探查的取消信号。
+   * @returns 可原子提交到 RunStore 的 Action 结果。
+   */
   async reconcile(
-    runId: string,
+    claim: RunClaim,
     action: DurableAction,
     signal?: AbortSignal,
   ): Promise<ActionRecoveryResult> {
-    const audit = await this.deps.audit.inspect(runId, action);
+    const audit = await this.deps.audit.inspect(claim.runId, action);
     if (audit.kind === 'conflict') {
       return recoveryRequired(audit.reason, false);
     }
@@ -60,7 +74,10 @@ export class ActionRecovery {
 
     let evidence = audit;
     if (audit.kind === 'missing') {
-      const committed = await this.deps.audit.commitEffectVerification(runId, action);
+      const committed = await this.deps.fence.withClaimFence(
+        claim,
+        (fencedClaim) => this.deps.audit.commitEffectVerification(fencedClaim, action),
+      );
       if (!committed.ok) {
         if (committed.kind === 'conflict') {
           return recoveryRequired(committed.reason, false);

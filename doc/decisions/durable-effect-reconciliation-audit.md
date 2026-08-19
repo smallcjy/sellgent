@@ -13,4 +13,8 @@
 - The RunStore remains the execution cursor; OperationLog remains evidence, not scheduling authority.
 - Kernel delegates evidence classification and recovery policy to the durable Action boundary.
 - Automatic effect reconciliation remains limited to base-browser `fill` in this change.
-- Concurrent executor fencing and atomic cross-store projection remain separate production work.
+- Phase 3.2 requires a branded fenced claim before ActionAudit can append reconciliation evidence.
+- RunStore holds a SQLite write transaction across audit recheck, append, and readback.
+- A newer recovery claim therefore cannot cross an in-progress audit projection boundary.
+- Each new reconciliation audit records the generation that was fenced at append time.
+- A crash after audit append still converges by stable event ID; the next owner reuses that record.

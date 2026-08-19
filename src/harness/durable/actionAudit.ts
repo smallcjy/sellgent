@@ -3,12 +3,12 @@ import type {
   OperationLogEntry,
   OperationLogRecord,
 } from '../../runtime/logging/operationLog.js';
-import type { DurableAction } from '../session/sessionStore.js';
+import type { DurableAction, FencedRunClaim } from '../session/sessionStore.js';
 
-interface ActionAuditLog {
+type ActionAuditLog = {
   append(entry: OperationLogRecord): Promise<void>;
   loadRequired(): Promise<OperationLogRecord[]>;
-}
+};
 
 /** Action 恢复时可接受的互斥审计事实。 */
 export type ActionAuditEvidence =
@@ -33,9 +33,9 @@ export type ReconciliationAuditCommit =
  * Action 审计的读写边界。
  *
  * @remarks
- * 原执行审计和效果对账审计是互斥的终态证据。稳定 event ID 让单执行器在
- * “审计已追加、Run checkpoint 未提交”的崩溃后复用原记录；任何重复或冲突记录
- * 都会被识别为 conflict，而不是被静默挑选。
+ * 原执行审计和效果对账审计是互斥的终态证据。稳定 event ID 让新 owner 在
+ * “审计已追加、Run checkpoint 未提交”的崩溃后复用原记录；追加方法只接受
+ * FencedRunClaim，旧 generation 无法产生记录。任何重复或冲突记录都返回 conflict。
  */
 export class ActionAudit {
   constructor(private readonly log: ActionAuditLog) {}
@@ -92,13 +92,16 @@ export class ActionAudit {
   /**
    * 为已由实时页面验证的 expected-after 效果追加或复用一条审计。
    *
+   * @param claim - RunStore 在 generation 冻结窗口内签发的 claim。
+   * @param action - 已通过实时页面效果对账的 UNKNOWN Action。
+   * @returns 已存在或新追加的审计证据；冲突与持久化失败保持可区分。
    * @remarks 调用方必须先完成页面对账；本方法不读取页面，也不推断原执行归因。
    */
   async commitEffectVerification(
-    runId: string,
+    claim: FencedRunClaim,
     action: DurableAction,
   ): Promise<ReconciliationAuditCommit> {
-    const existing = await this.inspect(runId, action);
+    const existing = await this.inspect(claim.runId, action);
     if (existing.kind === 'verified_execution' || existing.kind === 'verified_reconciliation') {
       return { ok: true, evidence: existing, appended: false };
     }
@@ -121,8 +124,9 @@ export class ActionAudit {
         recordType: 'action_reconciliation',
         eventId: reconciliationEventId(action.id),
         timestamp: new Date().toISOString(),
-        runId,
+        runId: claim.runId,
         actionId: action.id,
+        fence: { kind: 'run_generation', generation: claim.generation },
         actor: 'system',
         actionVerb: action.verb,
         reconciliationKind: action.reconciliation.kind,
@@ -144,7 +148,7 @@ export class ActionAudit {
       };
     }
 
-    const committed = await this.inspect(runId, action);
+    const committed = await this.inspect(claim.runId, action);
     if (committed.kind === 'verified_reconciliation') {
       return { ok: true, evidence: committed, appended: true };
     }
@@ -177,6 +181,9 @@ function validReconciliationAudit(
   return entry.eventId === eventId
     && entry.runId === runId
     && entry.actionId === action.id
+    && entry.fence?.kind === 'run_generation'
+    && Number.isInteger(entry.fence.generation)
+    && entry.fence.generation >= 1
     && entry.actionVerb === action.verb
     && entry.reconciliationKind === action.reconciliation.kind
     && entry.pageDigest === action.pageDigest

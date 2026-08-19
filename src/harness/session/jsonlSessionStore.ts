@@ -16,6 +16,7 @@ import {
   type DurableRun,
   type DurableRunMeta,
   type DurableRunStatus,
+  type FencedRunClaim,
   type PendingRunTerminal,
   type PrepareActionInput,
   type RunCapabilityBinding,
@@ -296,6 +297,7 @@ export class JsonlSessionStore implements SessionStore {
 
 /**
  * SQLite-backed RunStore：每次 checkpoint 在一个事务中同时提交最新快照和控制事件。
+ * 短外部投影可在 claim fence 内执行，防止 generation 在校验与副作用之间前进。
  * Session transcript 是 terminal 投影，不参与活动 Run 的恢复判断。
  */
 export class SqliteRunStore implements RunStore {
@@ -308,6 +310,7 @@ export class SqliteRunStore implements RunStore {
       PRAGMA foreign_keys = ON;
       PRAGMA journal_mode = WAL;
       PRAGMA synchronous = FULL;
+      PRAGMA busy_timeout = 5000;
 
       CREATE TABLE IF NOT EXISTS runs (
         run_id TEXT PRIMARY KEY,
@@ -458,6 +461,42 @@ export class SqliteRunStore implements RunStore {
       });
     }
     return committed ? cloneRun(committed) : null;
+  }
+
+  /**
+   * 以 SQLite write transaction 把 claim 校验和短外部投影放进同一个 fencing 窗口。
+   *
+   * @param claim - 调用者当前持有的 Run generation。
+   * @param operation - 只接受 fenced claim 的短外部投影；不得重入 RunStore。
+   * @returns 外部投影的原始结果。
+   * @remarks transaction 不会回滚已经追加到外部存储的记录；该记录必须自带稳定 ID，
+   * 让后续 owner 在进程崩溃后复用。回调期间新的 `/resume` claim 会等待或失败。
+   */
+  async withClaimFence<T>(
+    claim: RunClaim,
+    operation: (fencedClaim: FencedRunClaim) => Promise<T>,
+  ): Promise<T> {
+    let active = false;
+    try {
+      this.db.exec('BEGIN IMMEDIATE');
+      active = true;
+      this.ownedActiveRun(claim);
+      const result = await operation(claim as FencedRunClaim);
+      this.db.exec('COMMIT');
+      active = false;
+      return result;
+    } catch (error) {
+      if (active) {
+        try {
+          this.db.exec('ROLLBACK');
+        } catch {
+        }
+      }
+      if (error instanceof RunCheckpointError) throw error;
+      throw new RunCheckpointError(
+        `Run claim fence failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
   }
 
   async recordRecoveryObservation(
@@ -755,14 +794,7 @@ export class SqliteRunStore implements RunStore {
     let payload: Record<string, unknown> = {};
     let resolvedEvent = '';
     this.transaction(() => {
-      const row = this.db.prepare(
-        `SELECT state_json FROM runs WHERE run_id = ? AND status = 'active'`,
-      ).get(claim.runId);
-      if (!row) throw new RunCheckpointError(`Active run ${claim.runId} was not found.`);
-      const run = parseRun(row.state_json);
-      if (run.generation !== claim.generation) {
-        throw new RunCheckpointError(`Run ${claim.runId} is owned by a newer recovery generation.`);
-      }
+      const run = this.ownedActiveRun(claim);
       const now = new Date().toISOString();
       payload = operation(run, now);
       resolvedEvent = typeof eventType === 'function' ? eventType(run) : eventType;
@@ -771,6 +803,25 @@ export class SqliteRunStore implements RunStore {
     if (!committed) throw new RunCheckpointError(`Run ${claim.runId} checkpoint did not commit.`);
     logCheckpoint(committed, resolvedEvent, payload);
     return cloneRun(committed);
+  }
+
+  /**
+   * 返回 claim 当前拥有的 active Run。
+   *
+   * @param claim - 需要重新校验的 Run generation。
+   * @returns 与 claim 匹配的 active Run。
+   * @remarks 调用方必须已经持有 SQLite transaction。
+   */
+  private ownedActiveRun(claim: RunClaim): DurableRun {
+    const row = this.db.prepare(
+      `SELECT state_json FROM runs WHERE run_id = ? AND status = 'active'`,
+    ).get(claim.runId);
+    if (!row) throw new RunCheckpointError(`Active run ${claim.runId} was not found.`);
+    const run = parseRun(row.state_json);
+    if (run.generation !== claim.generation) {
+      throw new RunCheckpointError(`Run ${claim.runId} is owned by a newer recovery generation.`);
+    }
+    return run;
   }
 
   private writeMutation(
