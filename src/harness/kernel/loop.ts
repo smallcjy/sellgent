@@ -762,10 +762,11 @@ function durableEffectOf(intent: WriteRecoveryIntent): DurableEffectContract {
     return { kind: 'unsupported', reason: 'missing_target_identity' };
   }
   switch (intent.effect.kind) {
-    case 'fill_value':
+    case 'value_equals':
       return {
-        kind: 'fill_value',
-        expectedValueDigest: durableFactDigest(intent.effect.expectedAfter),
+        kind: 'value_equals',
+        expectedBeforeDigest: durableFactDigest(intent.effect.expectedBefore),
+        expectedAfterDigest: durableFactDigest(intent.effect.expectedAfter),
       };
     case 'checked_equals':
       return {

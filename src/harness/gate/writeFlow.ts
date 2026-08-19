@@ -11,12 +11,18 @@ import {
 } from './confirmation.js';
 import { validateElementType, findNearbyTextboxes } from './elementTypeValidation.js';
 import { judge } from './judge.js';
-import { readbackState, readbackTarget } from './readback.js';
+import {
+  readbackState,
+  readbackTarget,
+  type Readback,
+} from './readback.js';
 import { checkRefFreshness, RefWitness, VALUE_WRITING_VERBS } from './refFreshness.js';
 import { classifySensitivity } from './sensitivity.js';
 import {
   captureWriteEffect,
+  executableWriteCommand,
   validateCheckedPrecondition,
+  validateValuePrecondition,
   type WriteEffectIntent,
 } from './writeEffect.js';
 
@@ -139,7 +145,7 @@ export async function requestBatchWrite(
       sensitivity: intent.sensitivity!.level,
       ...(intent.sensitivity!.reason ? { sensitivityReason: intent.sensitivity!.reason } : {}),
     });
-    const outcome = await deps.channel.write(command, credential, signal);
+    const outcome = await deps.channel.write(executableWriteCommand(command), credential, signal);
     if (outcome.kind === 'refused') {
       outcomes.push(outcome);
       break;
@@ -192,12 +198,18 @@ export async function requestWrite(
     signal,
   );
   const plannedAriaChecked = await readAriaChecked(deps.perception, command, signal);
-  const effect = captureWriteEffect(
+  const nativeSingleSelect = await probeNativeSingleSelect(
+    deps.perception,
     command,
-    probeResult.intent.after,
-    plannedState,
-    plannedAriaChecked,
+    probeResult.role,
+    signal,
   );
+  const effect = captureWriteEffect(command, {
+    valueBefore: probeResult.valueBefore,
+    stateBefore: plannedState,
+    ...(plannedAriaChecked !== undefined ? { ariaChecked: plannedAriaChecked } : {}),
+    nativeSingleSelect,
+  });
   const intent = presentEffect(probeResult.intent, effect, plannedAriaChecked);
   const sensitivity = intent.sensitivity!;
   const pageDigest = await deps.pageDigest(signal);
@@ -265,6 +277,7 @@ export async function requestWrite(
     signal,
   );
   const currentAriaChecked = await readAriaChecked(deps.perception, command, signal);
+  const currentValue = await readbackTarget(deps.perception, command, signal);
   const checkedPreconditionFailure = validateCheckedPrecondition(
     effect,
     stateBefore,
@@ -275,6 +288,14 @@ export async function requestWrite(
       kind: 'refused',
       reason: 'page-changed-after-approval',
       message: checkedPreconditionFailure,
+    };
+  }
+  const valuePreconditionFailure = validateValuePrecondition(effect, currentValue);
+  if (valuePreconditionFailure) {
+    return {
+      kind: 'refused',
+      reason: 'page-changed-after-approval',
+      message: valuePreconditionFailure,
     };
   }
 
@@ -295,7 +316,7 @@ export async function requestWrite(
   // dispatching 只覆盖浏览器命令可能已经产生外部效果、但工具结果尚未 durable commit
   // 的区间。等待审批和审批后校验都保持 intent_committed。
   await lifecycle?.dispatchStarted();
-  const outcome = await deps.channel.write(command, credential, signal);
+  const outcome = await deps.channel.write(executableWriteCommand(command), credential, signal);
   if (outcome.kind === 'refused') return outcome;
 
   const readback = await readbackTarget(deps.perception, command, signal);
@@ -318,6 +339,32 @@ export async function requestWrite(
     stateChange,
   );
   return { ...outcome, verdict };
+}
+
+async function probeNativeSingleSelect(
+  perception: Perception,
+  command: readonly string[],
+  role: string | undefined,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  const target = command[1];
+  if (command[0] !== 'select' || !target || role?.toLowerCase() !== 'combobox') {
+    return false;
+  }
+  try {
+    const [explicitRole, markup] = await Promise.all([
+      perception.attribute(target, 'role', signal),
+      perception.html(target, signal),
+    ]);
+    const probesSucceeded = [explicitRole, markup].every(
+      (observation) => observation.exitCode === 0,
+    );
+    return probesSucceeded
+      && explicitRole.text.trim() === ''
+      && /<option(?:\s|>)/i.test(markup.text);
+  } catch {
+    return false;
+  }
 }
 
 async function readAriaChecked(
@@ -389,7 +436,10 @@ async function probeForIntent(
   command: readonly string[],
   purpose: string | undefined,
   signal?: AbortSignal,
-): Promise<{ ok: true; intent: WriteIntent; role?: string } | { ok: false; reason: string }> {
+): Promise<
+  | { ok: true; intent: WriteIntent; valueBefore: Readback; role?: string }
+  | { ok: false; reason: string }
+> {
   const before = await readbackTarget(perception, command, signal);
   const target = command[1];
   const description = target ? await perception.describe(target, signal) : undefined;
@@ -401,6 +451,7 @@ async function probeForIntent(
   });
   return {
     ok: true,
+    valueBefore: before,
     ...(description?.role ? { role: description.role } : {}),
     intent: {
       verb: command[0]!,
@@ -417,6 +468,7 @@ async function probeForIntent(
 function extractAfterValue(command: readonly string[]): unknown {
   const verb = command[0];
   if ((verb === 'fill' || verb === 'type') && command.length > 2) return command[2];
+  if (verb === 'clear') return '';
   if (verb === 'select' && command.length > 2) return command.slice(2).join(', ');
   return undefined;
 }

@@ -4,6 +4,11 @@ import { createHash } from 'node:crypto';
 export type DurableEffectContract =
   | { kind: 'fill_value'; expectedValueDigest: string }
   | {
+      kind: 'value_equals';
+      expectedBeforeDigest: string;
+      expectedAfterDigest: string;
+    }
+  | {
       kind: 'checked_equals';
       expectedBefore: boolean;
       expectedAfter: boolean;
@@ -62,6 +67,12 @@ function canonicalEffect(effect: DurableEffectContract): object {
   switch (effect.kind) {
     case 'fill_value':
       return { kind: effect.kind, expectedValueDigest: effect.expectedValueDigest };
+    case 'value_equals':
+      return {
+        kind: effect.kind,
+        expectedBeforeDigest: effect.expectedBeforeDigest,
+        expectedAfterDigest: effect.expectedAfterDigest,
+      };
     case 'checked_equals':
       return {
         kind: effect.kind,

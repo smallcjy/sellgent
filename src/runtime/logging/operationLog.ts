@@ -77,7 +77,7 @@ export interface ActionReconciliationLogEntry {
   fence: { kind: 'run_generation'; generation: number };
   actor: 'system';
   actionVerb: string;
-  reconciliationKind: 'fill_value' | 'checked_equals';
+  reconciliationKind: 'fill_value' | 'value_equals' | 'checked_equals';
   /** Action 语义绑定摘要；旧 fill 对账记录为兼容历史数据可缺失。 */
   intentDigest?: string;
   pageDigest: string;

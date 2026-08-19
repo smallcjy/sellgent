@@ -40,7 +40,20 @@ export class BrowserEffectReconciler implements ActionEffectReconciler {
 
     switch (action.reconciliation.kind) {
       case 'fill_value':
-        return this.reconcileValue(ref, action.reconciliation.expectedValueDigest, signal);
+        return this.reconcileValue(
+          ref,
+          { expectedAfterDigest: action.reconciliation.expectedValueDigest },
+          signal,
+        );
+      case 'value_equals':
+        return this.reconcileValue(
+          ref,
+          {
+            expectedBeforeDigest: action.reconciliation.expectedBeforeDigest,
+            expectedAfterDigest: action.reconciliation.expectedAfterDigest,
+          },
+          signal,
+        );
       case 'checked_equals':
         return this.reconcileChecked(
           ref,
@@ -74,17 +87,27 @@ export class BrowserEffectReconciler implements ActionEffectReconciler {
 
   private async reconcileValue(
     ref: string,
-    expectedValueDigest: string,
+    contract: {
+      expectedBeforeDigest?: string;
+      expectedAfterDigest: string;
+    },
     signal?: AbortSignal,
   ): Promise<ActionEffectResult> {
     const observed = await this.perception.value(ref, signal);
     if (observed.exitCode !== 0) {
       return recoveryRequired('The live value of the write target could not be read.');
     }
-    if (durableFactDigest(observed.text) !== expectedValueDigest) {
+    const observedDigest = durableFactDigest(observed.text);
+    if (observedDigest === contract.expectedAfterDigest) return effectVerified();
+    if (contract.expectedBeforeDigest === undefined) {
       return recoveryRequired('The live value does not match the effect expected from the interrupted write.');
     }
-    return effectVerified();
+    if (observedDigest === contract.expectedBeforeDigest) {
+      return recoveryRequired(
+        'The live target still matches its pre-write value; the interrupted write was not replayed.',
+      );
+    }
+    return recoveryRequired('The live value matches neither side of the interrupted write contract.');
   }
 
   private async reconcileChecked(

@@ -12,7 +12,7 @@
 - An audit persistence failure leaves the Action UNKNOWN and makes a later `/resume` retryable.
 - The RunStore remains the execution cursor; OperationLog remains evidence, not scheduling authority.
 - Kernel delegates evidence classification and recovery policy to the durable Action boundary.
-- Automatic effect reconciliation covers base-browser `fill`, `check`, and `uncheck` contracts.
+- Automatic effect reconciliation covers deterministic value and checked-state browser contracts.
 - Phase 3.2 requires a branded fenced claim before ActionAudit can append reconciliation evidence.
 - RunStore holds a SQLite write transaction across audit recheck, append, and readback.
 - A newer recovery claim therefore cannot cross an in-progress audit projection boundary.
