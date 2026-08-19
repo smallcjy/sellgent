@@ -67,7 +67,7 @@ import {
 export type StopReason = DurableRunStopReason;
 
 export interface TurnResult {
-  stopReason: StopReason | 'awaiting_approval';
+  stopReason: StopReason | 'awaiting_approval' | 'approval_resolved';
   /** 返回给用户的总结；回合被提前终止时可能缺失。 */
   summary?: string;
   rounds: number;
@@ -271,10 +271,29 @@ export class Kernel {
       };
     }
     if (review.kind === 'not_approved') {
+      const correction = review.correction?.trim();
+      const content = correction
+        ? `The user rejected this browser change and instead instructed: ${correction}`
+        : 'The user rejected this browser change. No browser change was made.';
+      try {
+        await this.deps.runStore.rejectAction(
+          claim,
+          action.id,
+          wait.requestId,
+          {
+            content,
+            trajectory: cloneTrajectory(run.trajectory),
+            summary: 'The human approval request was rejected before dispatch.',
+          },
+        );
+      } catch (error) {
+        this.deps.ui.onNotice(checkpointFailureMessage(error), 'error');
+        return { stopReason: 'error', rounds: run.rounds.length };
+      }
       return {
-        stopReason: 'awaiting_approval',
+        stopReason: 'approval_resolved',
         rounds: run.rounds.length,
-        summary: 'The approval request is still waiting and no browser change was made.',
+        summary: 'Rejection was saved. The browser was not changed.',
       };
     }
     try {
@@ -284,7 +303,7 @@ export class Kernel {
       return { stopReason: 'error', rounds: run.rounds.length };
     }
     return {
-      stopReason: 'awaiting_approval',
+      stopReason: 'approval_resolved',
       rounds: run.rounds.length,
       summary: 'Approval was saved. Resume this task to continue from the authorized boundary.',
     };

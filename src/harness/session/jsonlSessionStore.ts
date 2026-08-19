@@ -21,6 +21,7 @@ import {
   type FencedRunClaim,
   type PendingRunTerminal,
   type PrepareActionInput,
+  type RejectActionInput,
   type RunCapabilityBinding,
   type RunClaim,
   type RunStore,
@@ -695,33 +696,124 @@ export class SqliteRunStore implements RunStore {
     actionId: string,
     requestId: string,
   ): Promise<DurableRun> {
-    return this.mutate(claim, 'ACTION_APPROVED', (run, now) => {
+    return this.decideActionApproval(claim, actionId, requestId, { kind: 'approved' });
+  }
+
+  async rejectAction(
+    claim: RunClaim,
+    actionId: string,
+    requestId: string,
+    result: RejectActionInput,
+  ): Promise<DurableRun> {
+    return this.decideActionApproval(
+      claim,
+      actionId,
+      requestId,
+      { kind: 'rejected', result },
+    );
+  }
+
+  /** 同一 request 的同一决定无操作返回；相反决定永远不能覆盖既有事实。 */
+  private async decideActionApproval(
+    claim: RunClaim,
+    actionId: string,
+    requestId: string,
+    decision:
+      | { kind: 'approved' }
+      | { kind: 'rejected'; result: RejectActionInput },
+  ): Promise<DurableRun> {
+    let committed: DurableRun | undefined;
+    let idempotent = false;
+    let payload: Record<string, unknown> = {};
+    this.transaction(() => {
+      const run = this.ownedActiveRun(claim);
       const action = run.actions[actionId];
+      const authorization = action?.authorization;
       if (
         !action
-        || action.status !== 'awaiting_approval'
-        || action.authorization?.mode !== 'human'
-        || action.authorization.status !== 'pending'
-        || action.authorization.requestId !== requestId
+        || authorization?.mode !== 'human'
+        || authorization.requestId !== requestId
+      ) throw transitionError(run, `approval ${requestId} does not belong to action ${actionId}`);
+
+      if (authorization.status !== 'pending') {
+        const sameDecision = authorization.status === decision.kind;
+        const completeRejection = decision.kind !== 'rejected'
+          || (action.status === 'cancelled' && hasToolResult(run, action));
+        if (!sameDecision || !completeRejection) {
+          throw transitionError(
+            run,
+            `approval ${requestId} cannot change from ${authorization.status} to ${decision.kind}`,
+          );
+        }
+        committed = run;
+        idempotent = true;
+        return;
+      }
+
+      if (
+        action.status !== 'awaiting_approval'
         || run.wait?.kind !== 'approval'
         || run.wait.actionId !== actionId
         || run.wait.requestId !== requestId
-      ) throw transitionError(run, `approval ${requestId} cannot authorize action ${actionId}`);
-      activeModelRound(run, action.round);
-      action.status = 'authorized';
-      action.authorization.status = 'approved';
-      action.authorization.decidedAt = now;
+      ) throw transitionError(run, `approval ${requestId} is not the active wait`);
+
+      const now = new Date().toISOString();
+      const checkpoint = activeModelRound(run, action.round);
+      authorization.status = decision.kind;
+      authorization.decidedAt = now;
       action.updatedAt = now;
       delete run.wait;
-      return {
+
+      if (decision.kind === 'approved') {
+        action.status = 'authorized';
+      } else {
+        if (checkpoint.toolResults[action.toolCallId]) {
+          throw transitionError(run, `tool call ${action.toolCallId} is already completed`);
+        }
+        action.status = 'cancelled';
+        action.auditRecorded = false;
+        action.resolutionSummary = decision.result.summary;
+        checkpoint.toolResults[action.toolCallId] = {
+          content: decision.result.content,
+          completedAt: now,
+          synthetic: true,
+        };
+        run.trajectory = cloneTrajectory(decision.result.trajectory);
+        if (checkpoint.response.toolCalls.every((call) => checkpoint.toolResults[call.id])) {
+          run.phase = 'ready_for_model';
+          run.round = action.round + 1;
+        }
+      }
+
+      payload = {
         logicalStepId: `action:${action.round}:${action.toolCallId}`,
         actionId,
-        actionStatus: 'authorized',
+        actionStatus: action.status,
         requestId,
-        decision: 'approved',
+        decision: decision.kind,
         eventRound: action.round,
+        ...(decision.kind === 'rejected'
+          ? { toolCallId: action.toolCallId, result: decision.result }
+          : {}),
       };
+      committed = this.writeMutation(
+        run,
+        decision.kind === 'approved' ? 'ACTION_APPROVED' : 'ACTION_REJECTED',
+        payload,
+        now,
+      );
     });
+    if (!committed) {
+      throw new RunCheckpointError(`Run ${claim.runId} approval decision did not commit.`);
+    }
+    if (!idempotent) {
+      logCheckpoint(
+        committed,
+        decision.kind === 'approved' ? 'ACTION_APPROVED' : 'ACTION_REJECTED',
+        payload,
+      );
+    }
+    return cloneRun(committed);
   }
 
   async markActionDispatching(
@@ -751,7 +843,13 @@ export class SqliteRunStore implements RunStore {
     callId: string,
     result: CommitToolResultInput,
   ): Promise<DurableRun> {
-    return this.mutate(claim, 'TOOL_COMPLETED', (run, now) => {
+    return this.mutate(claim, (run) => {
+      const action = actionForTool(run, round, callId);
+      return action?.authorization?.mode === 'human'
+        && action.authorization.status === 'rejected'
+        ? 'ACTION_REJECTED'
+        : 'TOOL_COMPLETED';
+    }, (run, now) => {
       const checkpoint = activeModelRound(run, round);
       const calls = checkpoint.response.toolCalls;
       if (!calls.some((call) => call.id === callId)) {

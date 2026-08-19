@@ -392,6 +392,13 @@ export type CommitToolResultInput = {
   action?: CommitActionResult;
 };
 
+/** human rejection 与 tool result 在一个事务中提交所需的数据。 */
+export type RejectActionInput = {
+  content: string;
+  trajectory: DurableTrajectory;
+  summary: string;
+};
+
 /**
  * 独立于 Session History 和 OperationLog 的 durable Run 边界。
  *
@@ -434,6 +441,12 @@ export type RunStore = {
     claim: RunClaim,
     actionId: string,
     requestId: string,
+  ): Promise<DurableRun>;
+  rejectAction(
+    claim: RunClaim,
+    actionId: string,
+    requestId: string,
+    result: RejectActionInput,
   ): Promise<DurableRun>;
   markActionDispatching(claim: RunClaim, actionId: string): Promise<DurableRun>;
   commitToolResult(
