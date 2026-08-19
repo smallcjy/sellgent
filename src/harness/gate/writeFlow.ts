@@ -1,7 +1,11 @@
 import type { Channel, Verdict, VerifiedChannelOutcome } from '../channel/channel.js';
 import type { Perception, RefIdentity } from '../perception/perception.js';
 import type { PermissionLevel } from '../../runtime/config/config.js';
-import { durableFactDigest } from '../durable/effectContract.js';
+import {
+  durableEffectContract,
+  durableFactDigest,
+  durableIntentDigest,
+} from '../durable/effectContract.js';
 import {
   approvalPayloadDigest,
   approvalPresentationDigest,
@@ -101,6 +105,8 @@ type CommittedWriteAuthorization = {
 /** 恢复 authorized Action 时必须重新证明的持久化摘要。 */
 export type AuthorizedWriteBinding = CommittedWriteAuthorization & {
   durablePageDigest: string;
+  intentDigest: string;
+  target: { role: string; name: string; column?: string };
   payloadDigest: string;
   presentationDigest: string;
 };
@@ -325,8 +331,20 @@ export async function executeAuthorizedWrite(
       'The live approval facts no longer match the durable decision.',
     );
   }
-  if (durableFactDigest(inspection.pageDigest) !== binding.durablePageDigest) {
+  const livePageDigest = durableFactDigest(inspection.pageDigest);
+  if (livePageDigest !== binding.durablePageDigest) {
     return changedAfterApproval('The live page no longer matches the durable decision.');
+  }
+  const liveIntentDigest = durableIntentDigest({
+    verb: command[0] ?? '',
+    pageDigest: livePageDigest,
+    target: binding.target,
+    effect: durableEffectContract(inspection.effect, true),
+  });
+  if (liveIntentDigest !== binding.intentDigest) {
+    return changedAfterApproval(
+      'The target state or expected postcondition changed after approval.',
+    );
   }
   return executeCommittedWrite(
     deps,

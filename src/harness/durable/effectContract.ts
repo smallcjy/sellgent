@@ -25,6 +25,14 @@ export type DurableEffectContract =
     }
   | { kind: 'unsupported'; reason?: string };
 
+/** Gate 实时效果转换为非敏感 durable contract 所需的最小结构。 */
+export type DurableEffectSource =
+  | { kind: 'value_equals'; expectedBefore: unknown; expectedAfter: unknown }
+  | { kind: 'checked_equals'; expectedBefore: boolean; expectedAfter: boolean }
+  | { kind: 'expanded_equals'; expectedBefore: boolean; expectedAfter: boolean }
+  | { kind: 'url_equals'; expectedBefore: string; expectedAfter: string }
+  | { kind: 'unsupported'; reason?: string };
+
 /** Durable Action 的语义摘要输入；字段顺序由实现固定，不能传入任意对象。 */
 export type DurableIntentDigestInput = {
   verb: string;
@@ -32,6 +40,50 @@ export type DurableIntentDigestInput = {
   target?: { role: string; name: string; column?: string };
   effect: DurableEffectContract;
 };
+
+/**
+ * 将 Gate 的实时效果事实转换为 Run State 可保存的摘要契约。
+ *
+ * @param effect - 仍可包含明文 before/after 的进程内效果。
+ * @param targetPresent - 是否已经建立不依赖 ref 的语义目标。
+ * @returns 不含明文值、可同时用于 intent commit 和恢复校验的效果契约。
+ */
+export function durableEffectContract(
+  effect: DurableEffectSource,
+  targetPresent: boolean,
+): DurableEffectContract {
+  if (!targetPresent) {
+    return { kind: 'unsupported', reason: 'missing_target_identity' };
+  }
+  switch (effect.kind) {
+    case 'value_equals':
+      return {
+        kind: 'value_equals',
+        expectedBeforeDigest: durableFactDigest(effect.expectedBefore),
+        expectedAfterDigest: durableFactDigest(effect.expectedAfter),
+      };
+    case 'checked_equals':
+      return {
+        kind: 'checked_equals',
+        expectedBefore: effect.expectedBefore,
+        expectedAfter: effect.expectedAfter,
+      };
+    case 'expanded_equals':
+      return {
+        kind: 'expanded_equals',
+        expectedBefore: effect.expectedBefore,
+        expectedAfter: effect.expectedAfter,
+      };
+    case 'url_equals':
+      return {
+        kind: 'url_equals',
+        expectedBeforeDigest: durableFactDigest(effect.expectedBefore),
+        expectedAfterDigest: durableFactDigest(effect.expectedAfter),
+      };
+    case 'unsupported':
+      return { kind: 'unsupported', ...(effect.reason ? { reason: effect.reason } : {}) };
+  }
+}
 
 /**
  * 生成不含明文事实的稳定摘要。

@@ -235,6 +235,8 @@ export class Gate {
     ];
     const binding: AuthorizedWriteBinding = {
       durablePageDigest: action.pageDigest,
+      intentDigest: action.intentDigest,
+      target: { ...action.target },
       payloadDigest: authorization.payloadDigest,
       presentationDigest: authorization.presentationDigest,
       approvalMode: authorization.mode,

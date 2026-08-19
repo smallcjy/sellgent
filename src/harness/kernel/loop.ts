@@ -6,8 +6,8 @@ import type {
 import type { LlmClient } from '../../runtime/llm/types.js';
 import type { Session } from '../session/session.js';
 import {
+  durableEffectContract,
   durableFactDigest,
-  type DurableEffectContract,
 } from '../durable/effectContract.js';
 import {
   durableActionId,
@@ -344,7 +344,7 @@ export class Kernel {
             purpose: durableActionPurpose(intent),
             pageDigest: durableFactDigest(intent.pageDigest),
             ...(intent.target ? { target: { ...intent.target } } : {}),
-            reconciliation: durableEffectOf(intent),
+            reconciliation: durableEffectContract(intent.effect, Boolean(intent.target)),
             authorization: intent.authorization,
           });
           const actionId = durableActionId(claim.runId, round, call.id);
@@ -860,40 +860,6 @@ function durableActionPurpose(intent: WriteRecoveryIntent): string {
   return target.column
     ? `${intent.verb} ${identity} in column "${target.column}"`
     : `${intent.verb} ${identity}`;
-}
-
-function durableEffectOf(intent: WriteRecoveryIntent): DurableEffectContract {
-  if (!intent.target) {
-    return { kind: 'unsupported', reason: 'missing_target_identity' };
-  }
-  switch (intent.effect.kind) {
-    case 'value_equals':
-      return {
-        kind: 'value_equals',
-        expectedBeforeDigest: durableFactDigest(intent.effect.expectedBefore),
-        expectedAfterDigest: durableFactDigest(intent.effect.expectedAfter),
-      };
-    case 'checked_equals':
-      return {
-        kind: 'checked_equals',
-        expectedBefore: intent.effect.expectedBefore,
-        expectedAfter: intent.effect.expectedAfter,
-      };
-    case 'expanded_equals':
-      return {
-        kind: 'expanded_equals',
-        expectedBefore: intent.effect.expectedBefore,
-        expectedAfter: intent.effect.expectedAfter,
-      };
-    case 'url_equals':
-      return {
-        kind: 'url_equals',
-        expectedBeforeDigest: durableFactDigest(intent.effect.expectedBefore),
-        expectedAfterDigest: durableFactDigest(intent.effect.expectedAfter),
-      };
-    case 'unsupported':
-      return { kind: 'unsupported', reason: intent.effect.reason };
-  }
 }
 
 function cloneTrajectory(trajectory: Trajectory): Trajectory {
