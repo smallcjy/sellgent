@@ -1,12 +1,12 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-08-20T01:38:45+08:00",
+  "updated_at": "2026-08-20T02:56:43+08:00",
   "workspace": "/Users/Zhuanz/Documents/Project/sellgent",
   "working_contract": {
     "language": "zh-CN",
     "xmind_access": "read_only",
-    "project_status": "phase_five_durable_approval_wait_implemented_and_runtime_verified",
-    "current_task": "Sellgent now persists pending, approved, rejected, invalidated, and strong-confirmation approval outcomes across process boundaries; prepare the task-level Completion Gate and no-progress boundary."
+    "project_status": "phase_six_durable_completion_and_progress_implemented_and_runtime_verified",
+    "current_task": "Sellgent now persists and revalidates task completion, records bounded external progress, terminalizes stalled runs, and fails closed unsupported composite writes; next expansion requires per-effect contracts or business idempotency rather than history inference."
   },
   "xmind": {
     "path": "doc/Agent开发知识体系.xmind",
@@ -35,13 +35,13 @@
       "12-Factor Agent architecture"
     ],
     "active_branch": "State / Durable Execution",
-    "route_status": "phase_five_project_application_complete"
+    "route_status": "phase_six_project_application_complete"
   },
   "current_position": {
     "mode": "project_application",
     "module": "State / Durable Execution",
-    "focus": "Sellgent durable asynchronous approval waits, authorization recovery, invalidation, rejection, and sensitive-input isolation",
-    "scope": "implementation and real crash recovery for a single base-browser Action waiting on human approval; batch, choose, capability writes, generic business side effects, task-level completion gating, livelock detection, and distributed coordination remain deferred"
+    "focus": "Sellgent task-level Completion Gate, live effect revalidation, bounded Progress Ledger, stall terminalization, and unsupported-write fail-closed boundaries",
+    "scope": "implementation and real crash recovery for local read steps and supported single base-browser Actions, including completion and progress convergence; batch, choose, capability composite writes, generic business-event idempotency, trace replay, and distributed coordination remain deferred"
   },
   "module_progress": {
     "State / Durable Execution": {
@@ -66,7 +66,7 @@
           "task-set success metrics -> Evaluation"
         ]
       },
-      "knowledge_delivery": "phase_five_durable_approval_wait_implemented_and_runtime_verified",
+      "knowledge_delivery": "phase_six_durable_completion_and_progress_implemented_and_runtime_verified",
       "taught_claims": [
         "Session History, Run State, Environment State, Model Context, Event, Checkpoint, Audit, and Trace have different authority boundaries.",
         "Conversation resume is not in-flight Run resume, and checkpointing alone does not make side effects safe.",
@@ -96,12 +96,22 @@
         "Recovery from an approved boundary re-resolves the semantic target, revalidates the complete live effect intent, and issues a fresh single-use credential before the first dispatch checkpoint.",
         "A rejected approval decision, cancelled Action, synthetic tool result, trajectory, and cleared wait commit atomically; repeating the same decision is idempotent and a conflicting decision cannot overwrite it.",
         "Approval-time page or effect drift invalidates the Action with zero writes instead of silently reusing the earlier human decision.",
-        "A strong-confirmation mismatch is a rejection, never a correction: its raw input is discarded inside the confirmation boundary and cannot enter Run State, Session, Memory, Audit, or later model context."
+        "A strong-confirmation mismatch is a rejection, never a correction: its raw input is discarded inside the confirmation boundary and cannot enter Run State, Session, Memory, Audit, or later model context.",
+        "Completion is now an explicit durable candidate created at the model or finish-tool boundary; a committed candidate is resolved after recovery instead of rerunning its model or tool step.",
+        "The Completion Gate accepts done only when every Action is safely terminal, the action-bound audit view agrees with Run State, and no approval wait or pending terminal projection remains.",
+        "A done witness binds the current recovery generation and the exact verified effect frontier, so an older process or stale pre-crash page observation cannot authorize completion.",
+        "Recovery revalidates each verified browser effect against the live page; any mismatch rejects the stale completion candidate without replaying the original write.",
+        "The Progress Ledger stores bounded digests of external facts and effect frontiers, not model prose, round numbers, tool-call IDs, browser nonces, transient refs, UUIDs, or timestamps.",
+        "Progress warnings are derived from Run State and injected only into the next model view, preserving the separation between Session History and dynamic Model Context.",
+        "Three consecutive rounds without a new external fact terminalize the Run as blocked; repeating the same attempt against the same frontier is classified more specifically as livelock.",
+        "Progress and its terminal decision commit at the same round-closing checkpoint, so a process crash cannot advance into another model call after the durable stall boundary.",
+        "Batch, choose, and composite-write Capability operations are absent from new model tool surfaces and are also rejected before Gate or browser dispatch if an old checkpoint or anomalous tool call reaches the dispatcher.",
+        "A fail-closed unsupported write produces zero page writes, approvals, Actions, and write audits, while supported single writes retain their full durable approval, dispatch, verification, audit, and completion lifecycle."
       ],
       "targeted_interview_set": "delivered_pending_response",
       "immediate_concept_evidence": "L1_prompted",
       "scenario_evidence": "not_tested",
-      "engineering_evidence": "phase_four_project_runtime_verified_not_learner_assessed",
+      "engineering_evidence": "phase_six_project_runtime_verified_not_learner_assessed",
       "interview_defense_evidence": "not_tested",
       "xmind_write_status": "not_requested",
       "read_only_xmind_verification": "Run State and Durable Execution branches located; no write performed.",
@@ -112,7 +122,7 @@
         "Replace the local SQLite fencing assumption if execution is distributed across hosts or storage authorities.",
         "Extend deterministic reconciliation to batch, choose, and capability writes only where each underlying effect has an independent contract and Action identity.",
         "Require business idempotency keys, platform event IDs, or human reconciliation for publish, send, pay, and other non-repeatable business events.",
-        "Add a task-level Completion Gate plus no-progress and livelock detection after all required Actions have explicit terminal semantics.",
+        "Add explicit convergence policies for future Session, action-audit, and external-page inconsistencies that are not covered by the current single-Action and completion reconciliation paths.",
         "Add deterministic trace replay when the repository provides that runner."
       ]
     }
@@ -140,10 +150,10 @@
     }
   ],
   "next_actions": [
-    "Extend Action reconciliation beyond base-browser single writes only where every effect has a deterministic independent contract.",
-    "Design any additional recovery projection to require FencedRunClaim rather than a raw generation check.",
-    "Define task-level Completion Gate and no-progress semantics before claiming full Durable Execution.",
-    "Use the phase-one RunStore event stream as the future trace-replay input without making OperationLog the execution cursor."
+    "Extend composite writes only after every sub-effect has a stable Action identity, independent reconciliation contract, and audit binding.",
+    "Require platform idempotency keys, stable business event IDs, or explicit human reconciliation before enabling publish, send, pay, and similar irreversible actions.",
+    "Design any additional recovery projection to require FencedRunClaim rather than a raw generation check, and replace local transaction fencing before distributed execution.",
+    "Build deterministic trace replay and the real task-set runner from the RunStore event stream without making OperationLog the execution cursor."
   ],
-  "handoff_summary": "Sellgent phase 5 now models human approval as a durable Run wait instead of an in-process prompt. A pending request survives a crash and re-renders identically; an approved request resumes from an authorized Action using a newly resolved browser ref and a fresh Gate credential; full live-intent drift cancels before dispatch. Rejection atomically persists the decision, cancelled Action, synthetic tool result, trajectory, and cleared wait, so a later resume does not ask again. Strong-confirmation mismatches are discarded at the confirmation boundary and were verified absent from Run State, Session, Memory, Audit, and CLI history. Real runs ff16bc3a-16e9-47cb-aa6f-8cc09e387b96, 8751a71b-b3fe-494b-9d84-dcff5337882b, 44f02836-a526-498d-9a51-21fc866e92cd, and e4c3d120-6786-4acf-b3a8-0b15da73c894 cover authorized recovery, approval drift, durable rejection, and sensitive-input isolation. Batch, choose, capability writes, business-event idempotency, Completion Gate, livelock detection, and distributed coordination remain deferred. Learner assessment remains pending; XMind remains read-only and unmodified."
+  "handoff_summary": "Sellgent phase 6 now treats task completion and progress as durable Run facts rather than model-history inference. Completion candidates survive crashes, pass a structural Action/audit gate, and require a current-generation live witness for the verified effect frontier. A bounded Progress Ledger ignores model and transport churn, carries across recovery generations, resets only on genuinely new external facts, injects transient warnings, and blocks three-round no-progress or livelock before another model call. Real runs b6b27b57, d12b5f25, 972ae876, 1f77e36e, and bc987553 cover candidate reuse, gate rejection, stale-effect rejection, SIGKILL ledger recovery, and livelock terminalization. Run bb65dd50 proved unsupported batch writes now leave the page at A/B with zero writes, Actions, approvals, or audit and end blocked; run 00bdf323 proved supported single writes still complete the full durable Action and audit lifecycle. Batch, choose, capability composite writes, non-repeatable business-event idempotency, distributed fencing, and trace replay remain deferred. Learner assessment remains pending; XMind remains read-only and unmodified."
 }
