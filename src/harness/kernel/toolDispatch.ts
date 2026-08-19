@@ -2,6 +2,7 @@ import type { ToolCall } from '../../runtime/llm/types.js';
 import type { ChannelOutcome, VerifiedChannelOutcome } from '../channel/channel.js';
 import { classify } from '../channel/verbs.js';
 import { renderVerdict } from '../gate/judge.js';
+import type { WriteRecoveryIntent } from '../gate/gate.js';
 import {
   capabilityForTool,
   type ActiveCapabilitySet,
@@ -9,6 +10,7 @@ import {
 } from '../memory/capability/manager.js';
 import type { EvidencePack } from '../memory/retrieval/evidencePack.js';
 import type {
+  CommitActionResult,
   DurableTrajectory,
   RunCapabilityBinding,
 } from '../session/sessionStore.js';
@@ -41,10 +43,17 @@ export type ToolCheckpointResult = {
   evidencePack?: EvidencePack;
   synthetic?: boolean;
   stop?: { outcome: 'done' | 'blocked'; summary: string };
+  action?: CommitActionResult;
 };
 
 type ToolLifecycle = {
   started(call: ToolCall, round: number): Promise<void>;
+  actionPrepared(
+    call: ToolCall,
+    round: number,
+    intent: WriteRecoveryIntent,
+  ): Promise<string>;
+  actionDispatching(actionId: string): Promise<void>;
   completed(call: ToolCall, round: number, result: ToolCheckpointResult): Promise<void>;
 };
 
@@ -53,7 +62,8 @@ type RecordOperation = (
   outcome: ChannelOutcome | VerifiedChannelOutcome,
   instruction: string,
   knowledgeUsed: readonly string[],
-) => Promise<void>;
+  action?: { runId: string; actionId: string },
+) => Promise<boolean>;
 
 interface ToolDispatchUI {
   onNotice(message: string, kind?: 'warning' | 'error' | 'info'): void;
@@ -262,6 +272,7 @@ export class ToolDispatcher {
         continue;
       }
       trajectory.steps.push(parsed.purpose);
+      let actionId: string | undefined;
       const executed = await this.deps.browser.execute(
         parsed.command,
         parsed.purpose,
@@ -269,21 +280,48 @@ export class ToolDispatcher {
         runId,
         round,
         signal,
+        {
+          intentPrepared: async (intent) => {
+            actionId = await this.deps.lifecycle.actionPrepared(call, round, intent);
+          },
+          dispatchStarted: async () => {
+            if (!actionId) {
+              throw new Error('A browser write entered dispatch without a durable action.');
+            }
+            await this.deps.lifecycle.actionDispatching(actionId);
+          },
+        },
       );
       trajectory.writes += executed.writes;
       applyArrival(trajectory, executed.arrival);
       this.deps.capabilityManager.observe(parsed.command, executed.outcome);
       const verdict = verificationOf(executed.outcome);
-      await this.deps.record(parsed, executed.outcome, instruction, trajectory.knowledgeUsed);
+      const auditRecorded = await this.deps.record(
+        parsed,
+        executed.outcome,
+        instruction,
+        trajectory.knowledgeUsed,
+        actionId ? { runId, actionId } : undefined,
+      );
+      const action = actionId
+        ? actionResult(actionId, executed.outcome, verdict, auditRecorded)
+        : undefined;
       await this.complete(call, round, {
-        content: executed.outcome.kind === 'refused'
-          ? executed.outcome.message
-          : [
-              renderResult(executed.outcome.result),
-              verdict ? renderVerdict(verdict) : '',
-              executed.scrollEffect ? renderScrollEffect(executed.scrollEffect) : '',
-            ].filter(Boolean).join('\n\n'),
+        content: action?.status === 'recovery_required'
+          ? action.summary
+          : executed.outcome.kind === 'refused'
+            ? executed.outcome.message
+            : [
+                renderResult(executed.outcome.result),
+                verdict ? renderVerdict(verdict) : '',
+                executed.scrollEffect ? renderScrollEffect(executed.scrollEffect) : '',
+              ].filter(Boolean).join('\n\n'),
+        ...(action ? { action } : {}),
       });
+      if (action?.status === 'recovery_required') {
+        this.deps.ui.onNotice(action.summary, 'warning');
+        return { kind: 'stop', outcome: 'blocked', summary: action.summary };
+      }
       if (verdict?.ok === false && verdict.failure === 'intent') {
         this.deps.ui.onNotice(
           `The page did not end up as approved: ${verdict.observed}.`,
@@ -391,4 +429,44 @@ function verificationOf(
   return outcome.kind === 'ran' && 'verdict' in outcome
     ? outcome.verdict
     : undefined;
+}
+
+function actionResult(
+  actionId: string,
+  outcome: ChannelOutcome | VerifiedChannelOutcome,
+  verdict: ReturnType<typeof verificationOf>,
+  auditRecorded: boolean,
+): CommitActionResult {
+  if (outcome.kind === 'refused') {
+    return {
+      actionId,
+      status: 'cancelled',
+      auditRecorded,
+      summary: 'The browser write was cancelled before execution.',
+    };
+  }
+  if (!auditRecorded) {
+    return {
+      actionId,
+      status: 'recovery_required',
+      auditRecorded: false,
+      summary: 'The browser write may have run, but its durable audit record could not be committed.',
+    };
+  }
+  if (!verdict) {
+    return {
+      actionId,
+      status: 'recovery_required',
+      auditRecorded: true,
+      summary: 'The browser write ran, but no external verification result was available.',
+    };
+  }
+  return {
+    actionId,
+    status: verdict.ok ? 'verified' : 'failed',
+    auditRecorded: true,
+    summary: verdict.ok
+      ? 'The browser write was externally verified.'
+      : 'The browser write failed external verification.',
+  };
 }

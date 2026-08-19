@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { ChatCompletionMessageParam } from 'openai/resources/chat/completions';
 import type { LlmResponse, ToolCall } from '../../runtime/llm/types.js';
 import type { EvidencePack } from '../memory/retrieval/evidencePack.js';
@@ -165,6 +166,72 @@ export type DurableTrajectory = {
   knowledgeUsed: string[];
 };
 
+/** Durable Action 在 dispatch、恢复和终态对账之间的显式生命周期。 */
+export type DurableActionStatus =
+  | 'intent_committed'
+  | 'dispatching'
+  | 'unknown'
+  | 'verified'
+  | 'failed'
+  | 'cancelled'
+  | 'recovery_required';
+
+/**
+ * 不依赖浏览器 ref 的目标身份。
+ *
+ * @property role - accessibility role。
+ * @property name - accessible name；空串表示页面没有提供名字。
+ * @property column - 表格目标签发时绑定的列；缺失表示没有列级保证。
+ */
+export type DurableTargetIdentity = {
+  role: string;
+  name: string;
+  column?: string;
+};
+
+/**
+ * 重启后允许 deterministic reconciliation 的效果契约。
+ *
+ * @remarks
+ * 只保存规范化值的摘要，不保存可能敏感的明文；不支持的写入保持显式 unsupported。
+ */
+export type DurableReconciliationContract =
+  | { kind: 'fill_value'; expectedValueDigest: string }
+  | { kind: 'unsupported' };
+
+/**
+ * 单个浏览器写操作的 durable authority。
+ *
+ * @property id - 由 run、round 和 tool call 共同决定的稳定 action ID。
+ * @property round - 产生该 action 的模型轮次。
+ * @property toolCallId - 所属工具调用 ID。
+ * @property verb - 写入动词，仅用于恢复分类和审计关联。
+ * @property purpose - 不含浏览器 ref 的人类可读意图。
+ * @property status - 当前 action 生命周期状态。
+ * @property pageDigest - intent commit 时页面 URL 的摘要。
+ * @property target - 模型选择目标时的语义身份；缺失时不得自动对账。
+ * @property reconciliation - 可执行的恢复对账契约。
+ * @property auditRecorded - terminal action 是否已有唯一审计记录。
+ * @property resolutionSummary - 状态收敛时的非敏感说明。
+ * @property preparedAt - intent commit 时间。
+ * @property updatedAt - 最近状态转换时间。
+ */
+export type DurableAction = {
+  id: string;
+  round: number;
+  toolCallId: string;
+  verb: string;
+  purpose: string;
+  status: DurableActionStatus;
+  pageDigest: string;
+  target?: DurableTargetIdentity;
+  reconciliation: DurableReconciliationContract;
+  auditRecorded?: boolean;
+  resolutionSummary?: string;
+  preparedAt: string;
+  updatedAt: string;
+};
+
 /** terminal 事实先于 Session 投影提交，投影成功后才关闭 Run。 */
 export type PendingRunTerminal = {
   stopReason: DurableRunStopReason;
@@ -187,6 +254,7 @@ export type PendingRunTerminal = {
  * @property modelAttempts - 每轮发起过的 provider attempt 数。
  * @property toolAttempts - 每个逻辑工具 step 发起过的 attempt 数。
  * @property rounds - durable model/tool checkpoint 序列。
+ * @property actions - 按稳定 action ID 索引的浏览器写生命周期。
  * @property trajectory - route 和归因所需的最小执行轨迹。
  * @property recoveryObservation - 最近一次恢复时重新读取的实时页面。
  * @property pendingTerminal - 等待幂等 Session 投影的 terminal 事实。
@@ -209,6 +277,7 @@ export type DurableRun = {
   modelAttempts: Record<string, number>;
   toolAttempts: Record<string, number>;
   rounds: DurableModelRound[];
+  actions: Record<string, DurableAction>;
   trajectory: DurableTrajectory;
   recoveryObservation?: { url: string; snapshot: string };
   pendingTerminal?: PendingRunTerminal;
@@ -235,6 +304,42 @@ export type CreateRunInput = {
   modelId: string;
 };
 
+/**
+ * dispatch 前提交的非敏感写意图。
+ *
+ * @property round - 所属模型轮次。
+ * @property toolCallId - 所属工具调用 ID。
+ * @property verb - 写入动词。
+ * @property purpose - 人类可读意图。
+ * @property pageDigest - 当前页面 URL 的摘要。
+ * @property target - 不含 ref 的目标身份。
+ * @property reconciliation - 重启后允许执行的 deterministic check。
+ */
+export type PrepareActionInput = {
+  round: number;
+  toolCallId: string;
+  verb: string;
+  purpose: string;
+  pageDigest: string;
+  target?: DurableTargetIdentity;
+  reconciliation: DurableReconciliationContract;
+};
+
+/**
+ * 工具结果与 action 状态在同一事务中收敛所需的信息。
+ *
+ * @property actionId - 被收敛的稳定 action ID。
+ * @property status - 允许写入工具结果后的 action 终态。
+ * @property auditRecorded - 是否存在与 action ID 绑定的唯一 durable audit。
+ * @property summary - 不含敏感值的收敛说明。
+ */
+export type CommitActionResult = {
+  actionId: string;
+  status: 'verified' | 'failed' | 'cancelled' | 'recovery_required';
+  auditRecorded: boolean;
+  summary: string;
+};
+
 /** 工具完成事务写入的全部恢复信息。 */
 export type CommitToolResultInput = {
   content: string;
@@ -242,6 +347,7 @@ export type CommitToolResultInput = {
   evidencePack?: EvidencePack;
   synthetic?: boolean;
   stop?: { outcome: 'done' | 'blocked'; summary: string };
+  action?: CommitActionResult;
 };
 
 /**
@@ -273,6 +379,8 @@ export type RunStore = {
     round: number,
     call: ToolCall,
   ): Promise<DurableRun>;
+  prepareAction(claim: RunClaim, input: PrepareActionInput): Promise<DurableRun>;
+  markActionDispatching(claim: RunClaim, actionId: string): Promise<DurableRun>;
   commitToolResult(
     claim: RunClaim,
     round: number,
@@ -293,4 +401,28 @@ export class RunCheckpointError extends Error {
     super(message);
     this.name = 'RunCheckpointError';
   }
+}
+
+/**
+ * 生成不含明文事实的稳定摘要。
+ *
+ * @param value - 写入时或对账时的事实值。
+ * @returns 规范化字符串的 SHA-256 十六进制摘要。
+ * @remarks 写入与恢复比较必须共同调用该函数，避免规范化规则漂移。
+ */
+export function durableFactDigest(value: unknown): string {
+  const normalized = value === null || value === undefined ? '' : String(value).trim();
+  return createHash('sha256').update(normalized).digest('hex');
+}
+
+/**
+ * 为 tool call 生成在指定 Run 中唯一且可重建的 action ID。
+ *
+ * @param runId - 持久 Run ID。
+ * @param round - 1-based 模型轮次。
+ * @param toolCallId - provider 返回的 tool call ID。
+ * @returns 该逻辑写动作的稳定 ID。
+ */
+export function durableActionId(runId: string, round: number, toolCallId: string): string {
+  return `${runId}:${round}:${toolCallId}`;
 }

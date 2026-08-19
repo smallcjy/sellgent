@@ -1,0 +1,15 @@
+- One base-browser write tool call owns one stable durable Action.
+- The Action persists semantic target identity plus page and expected-value digests only.
+- Browser refs, approval credentials, and raw expected values never enter Action State.
+- The write intent commits before the execution envelope opens.
+- `dispatching` opens before blocking confirmation and means a write may occur before another durable boundary.
+- A recovery claim turns an unresolved `dispatching` Action into `unknown`.
+- An `intent_committed` Action is known not to have entered dispatch and is cancelled synthetically.
+- An `unknown` Action is never replayed.
+- Automatic reconciliation is limited to base-browser `fill` in this phase.
+- Reconciliation requires the same page digest and exactly one fresh semantic target match.
+- Reconciliation compares a fresh live value with the persisted expected-value digest.
+- Reconciliation also requires exactly one action-bound, executed, successfully verified audit record.
+- Missing, duplicate, failed, or unverifiable audit evidence requires manual recovery.
+- A match commits a synthetic tool result and verified Action without a second tool attempt or write.
+- All other write kinds remain blocked after interruption; this adds no workflow DSL or durable approval.

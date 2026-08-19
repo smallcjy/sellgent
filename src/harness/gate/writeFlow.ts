@@ -1,5 +1,5 @@
 import type { Channel, VerifiedChannelOutcome } from '../channel/channel.js';
-import type { Perception } from '../perception/perception.js';
+import type { Perception, RefIdentity } from '../perception/perception.js';
 import type { PermissionLevel } from '../../runtime/config/config.js';
 import type { ApprovalCredential, ApprovalMode, CredentialRequest } from './credential.js';
 import {
@@ -31,6 +31,26 @@ export interface WriteFlowDeps {
   pageDigest: (signal?: AbortSignal) => Promise<string>;
   issueCredential: (request: CredentialRequest) => ApprovalCredential;
 }
+
+/**
+ * Gate 在内存中交给 durable Run 边界的写意图。
+ *
+ * @remarks
+ * 该结构可以短暂携带目标值，但持久层只能保存其摘要；浏览器 ref 与
+ * approval credential 均不得跨越此边界。
+ */
+export type WriteRecoveryIntent = {
+  verb: string;
+  pageDigest: string;
+  target?: RefIdentity;
+  expectedValue?: unknown;
+};
+
+/** 单条写操作进入可能执行区间前的 durable checkpoint 回调。 */
+export type WriteLifecycle = {
+  intentPrepared(intent: WriteRecoveryIntent): Promise<void>;
+  dispatchStarted(): Promise<void>;
+};
 
 /**
  * 以一次确认处理一组值写入，但为每条命令保留独立的 credential、执行结果和写后验证。
@@ -141,6 +161,7 @@ export async function requestWrite(
   command: readonly string[],
   purpose: string | undefined,
   signal?: AbortSignal,
+  lifecycle?: WriteLifecycle,
 ): Promise<VerifiedChannelOutcome> {
   if (command.length === 0) {
     return { kind: 'refused', message: 'Write command cannot be empty.' };
@@ -161,6 +182,19 @@ export async function requestWrite(
 
   const intent = probeResult.intent;
   const sensitivity = intent.sensitivity!;
+  const pageDigest = await deps.pageDigest(signal);
+  if (lifecycle) {
+    const target = targetIdentity(deps.witness, command[1]);
+    await lifecycle.intentPrepared({
+      verb: command[0]!,
+      pageDigest,
+      ...(target ? { target } : {}),
+      ...(intent.after !== undefined ? { expectedValue: intent.after } : {}),
+    });
+    // dispatching 表示已打开“下一个持久边界前可能产生外部结果”的区间。
+    // 它在等待人工批准前提交，因此进程中断时必须保守进入 UNKNOWN。
+    await lifecycle.dispatchStarted();
+  }
   const decision = deps.decide(sensitivity.level);
   let approvalMode: ApprovalMode = 'auto';
   if (decision.ask) {
@@ -194,7 +228,7 @@ export async function requestWrite(
   const credential = deps.issueCredential({
     target: targetColumn ? `${boundTarget} in column "${targetColumn}"` : boundTarget,
     columnVerified: targetColumn !== undefined,
-    pageDigest: await deps.pageDigest(signal),
+    pageDigest,
     before: intent.before,
     after: intent.after,
     approvalMode,
@@ -228,6 +262,15 @@ export async function requestWrite(
     stateChange,
   );
   return { ...outcome, verdict };
+}
+
+function targetIdentity(
+  witness: RefWitness,
+  target: string | undefined,
+): RefIdentity | undefined {
+  const match = target ? /^@?(e\d+)$/.exec(target.trim()) : null;
+  const remembered = match ? witness.get(match[1]!) : undefined;
+  return remembered ? { ...remembered } : undefined;
 }
 
 async function preflightWrite(

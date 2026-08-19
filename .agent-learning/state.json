@@ -1,12 +1,12 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-08-19T18:23:40+08:00",
+  "updated_at": "2026-08-19T20:45:35+08:00",
   "workspace": "/Users/Zhuanz/Documents/Project/sellgent",
   "working_contract": {
     "language": "zh-CN",
     "xmind_access": "read_only",
-    "project_status": "phase_one_run_state_implemented_and_runtime_verified",
-    "current_task": "Sellgent phase-one explicit Run State and read-only checkpoint recovery are implemented and verified; prepare the next durable action/reconciliation phase."
+    "project_status": "phase_two_durable_fill_reconciliation_implemented_and_runtime_verified",
+    "current_task": "Sellgent explicit durable Action State and UNKNOWN fill reconciliation are implemented and verified; prepare expansion to additional write kinds and asynchronous approval."
   },
   "xmind": {
     "path": "doc/Agent开发知识体系.xmind",
@@ -35,13 +35,13 @@
       "12-Factor Agent architecture"
     ],
     "active_branch": "State / Durable Execution",
-    "route_status": "phase_one_project_application_complete"
+    "route_status": "phase_two_project_application_complete"
   },
   "current_position": {
     "mode": "project_application",
     "module": "State / Durable Execution",
-    "focus": "Sellgent phase-one explicit Run State, model/tool result checkpoints, and read-only crash recovery",
-    "scope": "implementation and real SIGKILL recovery verification; write reconciliation and durable approval remain deferred"
+    "focus": "Sellgent explicit Action State, may-have-run UNKNOWN transitions, and deterministic fill reconciliation",
+    "scope": "implementation and real SQLite-lock plus SIGKILL recovery verification; non-fill writes and durable asynchronous approval remain deferred"
   },
   "module_progress": {
     "State / Durable Execution": {
@@ -66,7 +66,7 @@
           "task-set success metrics -> Evaluation"
         ]
       },
-      "knowledge_delivery": "phase_one_implemented_and_runtime_verified",
+      "knowledge_delivery": "phase_two_fill_reconciliation_implemented_and_runtime_verified",
       "taught_claims": [
         "Session History, Run State, Environment State, Model Context, Event, Checkpoint, Audit, and Trace have different authority boundaries.",
         "Conversation resume is not in-flight Run resume, and checkpointing alone does not make side effects safe.",
@@ -76,20 +76,22 @@
         "Completion is blocked while required actions are UNKNOWN or externally unverified.",
         "Phase one can guarantee reuse only for locally committed model and tool results; a provider or read tool that finished before its checkpoint may execute again after recovery.",
         "The active RunStore, not Session History or OperationLog, is authoritative for an interrupted turn; terminal run messages are projected to Session History idempotently.",
-        "Packed model context, route selection, and browser refs are derived or ephemeral and must be rebuilt rather than treated as durable execution state."
+        "Packed model context, route selection, and browser refs are derived or ephemeral and must be rebuilt rather than treated as durable execution state.",
+        "Sellgent now persists one Action per base-browser write with intent_committed, dispatching, unknown, and terminal resolution states.",
+        "UNKNOWN fill recovery requires one action-bound verified audit plus a fresh same-page, unique-target, expected-value match; it never replays the original fill."
       ],
       "targeted_interview_set": "delivered_pending_response",
       "immediate_concept_evidence": "L1_prompted",
       "scenario_evidence": "not_tested",
-      "engineering_evidence": "project_runtime_verified_not_learner_assessed",
+      "engineering_evidence": "phase_two_project_runtime_verified_not_learner_assessed",
       "interview_defense_evidence": "not_tested",
       "xmind_write_status": "not_requested",
       "read_only_xmind_verification": "Run State and Durable Execution branches located; no write performed.",
       "delayed_review_status": "not_started",
       "outstanding_gaps": [
         "Answer the targeted crash-window recovery question if the user wants to complete the learning module.",
-        "Design explicit durable action states for writes, including intent, dispatch, unknown, reconciliation, and verified completion.",
-        "Define restart-safe approval invalidation and live environment reconciliation before enabling write resume.",
+        "Extend deterministic reconciliation beyond base-browser fill to click, batch, choose, and capability writes only where an effect contract is possible.",
+        "Define durable asynchronous approval semantics if approval must survive process boundaries; current recovery discards refs and credentials and never reuses approval.",
         "Add deterministic trace replay when the repository provides that runner."
       ]
     }
@@ -117,9 +119,9 @@
     }
   ],
   "next_actions": [
-    "Design phase two around explicit durable action lifecycle states instead of inferring write progress from messages.",
-    "Add live reconciliation for UNKNOWN browser writes and require fresh approval/page witnesses after restart.",
+    "Extend Action reconciliation one write kind at a time, beginning only where a deterministic live effect contract can be stated.",
+    "Design asynchronous durable approval separately from Action reconciliation; keep credentials and browser refs ephemeral.",
     "Use the phase-one RunStore event stream as the future trace-replay input without making OperationLog the execution cursor."
   ],
-  "handoff_summary": "Sellgent phase one now treats one Kernel.runTurn as one durable Run. SQLite checkpoints the complete model response before dispatch and each complete tool result before the next model step. In real run f83de3d6-f66a-44a8-b079-dfe29ddc349c, SIGKILL occurred after five committed model results and nine committed tool results; /resume claimed generation 2 at round 6, reused all committed results, created no second attempt for rounds 1-5, and completed at round 16. Fresh run f0cc0869-1c17-43ae-b2b0-7ebe0f58ae7b completed after the final transaction-failure and session-lifecycle cleanup. Pending writes, stale refs, and unclassified calls still block after restart by design. XMind remains read-only and unmodified."
+  "handoff_summary": "Sellgent phase two now gives each base-browser write an explicit durable Action. Intent and dispatch boundaries commit before the external result; recovery claims turn unresolved dispatching Actions into UNKNOWN. Base fill can reconcile only from one verified action-bound audit plus a fresh same-page, unique semantic target and expected-value digest match, and never replays the old fill, ref, credential, or approval. In real run 59b6f9fd-a444-4268-9d86-233937d34c96, the page write and audit completed while a SQLite lock prevented TOOL_COMPLETED; after SIGKILL, /resume claimed generation 2, recorded UNKNOWN, reconciled the live value to verified, kept the original fill attempt count at one, and completed the task. Other write kinds still block after restart. Learner assessment remains pending; XMind remains read-only and unmodified."
 }

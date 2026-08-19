@@ -6,7 +6,10 @@ import type {
 import type { LlmClient } from '../../runtime/llm/types.js';
 import type { Session } from '../session/session.js';
 import {
+  durableActionId,
+  durableFactDigest,
   RunCheckpointError,
+  type DurableAction,
   type DurableModelRound,
   type DurableRun,
   type DurableRunStopReason,
@@ -20,7 +23,7 @@ import type {
 } from '../channel/channel.js';
 import type { Perception } from '../perception/perception.js';
 import type { OperationLog } from '../../runtime/logging/operationLog.js';
-import type { Gate } from '../gate/gate.js';
+import type { Gate, WriteRecoveryIntent } from '../gate/gate.js';
 import { isAbortError } from '../../runtime/interrupt.js';
 import { PAGE_CAPABILITY_REGISTRY } from './tools.js';
 import {
@@ -248,12 +251,41 @@ export class Kernel {
       evidence,
       captureRouteArrival: Boolean(this.deps.memory?.offerRoute),
       ui: this.deps.ui,
-      record: (parsed, outcome, rawInstruction, knowledgeUsed) => (
-        this.operationRecorder.record(parsed, outcome, rawInstruction, knowledgeUsed)
+      record: (parsed, outcome, rawInstruction, knowledgeUsed, action) => (
+        this.operationRecorder.record(
+          parsed,
+          outcome,
+          rawInstruction,
+          knowledgeUsed,
+          action,
+        )
       ),
       lifecycle: {
         started: async (call, round) => {
           await this.deps.runStore.markToolStarted(claim, round, call);
+        },
+        actionPrepared: async (call, round, intent) => {
+          await this.deps.runStore.prepareAction(claim, {
+            round,
+            toolCallId: call.id,
+            verb: intent.verb,
+            purpose: durableActionPurpose(intent),
+            pageDigest: durableFactDigest(intent.pageDigest),
+            ...(intent.target ? { target: { ...intent.target } } : {}),
+            reconciliation:
+              intent.verb === 'fill'
+              && intent.target
+              && intent.expectedValue !== undefined
+                ? {
+                    kind: 'fill_value',
+                    expectedValueDigest: durableFactDigest(intent.expectedValue),
+                  }
+                : { kind: 'unsupported' },
+          });
+          return durableActionId(claim.runId, round, call.id);
+        },
+        actionDispatching: async (actionId) => {
+          await this.deps.runStore.markActionDispatching(claim, actionId);
         },
         completed: async (call, round, result) => {
           await this.deps.runStore.commitToolResult(
@@ -388,6 +420,7 @@ export class Kernel {
             checkpoint,
             resolution.active,
             trajectory,
+            signal,
           );
           current = recoveredTools.run;
           disclosedCapabilities = resolution.active;
@@ -468,11 +501,86 @@ export class Kernel {
     checkpoint: DurableModelRound,
     currentCapabilities: ActiveCapabilitySet,
     trajectory: Trajectory,
+    signal?: AbortSignal,
   ): Promise<{ run: DurableRun; blocked: boolean }> {
     const pending = checkpoint.response.toolCalls.filter(
       (call) => !checkpoint.toolResults[call.id],
     );
-    const decisions = pending.map((call) => ({
+    let current = run;
+    for (const call of pending) {
+      const action = actionForTool(current, checkpoint.round, call.id);
+      if (!action) continue;
+
+      if (action.status === 'intent_committed') {
+        current = await this.deps.runStore.commitToolResult(
+          claim,
+          checkpoint.round,
+          call.id,
+          {
+            content:
+              'The interrupted write did not enter dispatch and was not executed. '
+              + 'Its old browser reference and approval were discarded; inspect the live page and replan.',
+            synthetic: true,
+            trajectory: cloneTrajectory(trajectory),
+            action: {
+              actionId: action.id,
+              status: 'cancelled',
+              auditRecorded: false,
+              summary: 'The interrupted write was cancelled before dispatch.',
+            },
+          },
+        );
+        continue;
+      }
+
+      if (action.status !== 'unknown') {
+        const summary = 'The interrupted write has an inconsistent durable action state and requires recovery.';
+        this.deps.ui.onNotice(summary, 'warning');
+        const blocked = await this.deps.runStore.prepareTerminal(
+          claim,
+          { stopReason: 'blocked', summary },
+          'This interrupted write could not be reconciled safely.',
+        );
+        return { run: blocked, blocked: true };
+      }
+
+      const audit = await this.operationRecorder.verifiedActionAudit(run.id, action.id);
+      const reconciliation = audit.ok
+        ? await this.browserExecutor.reconcileAction(action, signal)
+        : { status: 'recovery_required' as const, content: audit.reason };
+      if (reconciliation.status === 'verified') {
+        trajectory.steps.push(action.purpose);
+        trajectory.writes++;
+      }
+      current = await this.deps.runStore.commitToolResult(
+        claim,
+        checkpoint.round,
+        call.id,
+        {
+          content: reconciliation.content,
+          synthetic: true,
+          trajectory: cloneTrajectory(trajectory),
+          action: {
+            actionId: action.id,
+            status: reconciliation.status,
+            auditRecorded: audit.ok,
+            summary: reconciliation.content,
+          },
+        },
+      );
+      if (reconciliation.status === 'recovery_required') {
+        this.deps.ui.onNotice(reconciliation.content, 'warning');
+        return { run: current, blocked: true };
+      }
+    }
+
+    const refreshed = modelRound(current, checkpoint.round);
+    const stillPending = refreshed.response.toolCalls.filter(
+      (call) => !refreshed.toolResults[call.id],
+    );
+    if (stillPending.length === 0) return { run: current, blocked: false };
+
+    const decisions = stillPending.map((call) => ({
       call,
       decision: decideToolRecovery(
         call,
@@ -495,7 +603,6 @@ export class Kernel {
       return { run: blocked, blocked: true };
     }
 
-    let current = run;
     for (const { call, decision } of decisions) {
       if (decision.kind !== 'complete') continue;
       await this.deps.runStore.markToolStarted(claim, checkpoint.round, call);
@@ -619,6 +726,27 @@ export class Kernel {
 
 function claimFor(run: DurableRun): RunClaim {
   return { runId: run.id, generation: run.generation };
+}
+
+function actionForTool(
+  run: DurableRun,
+  round: number,
+  toolCallId: string,
+): DurableAction | undefined {
+  return Object.values(run.actions).find((action) => (
+    action.round === round && action.toolCallId === toolCallId
+  ));
+}
+
+function durableActionPurpose(intent: WriteRecoveryIntent): string {
+  const target = intent.target;
+  if (!target) return `${intent.verb} browser target`;
+  const identity = [target.role || 'element', target.name ? `"${target.name}"` : '']
+    .filter(Boolean)
+    .join(' ');
+  return target.column
+    ? `${intent.verb} ${identity} in column "${target.column}"`
+    : `${intent.verb} ${identity}`;
 }
 
 function cloneTrajectory(trajectory: Trajectory): Trajectory {

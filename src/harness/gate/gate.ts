@@ -16,6 +16,7 @@ import { RefWitness } from './refFreshness.js';
 import {
   requestBatchWrite,
   requestWrite,
+  type WriteLifecycle,
   type WriteFlowDeps,
 } from './writeFlow.js';
 import {
@@ -26,6 +27,7 @@ import {
 } from './compositeFlow.js';
 
 export type { ChooseSpec } from './compositeFlow.js';
+export type { WriteLifecycle, WriteRecoveryIntent } from './writeFlow.js';
 
 export interface GateDeps {
   channel: Channel;
@@ -118,8 +120,9 @@ export class Gate {
     command: readonly string[],
     purpose: string | undefined,
     signal?: AbortSignal,
+    lifecycle?: WriteLifecycle,
   ): Promise<VerifiedChannelOutcome> {
-    return requestWrite(this.writeFlow, command, purpose, signal);
+    return requestWrite(this.writeFlow, command, purpose, signal, lifecycle);
   }
 
   async requestChoose(

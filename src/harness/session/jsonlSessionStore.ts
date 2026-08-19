@@ -6,14 +6,18 @@ import { DatabaseSync } from 'node:sqlite';
 import type { ChatCompletionMessageParam } from 'openai/resources/chat/completions';
 import { debugLog } from '../../runtime/logging/debug.js';
 import {
+  durableActionId,
   RunCheckpointError,
   type CommitToolResultInput,
   type CreateRunInput,
+  type DurableAction,
+  type DurableActionStatus,
   type DurableModelRound,
   type DurableRun,
   type DurableRunMeta,
   type DurableRunStatus,
   type PendingRunTerminal,
+  type PrepareActionInput,
   type RunCapabilityBinding,
   type RunClaim,
   type RunStore,
@@ -350,6 +354,7 @@ export class SqliteRunStore implements RunStore {
       modelAttempts: {},
       toolAttempts: {},
       rounds: [],
+      actions: {},
       trajectory: { steps: [], writes: 0, knowledgeUsed: [] },
       lastEventSeq: 1,
       createdAt: now,
@@ -429,11 +434,30 @@ export class SqliteRunStore implements RunStore {
       if (!row) return;
       const run = parseRun(row.state_json);
       run.generation++;
-      const payload = { generation: run.generation };
+      const unknownActionIds: string[] = [];
+      const now = new Date().toISOString();
+      for (const action of Object.values(run.actions)) {
+        if (action.status !== 'dispatching' || hasToolResult(run, action)) continue;
+        action.status = 'unknown';
+        action.updatedAt = now;
+        unknownActionIds.push(action.id);
+      }
+      const payload = {
+        generation: run.generation,
+        ...(unknownActionIds.length > 0 ? { unknownActionIds } : {}),
+      };
       claimed = this.writeMutation(run, 'RECOVERY_CLAIMED', payload);
     });
-    if (claimed) logCheckpoint(claimed, 'RECOVERY_CLAIMED', {});
-    return claimed ? cloneRun(claimed) : null;
+    const committed = claimed as DurableRun | null;
+    if (committed) {
+      const unknownActionIds = Object.values(committed.actions)
+        .filter((action) => action.status === 'unknown')
+        .map((action) => action.id);
+      logCheckpoint(committed, 'RECOVERY_CLAIMED', {
+        ...(unknownActionIds.length > 0 ? { unknownActionIds } : {}),
+      });
+    }
+    return committed ? cloneRun(committed) : null;
   }
 
   async recordRecoveryObservation(
@@ -528,6 +552,62 @@ export class SqliteRunStore implements RunStore {
     });
   }
 
+  async prepareAction(
+    claim: RunClaim,
+    input: PrepareActionInput,
+  ): Promise<DurableRun> {
+    return this.mutate(claim, 'ACTION_INTENT_COMMITTED', (run, now) => {
+      const checkpoint = activeModelRound(run, input.round);
+      if (!checkpoint.response.toolCalls.some((call) => call.id === input.toolCallId)) {
+        throw transitionError(run, `action tool call ${input.toolCallId} is not in round ${input.round}`);
+      }
+      const id = durableActionId(run.id, input.round, input.toolCallId);
+      if (run.actions[id] || actionForTool(run, input.round, input.toolCallId)) {
+        throw transitionError(run, `action ${id} is already prepared`);
+      }
+      run.actions[id] = {
+        id,
+        round: input.round,
+        toolCallId: input.toolCallId,
+        verb: input.verb,
+        purpose: input.purpose,
+        status: 'intent_committed',
+        pageDigest: input.pageDigest,
+        ...(input.target ? { target: input.target } : {}),
+        reconciliation: input.reconciliation,
+        preparedAt: now,
+        updatedAt: now,
+      };
+      return {
+        logicalStepId: `action:${input.round}:${input.toolCallId}`,
+        actionId: id,
+        actionStatus: 'intent_committed',
+        eventRound: input.round,
+      };
+    });
+  }
+
+  async markActionDispatching(
+    claim: RunClaim,
+    actionId: string,
+  ): Promise<DurableRun> {
+    return this.mutate(claim, 'ACTION_DISPATCH_STARTED', (run, now) => {
+      const action = run.actions[actionId];
+      if (!action || action.status !== 'intent_committed') {
+        throw transitionError(run, `action ${actionId} cannot start dispatch`);
+      }
+      activeModelRound(run, action.round);
+      action.status = 'dispatching';
+      action.updatedAt = now;
+      return {
+        logicalStepId: `action:${action.round}:${action.toolCallId}`,
+        actionId,
+        actionStatus: 'dispatching',
+        eventRound: action.round,
+      };
+    });
+  }
+
   async commitToolResult(
     claim: RunClaim,
     round: number,
@@ -543,6 +623,28 @@ export class SqliteRunStore implements RunStore {
       if (checkpoint.toolResults[callId]) {
         throw transitionError(run, `tool call ${callId} is already completed`);
       }
+      const action = actionForTool(run, round, callId);
+      if (action && !result.action) {
+        throw transitionError(run, `action ${action.id} requires an explicit result`);
+      }
+      if (!action && result.action) {
+        throw transitionError(run, `tool call ${callId} has no prepared action`);
+      }
+      if (action && result.action) {
+        if (result.action.actionId !== action.id) {
+          throw transitionError(run, `action result ${result.action.actionId} does not match ${action.id}`);
+        }
+        if (!canResolveAction(action.status, result.action.status)) {
+          throw transitionError(
+            run,
+            `action ${action.id} cannot move from ${action.status} to ${result.action.status}`,
+          );
+        }
+        action.status = result.action.status;
+        action.auditRecorded = result.action.auditRecorded;
+        action.resolutionSummary = result.action.summary;
+        action.updatedAt = now;
+      }
       checkpoint.toolResults[callId] = {
         content: result.content,
         completedAt: now,
@@ -552,15 +654,23 @@ export class SqliteRunStore implements RunStore {
       };
       run.trajectory = cloneTrajectory(result.trajectory);
 
-      if (result.stop) {
-        for (const call of calls) {
-          if (checkpoint.toolResults[call.id]) continue;
-          checkpoint.toolResults[call.id] = {
-            content: 'This tool call was not executed because finish ended the run.',
-            completedAt: now,
-            synthetic: true,
-          };
-        }
+      if (result.action?.status === 'recovery_required') {
+        completeSiblingCalls(
+          checkpoint,
+          now,
+          'This tool call was not executed because an earlier write requires recovery.',
+        );
+        run.phase = 'projecting_session';
+        run.pendingTerminal = {
+          stopReason: 'blocked',
+          summary: result.action.summary,
+        };
+      } else if (result.stop) {
+        completeSiblingCalls(
+          checkpoint,
+          now,
+          'This tool call was not executed because finish ended the run.',
+        );
         run.phase = 'projecting_session';
         run.pendingTerminal = {
           stopReason: result.stop.outcome,
@@ -575,6 +685,12 @@ export class SqliteRunStore implements RunStore {
         logicalStepId: `tool:${round}:${callId}`,
         eventRound: round,
         callId,
+        ...(result.action
+          ? {
+              actionId: result.action.actionId,
+              actionStatus: result.action.status,
+            }
+          : {}),
         result,
       };
     });
@@ -595,6 +711,15 @@ export class SqliteRunStore implements RunStore {
           throw transitionError(run, 'pending tool calls require an explicit terminal result');
         }
         for (const call of missing) {
+          const action = actionForTool(run, checkpoint.round, call.id);
+          if (action && !isResolvedAction(action.status)) {
+            action.status = action.status === 'intent_committed'
+              ? 'cancelled'
+              : 'recovery_required';
+            action.auditRecorded = false;
+            action.resolutionSummary = pendingToolContent!;
+            action.updatedAt = now;
+          }
           checkpoint.toolResults[call.id] = {
             content: pendingToolContent!,
             completedAt: now,
@@ -769,7 +894,13 @@ function parseRun(value: unknown): DurableRun {
     || !('rounds' in parsed)
     || !Array.isArray(parsed.rounds)
   ) throw new RunCheckpointError('Run state row has an unsupported shape.');
-  return parsed as DurableRun;
+  const run = parsed as DurableRun;
+  // Phase 1 schema-1 rows predate explicit Action State. The additive field is
+  // normalized here so old active runs remain resumable without a migration.
+  if (!run.actions || typeof run.actions !== 'object' || Array.isArray(run.actions)) {
+    run.actions = {};
+  }
+  return run;
 }
 
 function cloneRun(run: DurableRun): DurableRun {
@@ -789,6 +920,52 @@ function activeModelRound(run: DurableRun, round: number): DurableModelRound {
   const checkpoint = run.rounds.find((candidate) => candidate.round === round);
   if (!checkpoint) throw transitionError(run, `round ${round} has no model checkpoint`);
   return checkpoint;
+}
+
+function actionForTool(
+  run: DurableRun,
+  round: number,
+  toolCallId: string,
+): DurableAction | undefined {
+  return Object.values(run.actions).find(
+    (action) => action.round === round && action.toolCallId === toolCallId,
+  );
+}
+
+function hasToolResult(run: DurableRun, action: DurableAction): boolean {
+  return Boolean(
+    run.rounds.find((round) => round.round === action.round)?.toolResults[action.toolCallId],
+  );
+}
+
+function canResolveAction(
+  from: DurableActionStatus,
+  to: Extract<DurableActionStatus, 'verified' | 'failed' | 'cancelled' | 'recovery_required'>,
+): boolean {
+  if (from === 'intent_committed') return to === 'cancelled' || to === 'recovery_required';
+  return (from === 'dispatching' || from === 'unknown') && isResolvedAction(to);
+}
+
+function isResolvedAction(status: DurableActionStatus): boolean {
+  return status === 'verified'
+    || status === 'failed'
+    || status === 'cancelled'
+    || status === 'recovery_required';
+}
+
+function completeSiblingCalls(
+  checkpoint: DurableModelRound,
+  now: string,
+  content: string,
+): void {
+  for (const call of checkpoint.response.toolCalls) {
+    if (checkpoint.toolResults[call.id]) continue;
+    checkpoint.toolResults[call.id] = {
+      content,
+      completedAt: now,
+      synthetic: true,
+    };
+  }
 }
 
 function toolStepKey(round: number, callId: string): string {
@@ -844,6 +1021,9 @@ function logCheckpoint(
     generation: run.generation,
     ...('logicalStepId' in payload ? { logicalStepId: payload.logicalStepId } : {}),
     ...('attempt' in payload ? { attempt: payload.attempt } : {}),
+    ...('actionId' in payload ? { actionId: payload.actionId } : {}),
+    ...('actionStatus' in payload ? { actionStatus: payload.actionStatus } : {}),
+    ...('unknownActionIds' in payload ? { unknownActionIds: payload.unknownActionIds } : {}),
   })}`);
 }
 

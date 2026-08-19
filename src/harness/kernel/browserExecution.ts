@@ -5,10 +5,19 @@ import type {
   VerifiedChannelOutcome,
 } from '../channel/channel.js';
 import { classify } from '../channel/verbs.js';
-import { type ChooseSpec, type Gate } from '../gate/gate.js';
+import {
+  type ChooseSpec,
+  type Gate,
+  type WriteLifecycle,
+} from '../gate/gate.js';
 import { renderVerdict } from '../gate/judge.js';
 import { annotateColumns, resolveColumns } from '../perception/columnLabels.js';
 import type { Perception } from '../perception/perception.js';
+import {
+  durableFactDigest,
+  type DurableAction,
+  type DurableTargetIdentity,
+} from '../session/sessionStore.js';
 import {
   compareAnchor,
   isScroll,
@@ -77,6 +86,11 @@ export interface BrowserChooseResult {
   arrival?: { snapshot: string; url: string };
   writes: number;
 }
+
+/** UNKNOWN action 在新鲜页面事实上的确定性收敛结果。 */
+export type ActionReconciliationResult =
+  | { status: 'verified'; content: string }
+  | { status: 'recovery_required'; content: string };
 
 /**
  * 将浏览器类 tool call 适配到 Channel/Gate，并补充进度、计时、列标签、scroll 效果和到达页证据。
@@ -151,6 +165,59 @@ export class BrowserExecutor {
   }
 
   /**
+   * 用新页面上唯一的语义目标和实时值对账 UNKNOWN fill。
+   *
+   * @param action - 已恢复为 UNKNOWN 且不含旧 ref/明文值的 durable action。
+   * @param signal - 取消新鲜页面观察的信号。
+   * @returns 只有页面、目标和值摘要全部匹配才是 verified，其余均需人工恢复。
+   * @remarks 该方法只执行 probe，绝不重放 action 中的浏览器写入。
+   */
+  async reconcileAction(
+    action: DurableAction,
+    signal?: AbortSignal,
+  ): Promise<ActionReconciliationResult> {
+    if (action.status !== 'unknown') {
+      return recoveryRequired('The interrupted write is not in the UNKNOWN state.');
+    }
+    if (action.reconciliation.kind !== 'fill_value' || !action.target) {
+      return recoveryRequired('This interrupted write has no automatic reconciliation contract.');
+    }
+
+    const url = await this.deps.perception.currentUrl(signal);
+    if (!url || durableFactDigest(url) !== action.pageDigest) {
+      return recoveryRequired('The live page no longer matches the page where the write was dispatched.');
+    }
+
+    const refs = action.target.column === undefined
+      ? await this.deps.perception.refMap(signal)
+      : await this.deps.perception.refMapWithColumns(signal);
+    const matches = [...refs.entries()].filter(([, identity]) => (
+      sameDurableIdentity(action.target!, identity)
+    ));
+    if (matches.length !== 1) {
+      return recoveryRequired(
+        matches.length === 0
+          ? 'The write target is no longer present on the live page.'
+          : 'The write target is ambiguous on the live page.',
+      );
+    }
+
+    const [ref] = matches[0]!;
+    const observed = await this.deps.perception.value(`@${ref}`, signal);
+    if (observed.exitCode !== 0) {
+      return recoveryRequired('The live value of the write target could not be read.');
+    }
+    if (durableFactDigest(observed.text) !== action.reconciliation.expectedValueDigest) {
+      return recoveryRequired('The live value does not match the effect expected from the interrupted write.');
+    }
+
+    return {
+      status: 'verified',
+      content: 'Recovered write verified from the live page; the interrupted fill was not replayed.',
+    };
+  }
+
+  /**
    * 执行单条浏览器命令。读取直接进入 Channel；被识别为写入的拒绝结果才升级到 Gate。
    * snapshot 会刷新 ref witness，写入前可选捕获 route 到达页，返回值保留实际写入次数。
    */
@@ -161,6 +228,7 @@ export class BrowserExecutor {
     turnRunId: string,
     round: number,
     signal?: AbortSignal,
+    writeLifecycle?: WriteLifecycle,
   ): Promise<BrowserCommandResult> {
     this.deps.ui.onProgress(purpose, command);
 
@@ -195,8 +263,8 @@ export class BrowserExecutor {
     let writes = 0;
     if (outcome.kind === 'refused' && outcome.reason === 'write_needs_approval') {
       if (captureArrival) arrival = await this.captureArrival(signal);
-      writes = 1;
-      outcome = await this.deps.gate.requestWrite(command, purpose, signal);
+      outcome = await this.deps.gate.requestWrite(command, purpose, signal, writeLifecycle);
+      writes = outcome.kind === 'ran' ? 1 : 0;
     }
 
     const verdict = outcome.kind === 'ran' && 'verdict' in outcome
@@ -325,6 +393,19 @@ export class BrowserExecutor {
       ...(arrival ? { arrival } : {}),
     };
   }
+}
+
+function sameDurableIdentity(
+  expected: DurableTargetIdentity,
+  observed: DurableTargetIdentity,
+): boolean {
+  return expected.role === observed.role
+    && expected.name === observed.name
+    && (expected.column === undefined || expected.column === observed.column);
+}
+
+function recoveryRequired(content: string): ActionReconciliationResult {
+  return { status: 'recovery_required', content };
 }
 
 export function isSnapshot(command: readonly string[]): boolean {
