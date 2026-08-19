@@ -1,12 +1,12 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-08-19T21:55:01+08:00",
+  "updated_at": "2026-08-19T23:37:53+08:00",
   "workspace": "/Users/Zhuanz/Documents/Project/sellgent",
   "working_contract": {
     "language": "zh-CN",
     "xmind_access": "read_only",
-    "project_status": "phase_three_two_reconciliation_audit_fencing_implemented_and_runtime_verified",
-    "current_task": "Sellgent now fences reconciliation audit projection with the current Run generation across concurrent recovery processes; prepare the next write-specific effect contract or durable asynchronous approval boundary."
+    "project_status": "phase_four_deterministic_browser_effect_reconciliation_implemented_and_runtime_verified",
+    "current_task": "Sellgent now reconciles deterministic base-browser value, checked, expanded, and URL effects without replay; prepare the durable asynchronous approval or task completion boundary."
   },
   "xmind": {
     "path": "doc/Agent开发知识体系.xmind",
@@ -35,13 +35,13 @@
       "12-Factor Agent architecture"
     ],
     "active_branch": "State / Durable Execution",
-    "route_status": "phase_three_two_project_application_complete"
+    "route_status": "phase_four_project_application_complete"
   },
   "current_position": {
     "mode": "project_application",
     "module": "State / Durable Execution",
-    "focus": "Sellgent cross-process Run generation fencing for UNKNOWN fill reconciliation audit projection",
-    "scope": "implementation and real two-process competing resume verification; non-fill writes, distributed coordination, and durable asynchronous approval remain deferred"
+    "focus": "Sellgent deterministic browser effect contracts and read-only UNKNOWN Action reconciliation",
+    "scope": "implementation and real crash recovery for fill, clear, native single select, check, uncheck, expanded click, and exact-href navigation; generic business side effects, batch, choose, capability writes, distributed coordination, and durable asynchronous approval remain deferred"
   },
   "module_progress": {
     "State / Durable Execution": {
@@ -66,7 +66,7 @@
           "task-set success metrics -> Evaluation"
         ]
       },
-      "knowledge_delivery": "phase_three_two_reconciliation_audit_fencing_implemented_and_runtime_verified",
+      "knowledge_delivery": "phase_four_deterministic_browser_effect_reconciliation_implemented_and_runtime_verified",
       "taught_claims": [
         "Session History, Run State, Environment State, Model Context, Event, Checkpoint, Audit, and Trace have different authority boundaries.",
         "Conversation resume is not in-flight Run resume, and checkpointing alone does not make side effects safe.",
@@ -78,19 +78,25 @@
         "The active RunStore, not Session History or OperationLog, is authoritative for an interrupted turn; terminal run messages are projected to Session History idempotently.",
         "Packed model context, route selection, and browser refs are derived or ephemeral and must be rebuilt rather than treated as durable execution state.",
         "Sellgent now persists one Action per base-browser write with intent_committed, dispatching, unknown, and terminal resolution states.",
-        "UNKNOWN fill recovery requires a fresh same-page, unique-target, expected-value match and never replays the original fill.",
+        "UNKNOWN control recovery requires fresh expected-after state on the dispatch page and never replays the original browser write.",
         "When the original execution audit is absent, a live expected-after match proves only that the effect exists; execution attribution remains unknown.",
         "A distinct action_reconciliation audit with a stable event ID closes that evidence gap without masquerading as an execution record.",
         "An unavailable reconciliation audit sink leaves the Action UNKNOWN so a later resume can retry evidence projection without replaying the write.",
         "A generation check that protects only RunStore mutations does not fence an earlier external audit append.",
         "Stable event IDs solve crash retry convergence, while a claim fence prevents concurrent stale owners from producing new evidence.",
         "Sellgent now holds a SQLite write transaction across reconciliation audit recheck, append, and readback.",
-        "ActionAudit requires a branded FencedRunClaim, making an ordinary unfenced audit append unavailable through its typed API."
+        "ActionAudit requires a branded FencedRunClaim, making an ordinary unfenced audit append unavailable through its typed API.",
+        "Value contracts now persist both expected-before and expected-after digests for fill, clear, and native single select; expected-before proves only that the write did not land and never authorizes replay.",
+        "Check and uncheck use explicit checked-state contracts and reject indeterminate or unreadable controls from automatic reconciliation.",
+        "A click becomes reconcilable only when a unique semantic target exposes a boolean aria-expanded transition, or a same-tab HTTP(S) link has one deterministic destination URL.",
+        "Navigation recovery compares before and after URL digests before attempting any target lookup, because the source link is expected to disappear after navigation.",
+        "Page, semantic target, current state, and href are re-read after approval and before the dispatch checkpoint; any drift cancels the Action with zero writes.",
+        "Generic clicks and unverifiable business events remain explicit unsupported contracts rather than inheriting safety from nearby state."
       ],
       "targeted_interview_set": "delivered_pending_response",
       "immediate_concept_evidence": "L1_prompted",
       "scenario_evidence": "not_tested",
-      "engineering_evidence": "phase_three_two_project_runtime_verified_not_learner_assessed",
+      "engineering_evidence": "phase_four_project_runtime_verified_not_learner_assessed",
       "interview_defense_evidence": "not_tested",
       "xmind_write_status": "not_requested",
       "read_only_xmind_verification": "Run State and Durable Execution branches located; no write performed.",
@@ -99,8 +105,10 @@
         "Answer the targeted crash-window recovery question if the user wants to complete the learning module.",
         "Apply equivalent fencing where future recovery paths create other external projections or side effects.",
         "Replace the local SQLite fencing assumption if execution is distributed across hosts or storage authorities.",
-        "Extend deterministic reconciliation beyond base-browser fill to click, batch, choose, and capability writes only where an effect contract is possible.",
+        "Extend deterministic reconciliation to batch, choose, and capability writes only where each underlying effect has an independent contract and Action identity.",
+        "Require business idempotency keys, platform event IDs, or human reconciliation for publish, send, pay, and other non-repeatable business events.",
         "Define durable asynchronous approval semantics if approval must survive process boundaries; current recovery discards refs and credentials and never reuses approval.",
+        "Add a task-level Completion Gate plus no-progress and livelock detection after all required Actions have explicit terminal semantics.",
         "Add deterministic trace replay when the repository provides that runner."
       ]
     }
@@ -128,10 +136,11 @@
     }
   ],
   "next_actions": [
-    "Extend Action reconciliation one write kind at a time, beginning only where a deterministic live effect contract can be stated.",
+    "Extend Action reconciliation beyond base-browser single writes only where every effect has a deterministic independent contract.",
     "Design any additional recovery projection to require FencedRunClaim rather than a raw generation check.",
     "Design asynchronous durable approval separately from Action reconciliation; keep credentials and browser refs ephemeral.",
+    "Define task-level Completion Gate and no-progress semantics before claiming full Durable Execution.",
     "Use the phase-one RunStore event stream as the future trace-replay input without making OperationLog the execution cursor."
   ],
-  "handoff_summary": "Sellgent phase 3.2 now fences reconciliation audit projection with the current Run generation. RunStore.withClaimFence holds a SQLite write transaction while ActionAudit rechecks, appends, and reads back a stable audit event; ActionAudit accepts only the branded FencedRunClaim for this write. The baseline proved that generation 2 could append an audit after generation 3 had claimed the Run. In real post-change run b4f04e37-917e-42be-aabc-833744f97372, recovery process A held generation 2 and was paused before audit inspection, process B claimed generation 3, wrote the only reconciliation audit with fence generation 3, verified the Action, kept the original fill tool attempt at one, and completed the Run. When A resumed, its stale claim failed before a second audit read or append. Non-fill contracts, distributed coordination, and durable asynchronous approval remain deferred. Learner assessment remains pending; XMind remains read-only and unmodified."
+  "handoff_summary": "Sellgent phase 4 now gives deterministic base-browser writes explicit effect contracts while preserving the phase 3.2 fenced reconciliation audit boundary. Value actions cover fill, clear, and native single select with before/after digests; checked actions cover check and uncheck; click is automatic only for a unique aria-expanded toggle or a deterministic same-tab HTTP(S) href. Recovery remains read-only and never replays UNKNOWN actions. Real crash runs 66c144bd-7f50-46f5-a7e5-d868fa4de05c and dcc38718-74fb-47b4-893c-46b70b13593d recovered expanded and navigation effects at generation 2 with the original write tool attempt still one and one fenced reconciliation audit each. Normal href navigation was independently URL-verified, generic click stayed unsupported, and run a1d5d4c0-3307-46b9-bdef-1dcd055b37ee cancelled when href changed after approval and before dispatch. Batch, choose, capability writes, business-event idempotency, durable asynchronous approval, Completion Gate, livelock detection, and distributed coordination remain deferred. Learner assessment remains pending; XMind remains read-only and unmodified."
 }
