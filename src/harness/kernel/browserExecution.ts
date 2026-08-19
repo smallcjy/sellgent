@@ -13,6 +13,7 @@ import {
 import { renderVerdict } from '../gate/judge.js';
 import { annotateColumns, resolveColumns } from '../perception/columnLabels.js';
 import type { Perception } from '../perception/perception.js';
+import type { DurableAction } from '../session/sessionStore.js';
 import {
   compareAnchor,
   isScroll,
@@ -63,6 +64,11 @@ export interface BrowserCommandResult {
   scrollEffect?: ScrollEffect;
   arrival?: { snapshot: string; url: string };
   writes: number;
+}
+
+export interface AuthorizedBrowserCommandResult extends BrowserCommandResult {
+  /** 旧 ref 已替换后的实际审计命令；解析失败时为语义目标占位。 */
+  command: string[];
 }
 
 export interface BrowserBatchResult {
@@ -222,6 +228,54 @@ export class BrowserExecutor {
       outcome,
       writes,
       ...(scrollEffect ? { scrollEffect } : {}),
+      ...(arrival ? { arrival } : {}),
+    };
+  }
+
+  /** 从 authorized checkpoint 执行单条写入，不再经过模型调用或用户确认。 */
+  async executeAuthorized(
+    action: DurableAction,
+    originalCommand: string[],
+    purpose: string,
+    captureArrival: boolean,
+    turnRunId: string,
+    round: number,
+    signal?: AbortSignal,
+    lifecycle?: Pick<WriteLifecycle, 'dispatchStarted'>,
+  ): Promise<AuthorizedBrowserCommandResult> {
+    const target = action.target
+      ? `${action.target.role}:${action.target.name || '(unnamed)'}`
+      : '(unresolved target)';
+    this.deps.ui.onProgress(purpose, [action.verb, target, ...originalCommand.slice(2)]);
+    const arrival = captureArrival ? await this.captureArrival(signal) : undefined;
+    const browserStarted = Date.now();
+    const executed = await this.deps.gate.requestAuthorizedWrite(
+      action,
+      originalCommand,
+      purpose,
+      signal,
+      lifecycle,
+    );
+    const freshTarget = executed.command[1];
+    if (freshTarget && /^@?e\d+$/.test(freshTarget.trim())) {
+      this.lastRef = freshTarget.trim();
+    }
+    const writes = executed.outcome.kind === 'ran' ? 1 : 0;
+    const verdict = executed.outcome.kind === 'ran' ? executed.outcome.verdict : undefined;
+    const ok = executed.outcome.kind === 'ran' && verdict?.ok === true;
+    this.deps.ui.onProgressDone?.(ok);
+    this.deps.recordTiming({
+      turnRunId,
+      stage: 'browser',
+      round,
+      durationMs: Date.now() - browserStarted,
+      status: ok ? 'ok' : 'error',
+      parallel: false,
+    });
+    return {
+      command: executed.command,
+      outcome: executed.outcome,
+      writes,
       ...(arrival ? { arrival } : {}),
     };
   }

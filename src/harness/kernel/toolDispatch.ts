@@ -6,6 +6,7 @@ import type {
   PreparedWriteAction,
   WriteRecoveryIntent,
 } from '../gate/gate.js';
+import type { ApprovalReference } from '../gate/credential.js';
 import {
   capabilityForTool,
   type ActiveCapabilitySet,
@@ -14,10 +15,15 @@ import {
 import type { EvidencePack } from '../memory/retrieval/evidencePack.js';
 import type {
   CommitActionResult,
+  DurableAction,
   DurableTrajectory,
   RunCapabilityBinding,
 } from '../session/sessionStore.js';
-import { BrowserExecutor, renderResult } from './browserExecution.js';
+import {
+  BrowserExecutor,
+  renderResult,
+  type BrowserCommandResult,
+} from './browserExecution.js';
 import type { CapabilityExecutor } from './capabilityExecution.js';
 import type { EvidenceLifecycle } from './evidenceLifecycle.js';
 import type { KnowledgeToolExecutor } from './knowledgeExecution.js';
@@ -56,7 +62,7 @@ type ToolLifecycle = {
     round: number,
     intent: WriteRecoveryIntent,
   ): Promise<PreparedWriteAction>;
-  actionAuthorized(actionId: string, requestId: string): Promise<void>;
+  actionAuthorized(actionId: string, requestId: string): Promise<ApprovalReference>;
   actionDispatching(actionId: string): Promise<void>;
   completed(call: ToolCall, round: number, result: ToolCheckpointResult): Promise<void>;
 };
@@ -293,7 +299,7 @@ export class ToolDispatcher {
             if (!preparedAction?.requestId) {
               throw new Error('A human-approved browser write has no durable approval request.');
             }
-            await this.deps.lifecycle.actionAuthorized(
+            return this.deps.lifecycle.actionAuthorized(
               preparedAction.actionId,
               preparedAction.requestId,
             );
@@ -306,44 +312,125 @@ export class ToolDispatcher {
           },
         },
       );
-      trajectory.writes += executed.writes;
-      applyArrival(trajectory, executed.arrival);
-      this.deps.capabilityManager.observe(parsed.command, executed.outcome);
-      const verdict = verificationOf(executed.outcome);
-      const auditRecorded = await this.deps.record(
-        parsed,
-        executed.outcome,
+      const stop = await this.completeBrowserCommand({
+        call,
+        round,
+        command: parsed.command,
+        purpose: parsed.purpose,
+        executed,
+        trajectory,
         instruction,
-        trajectory.knowledgeUsed,
-        preparedAction ? { runId, actionId: preparedAction.actionId } : undefined,
-      );
-      const action = preparedAction
-        ? actionResult(preparedAction.actionId, executed.outcome, verdict, auditRecorded)
-        : undefined;
-      await this.complete(call, round, {
-        content: action?.status === 'recovery_required'
-          ? action.summary
-          : executed.outcome.kind === 'refused'
-            ? executed.outcome.message
-            : [
-                renderResult(executed.outcome.result),
-                verdict ? renderVerdict(verdict) : '',
-                executed.scrollEffect ? renderScrollEffect(executed.scrollEffect) : '',
-              ].filter(Boolean).join('\n\n'),
-        ...(action ? { action } : {}),
+        runId,
+        ...(preparedAction ? { actionId: preparedAction.actionId } : {}),
       });
-      if (action?.status === 'recovery_required') {
-        this.deps.ui.onNotice(action.summary, 'warning');
-        return { kind: 'stop', outcome: 'blocked', summary: action.summary };
-      }
-      if (verdict?.ok === false && verdict.failure === 'intent') {
-        this.deps.ui.onNotice(
-          `The page did not end up as approved: ${verdict.observed}.`,
-          'warning',
-        );
-      }
+      if (stop) return stop;
     }
     return { kind: 'continue' };
+  }
+
+  /** 恢复已授权、未 dispatch 的浏览器 Action；不会增加逻辑 tool attempt。 */
+  async resumeAuthorizedBrowserAction(
+    call: ToolCall,
+    action: DurableAction,
+    trajectory: Trajectory,
+    instruction: string,
+    runId: string,
+    round: number,
+    signal?: AbortSignal,
+  ): Promise<DispatchResult> {
+    const parsed = parseBrowserCall(call.rawArguments);
+    if (!parsed.ok) {
+      await this.complete(call, round, {
+        content: parsed.message,
+        synthetic: true,
+        action: {
+          actionId: action.id,
+          status: 'cancelled',
+          auditRecorded: false,
+          summary: 'The authorized write payload could not be reconstructed.',
+        },
+      });
+      return { kind: 'continue' };
+    }
+
+    trajectory.steps.push(parsed.purpose);
+    const executed = await this.deps.browser.executeAuthorized(
+      action,
+      parsed.command,
+      parsed.purpose,
+      this.deps.captureRouteArrival,
+      runId,
+      round,
+      signal,
+      {
+        dispatchStarted: () => this.deps.lifecycle.actionDispatching(action.id),
+      },
+    );
+    const stop = await this.completeBrowserCommand({
+      call,
+      round,
+      command: executed.command,
+      purpose: parsed.purpose,
+      executed,
+      trajectory,
+      instruction,
+      runId,
+      actionId: action.id,
+    });
+    return stop ?? { kind: 'continue' };
+  }
+
+  /** 统一普通执行和 authorized 恢复的审计、Action 收敛与工具结果提交。 */
+  private async completeBrowserCommand(input: {
+    call: ToolCall;
+    round: number;
+    command: string[];
+    purpose: string;
+    executed: BrowserCommandResult;
+    trajectory: Trajectory;
+    instruction: string;
+    runId: string;
+    actionId?: string;
+  }): Promise<Extract<DispatchResult, { kind: 'stop' }> | undefined> {
+    input.trajectory.writes += input.executed.writes;
+    applyArrival(input.trajectory, input.executed.arrival);
+    this.deps.capabilityManager.observe(input.command, input.executed.outcome);
+    const verdict = verificationOf(input.executed.outcome);
+    const auditRecorded = await this.deps.record(
+      { command: input.command, purpose: input.purpose },
+      input.executed.outcome,
+      input.instruction,
+      input.trajectory.knowledgeUsed,
+      input.actionId ? { runId: input.runId, actionId: input.actionId } : undefined,
+    );
+    const action = input.actionId
+      ? actionResult(input.actionId, input.executed.outcome, verdict, auditRecorded)
+      : undefined;
+    await this.complete(input.call, input.round, {
+      content: action?.status === 'recovery_required'
+        ? action.summary
+        : input.executed.outcome.kind === 'refused'
+          ? input.executed.outcome.message
+          : [
+              renderResult(input.executed.outcome.result),
+              verdict ? renderVerdict(verdict) : '',
+              input.executed.scrollEffect
+                ? renderScrollEffect(input.executed.scrollEffect)
+                : '',
+            ].filter(Boolean).join('\n\n'),
+      ...(action ? { action } : {}),
+    });
+    if (action?.status === 'recovery_required') {
+      this.deps.ui.onNotice(action.summary, 'warning');
+      return { kind: 'stop', outcome: 'blocked', summary: action.summary };
+    }
+    if (verdict?.ok === false && verdict.failure === 'intent') {
+      this.deps.ui.onNotice(
+        `The page did not end up as approved: ${verdict.observed}.`,
+        'warning',
+      );
+    }
+    return undefined;
   }
 
   private async complete(

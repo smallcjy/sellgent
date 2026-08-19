@@ -72,6 +72,9 @@ export class OperationRecorder {
                       ...(audit.sensitivityReason
                         ? { sensitivityReason: audit.sensitivityReason }
                         : {}),
+                      ...(audit.approvalReference
+                        ? { reference: { ...audit.approvalReference } }
+                        : {}),
                     },
                   }
                 : { decision: 'auto_approve' as const }),

@@ -1,13 +1,19 @@
 import type { Channel, Verdict, VerifiedChannelOutcome } from '../channel/channel.js';
 import type { Perception, RefIdentity } from '../perception/perception.js';
 import type { PermissionLevel } from '../../runtime/config/config.js';
+import { durableFactDigest } from '../durable/effectContract.js';
 import {
   approvalPayloadDigest,
   approvalPresentationDigest,
   type ActionAuthorizationPlan,
   type ApprovalPresentation,
 } from '../approval/contract.js';
-import type { ApprovalCredential, ApprovalMode, CredentialRequest } from './credential.js';
+import type {
+  ApprovalCredential,
+  ApprovalMode,
+  ApprovalReference,
+  CredentialRequest,
+} from './credential.js';
 import {
   askBatchConfirmation,
   askConfirmation,
@@ -26,6 +32,7 @@ import { checkRefFreshness, RefWitness, VALUE_WRITING_VERBS } from './refFreshne
 import {
   classifySensitivity,
   type SensitivityReason,
+  type WriteSensitivity,
 } from './sensitivity.js';
 import {
   captureWriteEffect,
@@ -78,8 +85,24 @@ export type PreparedWriteAction = {
 /** 单条写操作进入可能执行区间前的 durable checkpoint 回调。 */
 export type WriteLifecycle = {
   intentPrepared(intent: WriteRecoveryIntent): Promise<PreparedWriteAction>;
-  approvalGranted(): Promise<void>;
+  approvalGranted(): Promise<ApprovalReference>;
   dispatchStarted(): Promise<void>;
+};
+
+/** 已 durable commit、可用于签发当前进程 credential 的授权事实。 */
+type CommittedWriteAuthorization = {
+  approvalMode: ApprovalMode;
+  permissionLevel: PermissionLevel;
+  sensitivity: WriteSensitivity;
+  sensitivityReason?: SensitivityReason;
+  approvalReference?: ApprovalReference;
+};
+
+/** 恢复 authorized Action 时必须重新证明的持久化摘要。 */
+export type AuthorizedWriteBinding = CommittedWriteAuthorization & {
+  durablePageDigest: string;
+  payloadDigest: string;
+  presentationDigest: string;
 };
 
 /**
@@ -198,17 +221,7 @@ export async function requestWrite(
   }
   const inspection = await inspectWrite(deps, command, purpose, signal);
   if (!inspection.ok) return inspection.refusal;
-  const {
-    intent,
-    effect,
-    pageDigest,
-    plannedAriaChecked,
-    plannedClickTarget,
-    plannedNavigation,
-    plannedRole,
-    plannedState,
-    nativeSingleSelect,
-  } = inspection;
+  const { intent, effect, pageDigest, plannedClickTarget } = inspection;
   const sensitivity = intent.sensitivity!;
   const decision = deps.decide(sensitivity.level);
   const authorization = authorizationPlan(
@@ -231,6 +244,7 @@ export async function requestWrite(
     });
   }
   let approvalMode: ApprovalMode = 'auto';
+  let approvalReference: ApprovalReference | undefined;
   if (decision.ask) {
     approvalMode = 'human';
     deps.onBeforeAsk();
@@ -254,7 +268,7 @@ export async function requestWrite(
             : 'Ask them what to do instead, or propose a different action.'),
       };
     }
-    await lifecycle?.approvalGranted();
+    approvalReference = lifecycle ? await lifecycle.approvalGranted() : undefined;
   } else {
     const summary = [
       `${command[0]} ${intent.targetLabel ?? command[1] ?? '?'}`,
@@ -264,25 +278,93 @@ export async function requestWrite(
     deps.onAutoApproved(summary);
   }
 
+  return executeCommittedWrite(
+    deps,
+    command,
+    inspection,
+    {
+      approvalMode,
+      permissionLevel: authorization.permissionLevel,
+      sensitivity: authorization.sensitivity,
+      ...(authorization.sensitivityReason
+        ? { sensitivityReason: authorization.sensitivityReason }
+        : {}),
+      ...(approvalReference ? { approvalReference } : {}),
+    },
+    signal,
+    lifecycle,
+  );
+}
+
+/**
+ * 从 durable authorized 边界恢复写入；调用方必须先把旧 ref 换成实时唯一 ref。
+ * 本函数只接受已提交摘要，不会再次询问用户，也不会复用旧 credential。
+ */
+export async function executeAuthorizedWrite(
+  deps: WriteFlowDeps,
+  command: readonly string[],
+  purpose: string | undefined,
+  binding: AuthorizedWriteBinding,
+  signal?: AbortSignal,
+  lifecycle?: Pick<WriteLifecycle, 'dispatchStarted'>,
+): Promise<VerifiedChannelOutcome> {
+  if (approvalPayloadDigest(command) !== binding.payloadDigest) {
+    return changedAfterApproval(
+      'The authorized command no longer matches its durable payload.',
+    );
+  }
+  const inspection = await inspectWrite(deps, command, purpose, signal);
+  if (!inspection.ok) {
+    return changedAfterApproval(inspection.refusal.message);
+  }
+  if (
+    approvalPresentationDigest(approvalPresentation(inspection.intent))
+    !== binding.presentationDigest
+  ) {
+    return changedAfterApproval(
+      'The live approval facts no longer match the durable decision.',
+    );
+  }
+  if (durableFactDigest(inspection.pageDigest) !== binding.durablePageDigest) {
+    return changedAfterApproval('The live page no longer matches the durable decision.');
+  }
+  return executeCommittedWrite(
+    deps,
+    command,
+    inspection,
+    binding,
+    signal,
+    lifecycle,
+  );
+}
+
+/** 审批已经提交后，完成最后一次只读校验、dispatch checkpoint、写入和回读。 */
+async function executeCommittedWrite(
+  deps: WriteFlowDeps,
+  command: readonly string[],
+  inspection: WriteInspection,
+  authorization: CommittedWriteAuthorization,
+  signal?: AbortSignal,
+  lifecycle?: Pick<WriteLifecycle, 'dispatchStarted'>,
+): Promise<VerifiedChannelOutcome> {
+  const {
+    intent,
+    effect,
+    pageDigest,
+    plannedClickTarget,
+    plannedRole,
+    nativeSingleSelect,
+  } = inspection;
+
   // 审批不授权一个已经变化的页面。重新校验发生在 dispatch checkpoint 之前，
   // 因此此处中断或拒绝仍能被恢复为“确定没有进入可能写入区间”。
   const postApprovalRefusal = await preflightWrite(deps, command, signal);
   if (postApprovalRefusal) {
-    return {
-      kind: 'refused',
-      reason: 'page-changed-after-approval',
-      message:
-        'The write target changed after approval. Nothing was written. ' +
-        postApprovalRefusal.message,
-    };
+    return changedAfterApproval(postApprovalRefusal.message);
   }
   const currentPageDigest = await deps.pageDigest(signal);
   if (currentPageDigest !== pageDigest) {
-    return {
-      kind: 'refused',
-      reason: 'page-changed-after-approval',
-      message: 'The page changed after approval. Nothing was written.',
-    };
+    return changedAfterApproval('The page changed after approval.');
   }
   const currentClickTarget = await probeClickTarget(deps.perception, command, signal);
   const clickTargetBound = plannedClickTarget !== undefined
@@ -309,19 +391,11 @@ export async function requestWrite(
     currentAriaChecked,
   );
   if (checkedPreconditionFailure) {
-    return {
-      kind: 'refused',
-      reason: 'page-changed-after-approval',
-      message: checkedPreconditionFailure,
-    };
+    return changedAfterApproval(checkedPreconditionFailure);
   }
   const valuePreconditionFailure = validateValuePrecondition(effect, currentValue);
   if (valuePreconditionFailure) {
-    return {
-      kind: 'refused',
-      reason: 'page-changed-after-approval',
-      message: valuePreconditionFailure,
-    };
+    return changedAfterApproval(valuePreconditionFailure);
   }
   const clickPreconditionFailure = validateClickPrecondition(effect, {
     valueBefore: currentValue,
@@ -332,11 +406,7 @@ export async function requestWrite(
     ...(currentNavigation ? { navigation: currentNavigation } : {}),
   });
   if (clickPreconditionFailure) {
-    return {
-      kind: 'refused',
-      reason: 'page-changed-after-approval',
-      message: clickPreconditionFailure,
-    };
+    return changedAfterApproval(clickPreconditionFailure);
   }
 
   const targetColumn = columnOf(deps.witness, command[1]);
@@ -347,14 +417,19 @@ export async function requestWrite(
     pageDigest: currentPageDigest,
     before: intent.before,
     after: intent.after,
-    approvalMode,
-    permissionLevel: deps.permissionLevel(),
-    sensitivity: sensitivity.level,
-    ...(sensitivity.reason ? { sensitivityReason: sensitivity.reason } : {}),
+    approvalMode: authorization.approvalMode,
+    permissionLevel: authorization.permissionLevel,
+    sensitivity: authorization.sensitivity,
+    ...(authorization.sensitivityReason
+      ? { sensitivityReason: authorization.sensitivityReason }
+      : {}),
+    ...(authorization.approvalReference
+      ? { approvalReference: authorization.approvalReference }
+      : {}),
   });
 
   // dispatching 只覆盖浏览器命令可能已经产生外部效果、但工具结果尚未 durable commit
-  // 的区间。等待审批和审批后校验都保持 intent_committed。
+  // 的区间。等待审批和审批后校验保持 awaiting_approval/authorized。
   await lifecycle?.dispatchStarted();
   const outcome = await deps.channel.write(executableWriteCommand(command), credential, signal);
   if (outcome.kind === 'refused') return outcome;
@@ -382,6 +457,18 @@ export async function requestWrite(
     ? await verifyNavigationEffect(deps.perception, effect, signal)
     : reportedVerdict;
   return { ...outcome, verdict };
+}
+
+function changedAfterApproval(message: string): Extract<
+  VerifiedChannelOutcome,
+  { kind: 'refused' }
+> {
+  const suffix = message.trim().replace(/\s*Nothing was written\.\s*$/i, '');
+  return {
+    kind: 'refused',
+    reason: 'page-changed-after-approval',
+    message: `${suffix} Nothing was written.`,
+  };
 }
 
 /** 恢复时重新展示审批卡所需的 durable 摘要绑定。 */

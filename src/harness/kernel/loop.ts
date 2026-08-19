@@ -360,7 +360,22 @@ export class Kernel {
           };
         },
         actionAuthorized: async (actionId, requestId) => {
-          await this.deps.runStore.authorizeAction(claim, actionId, requestId);
+          const authorized = await this.deps.runStore.authorizeAction(
+            claim,
+            actionId,
+            requestId,
+          );
+          const authorization = authorized.actions[actionId]?.authorization;
+          if (
+            authorization?.mode !== 'human'
+            || authorization.status !== 'approved'
+            || !authorization.decidedAt
+          ) {
+            throw new RunCheckpointError(
+              `Authorized action ${actionId} has no durable human decision.`,
+            );
+          }
+          return { requestId: authorization.requestId, decidedAt: authorization.decidedAt };
         },
         actionDispatching: async (actionId) => {
           await this.deps.runStore.markActionDispatching(claim, actionId);
@@ -498,6 +513,7 @@ export class Kernel {
             checkpoint,
             resolution.active,
             trajectory,
+            dispatcher,
             signal,
           );
           current = recoveredTools.run;
@@ -583,6 +599,7 @@ export class Kernel {
     checkpoint: DurableModelRound,
     currentCapabilities: ActiveCapabilitySet,
     trajectory: Trajectory,
+    dispatcher: ToolDispatcher,
     signal?: AbortSignal,
   ): Promise<{ run: DurableRun; blocked: boolean }> {
     const pending = checkpoint.response.toolCalls.filter(
@@ -612,6 +629,23 @@ export class Kernel {
             },
           },
         );
+        continue;
+      }
+
+      if (action.status === 'authorized') {
+        const dispatched = await dispatcher.resumeAuthorizedBrowserAction(
+          call,
+          action,
+          trajectory,
+          current.instruction,
+          current.id,
+          checkpoint.round,
+          signal,
+        );
+        current = await requiredRun(this.deps.runStore, current.id);
+        if (dispatched.kind === 'stop') {
+          return { run: current, blocked: true };
+        }
         continue;
       }
 

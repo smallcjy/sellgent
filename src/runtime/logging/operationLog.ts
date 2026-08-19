@@ -144,6 +144,8 @@ export interface OperationLogEntry extends WriteOperationFields {
     columnVerified?: true;
     /** 为什么算敏感。ordinary 时无。 */
     sensitivityReason?: 'payment' | 'deletion' | 'credential' | 'session-identity';
+    /** 对应 Run State 中不可变的人类审批决定。 */
+    reference?: { requestId: string; decidedAt: string };
   };
   /**
    * 对账条目：本条 status==='reconciled' 时，指向被对账的原 unknown 条目 timestamp。

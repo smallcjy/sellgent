@@ -16,6 +16,12 @@ const CREDENTIAL_BRAND = Symbol('ApprovalCredential');
 /** 该写入由用户确认还是权限策略自动放行。 */
 export type ApprovalMode = 'human' | 'auto';
 
+/** 复制到最终执行审计中的 durable human decision 引用。 */
+export type ApprovalReference = {
+  requestId: string;
+  decidedAt: string;
+};
+
 export interface ApprovalCredential {
   readonly [CREDENTIAL_BRAND]: true;
   readonly id: string;
@@ -40,6 +46,7 @@ export interface ApprovalCredential {
   readonly sensitivity: WriteSensitivity;
   /** 敏感原因；普通写入不存在该字段。 */
   readonly sensitivityReason?: SensitivityReason;
+  readonly approvalReference?: ApprovalReference;
   used: boolean;
 }
 
@@ -53,6 +60,7 @@ export interface CredentialRequest {
   permissionLevel: PermissionLevel;
   sensitivity: WriteSensitivity;
   sensitivityReason?: SensitivityReason;
+  approvalReference?: ApprovalReference;
 }
 
 /** 创建批准 credential；运行时只允许 Gate 调用。 */
@@ -70,6 +78,9 @@ export function createCredential(params: CredentialRequest): ApprovalCredential 
     permissionLevel: params.permissionLevel,
     sensitivity: params.sensitivity,
     ...(params.sensitivityReason ? { sensitivityReason: params.sensitivityReason } : {}),
+    ...(params.approvalReference
+      ? { approvalReference: { ...params.approvalReference } }
+      : {}),
     used: false,
   };
 }

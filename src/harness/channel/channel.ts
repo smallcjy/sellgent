@@ -3,6 +3,7 @@ import { classify, unclassifiedMessage, type VerbClass } from './verbs.js';
 import {
   type ApprovalCredential,
   type ApprovalMode,
+  type ApprovalReference,
   isValidCredential,
   consumeCredential,
 } from '../gate/credential.js';
@@ -65,6 +66,8 @@ export interface WriteAudit {
   sensitivity: WriteSensitivity;
   /** 敏感原因；普通写入不存在该字段。 */
   sensitivityReason?: SensitivityReason;
+  /** human approval 在 Run State 中的稳定引用。 */
+  approvalReference?: ApprovalReference;
 }
 
 /**
@@ -415,6 +418,9 @@ function writeAudit(credential: ApprovalCredential): WriteAudit {
     sensitivity: credential.sensitivity,
     ...(credential.sensitivityReason
       ? { sensitivityReason: credential.sensitivityReason }
+      : {}),
+    ...(credential.approvalReference
+      ? { approvalReference: { ...credential.approvalReference } }
       : {}),
   };
 }
