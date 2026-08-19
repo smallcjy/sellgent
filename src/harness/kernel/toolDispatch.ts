@@ -2,7 +2,10 @@ import type { ToolCall } from '../../runtime/llm/types.js';
 import type { ChannelOutcome, VerifiedChannelOutcome } from '../channel/channel.js';
 import { classify } from '../channel/verbs.js';
 import { renderVerdict } from '../gate/judge.js';
-import type { WriteRecoveryIntent } from '../gate/gate.js';
+import type {
+  PreparedWriteAction,
+  WriteRecoveryIntent,
+} from '../gate/gate.js';
 import {
   capabilityForTool,
   type ActiveCapabilitySet,
@@ -52,7 +55,8 @@ type ToolLifecycle = {
     call: ToolCall,
     round: number,
     intent: WriteRecoveryIntent,
-  ): Promise<string>;
+  ): Promise<PreparedWriteAction>;
+  actionAuthorized(actionId: string, requestId: string): Promise<void>;
   actionDispatching(actionId: string): Promise<void>;
   completed(call: ToolCall, round: number, result: ToolCheckpointResult): Promise<void>;
 };
@@ -272,7 +276,7 @@ export class ToolDispatcher {
         continue;
       }
       trajectory.steps.push(parsed.purpose);
-      let actionId: string | undefined;
+      let preparedAction: PreparedWriteAction | undefined;
       const executed = await this.deps.browser.execute(
         parsed.command,
         parsed.purpose,
@@ -282,13 +286,23 @@ export class ToolDispatcher {
         signal,
         {
           intentPrepared: async (intent) => {
-            actionId = await this.deps.lifecycle.actionPrepared(call, round, intent);
+            preparedAction = await this.deps.lifecycle.actionPrepared(call, round, intent);
+            return preparedAction;
+          },
+          approvalGranted: async () => {
+            if (!preparedAction?.requestId) {
+              throw new Error('A human-approved browser write has no durable approval request.');
+            }
+            await this.deps.lifecycle.actionAuthorized(
+              preparedAction.actionId,
+              preparedAction.requestId,
+            );
           },
           dispatchStarted: async () => {
-            if (!actionId) {
+            if (!preparedAction) {
               throw new Error('A browser write entered dispatch without a durable action.');
             }
-            await this.deps.lifecycle.actionDispatching(actionId);
+            await this.deps.lifecycle.actionDispatching(preparedAction.actionId);
           },
         },
       );
@@ -301,10 +315,10 @@ export class ToolDispatcher {
         executed.outcome,
         instruction,
         trajectory.knowledgeUsed,
-        actionId ? { runId, actionId } : undefined,
+        preparedAction ? { runId, actionId: preparedAction.actionId } : undefined,
       );
-      const action = actionId
-        ? actionResult(actionId, executed.outcome, verdict, auditRecorded)
+      const action = preparedAction
+        ? actionResult(preparedAction.actionId, executed.outcome, verdict, auditRecorded)
         : undefined;
       await this.complete(call, round, {
         content: action?.status === 'recovery_required'

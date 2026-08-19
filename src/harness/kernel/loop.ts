@@ -50,6 +50,7 @@ import {
 import { OperationRecorder } from './operationRecorder.js';
 import { RoundContext } from './roundContext.js';
 import { ActionAudit } from '../durable/actionAudit.js';
+import { parseBrowserCall } from './toolProtocol.js';
 import {
   ActionRecovery,
   ActionRecoveryCheckpointError,
@@ -66,7 +67,7 @@ import {
 export type StopReason = DurableRunStopReason;
 
 export interface TurnResult {
-  stopReason: StopReason;
+  stopReason: StopReason | 'awaiting_approval';
   /** 返回给用户的总结；回合被提前终止时可能缺失。 */
   summary?: string;
   rounds: number;
@@ -230,7 +231,63 @@ export class Kernel {
         + `and ${committedTools} committed tool result${committedTools === 1 ? '' : 's'}.`,
       'info',
     );
+    if (run.wait?.kind === 'approval') {
+      return this.reviewPendingApproval(run, claimFor(run), signal);
+    }
     return this.executeRun(session, run, true, signal);
+  }
+
+  private async reviewPendingApproval(
+    run: DurableRun,
+    claim: RunClaim,
+    signal?: AbortSignal,
+  ): Promise<TurnResult> {
+    const wait = run.wait;
+    const action = wait ? run.actions[wait.actionId] : undefined;
+    const checkpoint = action
+      ? run.rounds.find((candidate) => candidate.round === action.round)
+      : undefined;
+    const call = action
+      ? checkpoint?.response.toolCalls.find((candidate) => candidate.id === action.toolCallId)
+      : undefined;
+    const parsed = call ? parseBrowserCall(call.rawArguments) : undefined;
+    if (!wait || !action || !parsed?.ok) {
+      const summary = 'The pending approval could not be reconstructed safely.';
+      this.deps.ui.onNotice(summary, 'warning');
+      return { stopReason: 'awaiting_approval', rounds: run.rounds.length, summary };
+    }
+    const review = await this.deps.gate.reviewPendingApproval(
+      action,
+      parsed.command,
+      parsed.purpose,
+      signal,
+    );
+    if (review.kind === 'invalid') {
+      this.deps.ui.onNotice(review.message, 'warning');
+      return {
+        stopReason: 'awaiting_approval',
+        rounds: run.rounds.length,
+        summary: review.message,
+      };
+    }
+    if (review.kind === 'not_approved') {
+      return {
+        stopReason: 'awaiting_approval',
+        rounds: run.rounds.length,
+        summary: 'The approval request is still waiting and no browser change was made.',
+      };
+    }
+    try {
+      await this.deps.runStore.authorizeAction(claim, action.id, wait.requestId);
+    } catch (error) {
+      this.deps.ui.onNotice(checkpointFailureMessage(error), 'error');
+      return { stopReason: 'error', rounds: run.rounds.length };
+    }
+    return {
+      stopReason: 'awaiting_approval',
+      rounds: run.rounds.length,
+      summary: 'Approval was saved. Resume this task to continue from the authorized boundary.',
+    };
   }
 
   private async executeRun(
@@ -280,7 +337,7 @@ export class Kernel {
           await this.deps.runStore.markToolStarted(claim, round, call);
         },
         actionPrepared: async (call, round, intent) => {
-          await this.deps.runStore.prepareAction(claim, {
+          const prepared = await this.deps.runStore.prepareAction(claim, {
             round,
             toolCallId: call.id,
             verb: intent.verb,
@@ -288,8 +345,22 @@ export class Kernel {
             pageDigest: durableFactDigest(intent.pageDigest),
             ...(intent.target ? { target: { ...intent.target } } : {}),
             reconciliation: durableEffectOf(intent),
+            authorization: intent.authorization,
           });
-          return durableActionId(claim.runId, round, call.id);
+          const actionId = durableActionId(claim.runId, round, call.id);
+          const action = prepared.actions[actionId];
+          if (!action) {
+            throw new RunCheckpointError(`Prepared action ${actionId} is missing.`);
+          }
+          return {
+            actionId,
+            ...(action.authorization?.mode === 'human'
+              ? { requestId: action.authorization.requestId }
+              : {}),
+          };
+        },
+        actionAuthorized: async (actionId, requestId) => {
+          await this.deps.runStore.authorizeAction(claim, actionId, requestId);
         },
         actionDispatching: async (actionId) => {
           await this.deps.runStore.markActionDispatching(claim, actionId);

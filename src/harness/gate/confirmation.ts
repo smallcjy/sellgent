@@ -23,6 +23,8 @@ export interface WriteIntent {
   purpose?: string;
   /** 普通或敏感及其原因，用于决定确认强度。 */
   sensitivity?: SensitivityVerdict;
+  /** Durable Run 绑定的审批请求；仅单条可恢复写入存在。 */
+  requestId?: string;
 }
 
 /** 用户批准操作所需的确认强度。 */
@@ -145,6 +147,7 @@ function renderCard(intent: WriteIntent, strength: ConfirmStrength): string {
   const border = sensitive ? yellow : gray;
 
   const fields: [string, string][] = [['Action', intent.verb]];
+  if (intent.requestId) fields.push(['Request', shortRequestId(intent.requestId)]);
   fields.push(['Target', intent.targetLabel ?? intent.args[1] ?? '(unspecified)']);
 
   const hasBefore = intent.before !== undefined && intent.before !== null;
@@ -180,6 +183,12 @@ function renderCard(intent: WriteIntent, strength: ConfirmStrength): string {
   const titlePlain = sensitive ? 'Strong confirmation required' : 'Confirmation required';
 
   return drawCard(title, titlePlain, intent.purpose, rows, border);
+}
+
+function shortRequestId(requestId: string): string {
+  return requestId.startsWith('approval_')
+    ? requestId.slice('approval_'.length, 'approval_'.length + 12)
+    : requestId.slice(0, 12);
 }
 
 /**

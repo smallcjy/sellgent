@@ -3,10 +3,10 @@ import type {
   ActionEffectReconciler,
   ActionEffectResult,
 } from '../durable/actionEffect.js';
-import type { Perception, RefIdentity } from '../perception/perception.js';
+import type { Perception } from '../perception/perception.js';
+import { SemanticTargetResolver } from '../perception/semanticTarget.js';
 import type {
   DurableAction,
-  DurableTargetIdentity,
 } from '../session/sessionStore.js';
 
 /**
@@ -17,7 +17,11 @@ import type {
  * 只能重新定位目标并读取状态，不能重放中断动作。
  */
 export class BrowserEffectReconciler implements ActionEffectReconciler {
-  constructor(private readonly perception: Perception) {}
+  private readonly targets: SemanticTargetResolver;
+
+  constructor(private readonly perception: Perception) {
+    this.targets = new SemanticTargetResolver(perception);
+  }
 
   async reconcileAction(
     action: DurableAction,
@@ -47,8 +51,9 @@ export class BrowserEffectReconciler implements ActionEffectReconciler {
       return recoveryRequired('The live page no longer matches the page where the write was dispatched.');
     }
 
-    const ref = await this.resolveTarget(action.target, signal);
-    if (typeof ref !== 'string') return ref;
+    const resolved = await this.targets.resolve(action.target, signal);
+    if (!resolved.ok) return recoveryRequired(resolved.reason);
+    const ref = resolved.target.ref;
 
     switch (action.reconciliation.kind) {
       case 'fill_value':
@@ -83,26 +88,6 @@ export class BrowserEffectReconciler implements ActionEffectReconciler {
           signal,
         );
     }
-  }
-
-  private async resolveTarget(
-    target: DurableTargetIdentity,
-    signal?: AbortSignal,
-  ): Promise<string | ActionEffectResult> {
-    const refs = target.column === undefined
-      ? await this.perception.refMap(signal)
-      : await this.perception.refMapWithColumns(signal);
-    const matches = [...refs.entries()].filter(([, identity]) => (
-      sameDurableIdentity(target, identity)
-    ));
-    if (matches.length !== 1) {
-      return recoveryRequired(
-        matches.length === 0
-          ? 'The write target is no longer present on the live page.'
-          : 'The write target is ambiguous on the live page.',
-      );
-    }
-    return `@${matches[0]![0]}`;
   }
 
   private async reconcileValue(
@@ -191,15 +176,6 @@ export class BrowserEffectReconciler implements ActionEffectReconciler {
     }
     return recoveryRequired('The live URL matches neither side of the interrupted navigation contract.');
   }
-}
-
-function sameDurableIdentity(
-  expected: DurableTargetIdentity,
-  observed: RefIdentity,
-): boolean {
-  return expected.role === observed.role
-    && expected.name === observed.name
-    && (expected.column === undefined || expected.column === observed.column);
 }
 
 function effectVerified(): ActionEffectResult {

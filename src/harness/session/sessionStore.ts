@@ -2,6 +2,10 @@ import type { ChatCompletionMessageParam } from 'openai/resources/chat/completio
 import type { LlmResponse, ToolCall } from '../../runtime/llm/types.js';
 import type { DurableEffectContract } from '../durable/effectContract.js';
 import type { EvidencePack } from '../memory/retrieval/evidencePack.js';
+import type {
+  ActionAuthorizationPlan,
+  DurableActionAuthorization,
+} from '../approval/contract.js';
 
 export { durableFactDigest } from '../durable/effectContract.js';
 
@@ -171,6 +175,8 @@ export type DurableTrajectory = {
 /** Durable Action 在 dispatch、恢复和终态对账之间的显式生命周期。 */
 export type DurableActionStatus =
   | 'intent_committed'
+  | 'awaiting_approval'
+  | 'authorized'
   | 'dispatching'
   | 'unknown'
   | 'verified'
@@ -228,10 +234,30 @@ export type DurableAction = {
   target?: DurableTargetIdentity;
   reconciliation: DurableReconciliationContract;
   intentDigest: string;
+  authorization?: DurableActionAuthorization;
   auditRecorded?: boolean;
   resolutionSummary?: string;
   preparedAt: string;
   updatedAt: string;
+};
+
+/**
+ * Active Run 暂停推进时等待的外部事实。
+ *
+ * @property kind - 当前仅支持 human approval，未来等待类型不得复用其语义。
+ * @property actionId - 唯一被阻塞的 Durable Action。
+ * @property requestId - 与 Action authorization 交叉校验的稳定审批请求 ID。
+ * @property since - 审批等待 durable commit 的时间。
+ *
+ * @remarks
+ * phase 仍表示执行游标；wait 是正交 suspension。串行 ToolDispatcher 保证一个 Run
+ * 同时最多存在一个 wait。
+ */
+export type DurableRunWait = {
+  kind: 'approval';
+  actionId: string;
+  requestId: string;
+  since: string;
 };
 
 /** terminal 事实先于 Session 投影提交，投影成功后才关闭 Run。 */
@@ -280,6 +306,7 @@ export type DurableRun = {
   toolAttempts: Record<string, number>;
   rounds: DurableModelRound[];
   actions: Record<string, DurableAction>;
+  wait?: DurableRunWait;
   trajectory: DurableTrajectory;
   recoveryObservation?: { url: string; snapshot: string };
   pendingTerminal?: PendingRunTerminal;
@@ -291,7 +318,7 @@ export type DurableRun = {
 /** `/resume` 列表所需的非敏感 active Run 摘要。 */
 export type DurableRunMeta = Pick<
   DurableRun,
-  'id' | 'sessionId' | 'instruction' | 'phase' | 'round' | 'updatedAt'
+  'id' | 'sessionId' | 'instruction' | 'phase' | 'round' | 'wait' | 'updatedAt'
 >;
 
 /** Run 发生进程级恢复后使用的稳定写入凭据。 */
@@ -337,6 +364,7 @@ export type PrepareActionInput = {
   pageDigest: string;
   target?: DurableTargetIdentity;
   reconciliation: DurableReconciliationContract;
+  authorization: ActionAuthorizationPlan;
 };
 
 /**
@@ -402,6 +430,11 @@ export type RunStore = {
     call: ToolCall,
   ): Promise<DurableRun>;
   prepareAction(claim: RunClaim, input: PrepareActionInput): Promise<DurableRun>;
+  authorizeAction(
+    claim: RunClaim,
+    actionId: string,
+    requestId: string,
+  ): Promise<DurableRun>;
   markActionDispatching(claim: RunClaim, actionId: string): Promise<DurableRun>;
   commitToolResult(
     claim: RunClaim,

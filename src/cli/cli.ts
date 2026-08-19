@@ -198,6 +198,9 @@ export class Cli {
   private report(stopReason: string, summary: string | undefined, streamed: boolean): void {
     if (summary && !streamed) console.log('\n' + summary);
     switch (stopReason) {
+      case 'awaiting_approval':
+        if (!summary) console.log(dim('\nThis task is waiting for approval. Use /resume to continue.'));
+        break;
       case 'blocked':
         if (!summary) console.log(dim('\nThis stopped before finishing.'));
         break;

@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { ChatCompletionMessageParam } from 'openai/resources/chat/completions';
 import { debugLog } from '../../runtime/logging/debug.js';
+import { durableApprovalRequestId } from '../approval/contract.js';
 import { durableIntentDigest } from '../durable/effectContract.js';
 import {
   durableActionId,
@@ -421,6 +422,7 @@ export class SqliteRunStore implements RunStore {
           instruction: run.instruction,
           phase: run.phase,
           round: run.round,
+          ...(run.wait ? { wait: { ...run.wait } } : {}),
           updatedAt: run.updatedAt,
         });
       } catch {
@@ -596,7 +598,9 @@ export class SqliteRunStore implements RunStore {
     claim: RunClaim,
     input: PrepareActionInput,
   ): Promise<DurableRun> {
-    return this.mutate(claim, 'ACTION_INTENT_COMMITTED', (run, now) => {
+    return this.mutate(claim, (run) => (
+      run.wait ? 'ACTION_APPROVAL_REQUESTED' : 'ACTION_AUTHORIZED_BY_POLICY'
+    ), (run, now) => {
       const checkpoint = activeModelRound(run, input.round);
       if (!checkpoint.response.toolCalls.some((call) => call.id === input.toolCallId)) {
         throw transitionError(run, `action tool call ${input.toolCallId} is not in round ${input.round}`);
@@ -605,30 +609,117 @@ export class SqliteRunStore implements RunStore {
       if (run.actions[id] || actionForTool(run, input.round, input.toolCallId)) {
         throw transitionError(run, `action ${id} is already prepared`);
       }
-      run.actions[id] = {
+      if (run.wait) {
+        throw transitionError(run, `run already waits for action ${run.wait.actionId}`);
+      }
+      const intentDigest = durableIntentDigest({
+        verb: input.verb,
+        pageDigest: input.pageDigest,
+        ...(input.target ? { target: input.target } : {}),
+        effect: input.reconciliation,
+      });
+      const human = input.authorization.mode === 'human';
+      if (human && !input.authorization.strength) {
+        throw transitionError(run, `action ${id} has no human approval strength`);
+      }
+      const requestId = human
+        ? durableApprovalRequestId(
+            id,
+            intentDigest,
+            input.authorization.payloadDigest,
+            input.authorization.presentationDigest,
+          )
+        : undefined;
+      const action: DurableAction = {
         id,
         round: input.round,
         toolCallId: input.toolCallId,
         verb: input.verb,
         purpose: input.purpose,
-        status: 'intent_committed',
+        status: human ? 'awaiting_approval' : 'authorized',
         pageDigest: input.pageDigest,
         ...(input.target ? { target: input.target } : {}),
         reconciliation: input.reconciliation,
-        intentDigest: durableIntentDigest({
-          verb: input.verb,
-          pageDigest: input.pageDigest,
-          ...(input.target ? { target: input.target } : {}),
-          effect: input.reconciliation,
-        }),
+        intentDigest,
+        authorization: human
+          ? {
+              mode: 'human',
+              status: 'pending',
+              permissionLevel: input.authorization.permissionLevel,
+              strength: input.authorization.strength!,
+              sensitivity: input.authorization.sensitivity,
+              ...(input.authorization.sensitivityReason
+                ? { sensitivityReason: input.authorization.sensitivityReason }
+                : {}),
+              payloadDigest: input.authorization.payloadDigest,
+              presentationDigest: input.authorization.presentationDigest,
+              requestId: requestId!,
+              requestedAt: now,
+            }
+          : {
+              mode: 'auto',
+              status: 'approved',
+              permissionLevel: input.authorization.permissionLevel,
+              sensitivity: input.authorization.sensitivity,
+              ...(input.authorization.sensitivityReason
+                ? { sensitivityReason: input.authorization.sensitivityReason }
+                : {}),
+              payloadDigest: input.authorization.payloadDigest,
+              presentationDigest: input.authorization.presentationDigest,
+              authorizedAt: now,
+            },
         preparedAt: now,
         updatedAt: now,
       };
+      run.actions[id] = action;
+      if (requestId) {
+        run.wait = {
+          kind: 'approval',
+          actionId: id,
+          requestId,
+          since: now,
+        };
+      }
       return {
         logicalStepId: `action:${input.round}:${input.toolCallId}`,
         actionId: id,
-        actionStatus: 'intent_committed',
+        actionStatus: action.status,
+        ...(requestId ? { requestId } : {}),
         eventRound: input.round,
+      };
+    });
+  }
+
+  async authorizeAction(
+    claim: RunClaim,
+    actionId: string,
+    requestId: string,
+  ): Promise<DurableRun> {
+    return this.mutate(claim, 'ACTION_APPROVED', (run, now) => {
+      const action = run.actions[actionId];
+      if (
+        !action
+        || action.status !== 'awaiting_approval'
+        || action.authorization?.mode !== 'human'
+        || action.authorization.status !== 'pending'
+        || action.authorization.requestId !== requestId
+        || run.wait?.kind !== 'approval'
+        || run.wait.actionId !== actionId
+        || run.wait.requestId !== requestId
+      ) throw transitionError(run, `approval ${requestId} cannot authorize action ${actionId}`);
+      activeModelRound(run, action.round);
+      action.status = 'authorized';
+      action.authorization.status = 'approved';
+      action.authorization.decidedAt = now;
+      action.updatedAt = now;
+      delete run.wait;
+      return {
+        logicalStepId: `action:${action.round}:${action.toolCallId}`,
+        actionId,
+        actionStatus: 'authorized',
+        requestId,
+        decision: 'approved',
+        eventRound: action.round,
       };
     });
   }
@@ -639,7 +730,7 @@ export class SqliteRunStore implements RunStore {
   ): Promise<DurableRun> {
     return this.mutate(claim, 'ACTION_DISPATCH_STARTED', (run, now) => {
       const action = run.actions[actionId];
-      if (!action || action.status !== 'intent_committed') {
+      if (!action || action.status !== 'authorized') {
         throw transitionError(run, `action ${actionId} cannot start dispatch`);
       }
       activeModelRound(run, action.round);
@@ -686,7 +777,21 @@ export class SqliteRunStore implements RunStore {
             `action ${action.id} cannot move from ${action.status} to ${result.action.status}`,
           );
         }
+        const wasAwaitingApproval = action.status === 'awaiting_approval';
         action.status = result.action.status;
+        if (
+          wasAwaitingApproval
+          && result.action.status === 'cancelled'
+          && action.authorization?.mode === 'human'
+        ) {
+          action.authorization.status = 'rejected';
+          action.authorization.decidedAt = now;
+          if (
+            run.wait?.kind === 'approval'
+            && run.wait.actionId === action.id
+            && run.wait.requestId === action.authorization.requestId
+          ) delete run.wait;
+        }
         action.auditRecorded = result.action.auditRecorded;
         action.resolutionSummary = result.action.summary;
         action.updatedAt = now;
@@ -748,6 +853,9 @@ export class SqliteRunStore implements RunStore {
     pendingToolContent?: string,
   ): Promise<DurableRun> {
     return this.mutate(claim, 'RUN_TERMINAL_PREPARED', (run, now) => {
+      if (run.wait) {
+        throw transitionError(run, `cannot terminalize while waiting for ${run.wait.kind}`);
+      }
       const checkpoint = run.rounds.find((candidate) => candidate.round === run.round);
       if (checkpoint) {
         const missing = checkpoint.response.toolCalls.filter(
@@ -1012,6 +1120,9 @@ function canResolveAction(
   to: Extract<DurableActionStatus, 'verified' | 'failed' | 'cancelled' | 'recovery_required'>,
 ): boolean {
   if (from === 'intent_committed') return to === 'cancelled' || to === 'recovery_required';
+  if (from === 'awaiting_approval' || from === 'authorized') {
+    return to === 'cancelled' || to === 'recovery_required';
+  }
   return (from === 'dispatching' || from === 'unknown') && isResolvedAction(to);
 }
 

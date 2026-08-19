@@ -1,6 +1,12 @@
 import type { Channel, Verdict, VerifiedChannelOutcome } from '../channel/channel.js';
 import type { Perception, RefIdentity } from '../perception/perception.js';
 import type { PermissionLevel } from '../../runtime/config/config.js';
+import {
+  approvalPayloadDigest,
+  approvalPresentationDigest,
+  type ActionAuthorizationPlan,
+  type ApprovalPresentation,
+} from '../approval/contract.js';
 import type { ApprovalCredential, ApprovalMode, CredentialRequest } from './credential.js';
 import {
   askBatchConfirmation,
@@ -17,7 +23,10 @@ import {
   type Readback,
 } from './readback.js';
 import { checkRefFreshness, RefWitness, VALUE_WRITING_VERBS } from './refFreshness.js';
-import { classifySensitivity } from './sensitivity.js';
+import {
+  classifySensitivity,
+  type SensitivityReason,
+} from './sensitivity.js';
 import {
   captureWriteEffect,
   executableWriteCommand,
@@ -57,11 +66,19 @@ export type WriteRecoveryIntent = {
   pageDigest: string;
   target?: RefIdentity;
   effect: WriteEffectIntent;
+  authorization: ActionAuthorizationPlan;
+};
+
+/** 已由 RunStore durable commit 的 Action 身份。 */
+export type PreparedWriteAction = {
+  actionId: string;
+  requestId?: string;
 };
 
 /** 单条写操作进入可能执行区间前的 durable checkpoint 回调。 */
 export type WriteLifecycle = {
-  intentPrepared(intent: WriteRecoveryIntent): Promise<void>;
+  intentPrepared(intent: WriteRecoveryIntent): Promise<PreparedWriteAction>;
+  approvalGranted(): Promise<void>;
   dispatchStarted(): Promise<void>;
 };
 
@@ -179,68 +196,51 @@ export async function requestWrite(
   if (command.length === 0) {
     return { kind: 'refused', message: 'Write command cannot be empty.' };
   }
-
-  // freshness 必须先于所有意图探测，确保后续事实描述的是模型看到的元素，
-  // 而不是当前恰好占用同一 ref 的另一个元素。
-  const refusal = await preflightWrite(deps, command, signal);
-  if (refusal) return refusal;
-
-  const probeResult = await probeForIntent(deps.perception, command, purpose, signal);
-  if (!probeResult.ok) {
-    return {
-      kind: 'refused',
-      message: `Could not inspect page before write: ${probeResult.reason}`,
-    };
-  }
-
-  const plannedClickTarget = await probeClickTarget(deps.perception, command, signal);
-  const plannedRole = plannedClickTarget?.identity.role ?? probeResult.role;
-  const plannedState = await readbackState(
-    deps.perception,
-    command,
-    plannedRole,
-    signal,
-  );
-  const plannedAriaChecked = await readAriaChecked(deps.perception, command, signal);
-  const nativeSingleSelect = await probeNativeSingleSelect(
-    deps.perception,
-    command,
-    probeResult.role,
-    signal,
-  );
-  const pageDigest = await deps.pageDigest(signal);
-  const plannedNavigation = await probeClickNavigation(
-    deps.perception,
-    command,
-    plannedRole,
+  const inspection = await inspectWrite(deps, command, purpose, signal);
+  if (!inspection.ok) return inspection.refusal;
+  const {
+    intent,
+    effect,
     pageDigest,
-    signal,
-  );
-  const effect = captureWriteEffect(command, {
-    valueBefore: probeResult.valueBefore,
-    stateBefore: plannedState,
-    ...(plannedAriaChecked !== undefined ? { ariaChecked: plannedAriaChecked } : {}),
+    plannedAriaChecked,
+    plannedClickTarget,
+    plannedNavigation,
+    plannedRole,
+    plannedState,
     nativeSingleSelect,
-    clickTargetBound: plannedClickTarget?.unique === true,
-    ...(plannedNavigation ? { navigation: plannedNavigation } : {}),
-  });
-  const intent = presentEffect(probeResult.intent, effect, plannedAriaChecked);
+  } = inspection;
   const sensitivity = intent.sensitivity!;
+  const decision = deps.decide(sensitivity.level);
+  const authorization = authorizationPlan(
+    deps,
+    command,
+    intent,
+    sensitivity.level,
+    sensitivity.reason,
+    decision.ask ? decision.strength : undefined,
+  );
+  let preparedAction: PreparedWriteAction | undefined;
   if (lifecycle) {
     const target = plannedClickTarget?.identity ?? targetIdentity(deps.witness, command[1]);
-    await lifecycle.intentPrepared({
+    preparedAction = await lifecycle.intentPrepared({
       verb: command[0]!,
       pageDigest,
       ...(target ? { target } : {}),
       effect,
+      authorization,
     });
   }
-  const decision = deps.decide(sensitivity.level);
   let approvalMode: ApprovalMode = 'auto';
   if (decision.ask) {
     approvalMode = 'human';
     deps.onBeforeAsk();
-    const result = await askConfirmation(intent, deps.ask, decision.strength);
+    const result = await askConfirmation(
+      preparedAction?.requestId
+        ? { ...intent, requestId: preparedAction.requestId }
+        : intent,
+      deps.ask,
+      decision.strength,
+    );
     if (result.decision !== 'approved') {
       if (result.correction) deps.onCorrection(result.correction, cardSummary(intent));
       const correction = result.correction ? ` The user typed: "${result.correction}"` : '';
@@ -254,6 +254,7 @@ export async function requestWrite(
             : 'Ask them what to do instead, or propose a different action.'),
       };
     }
+    await lifecycle?.approvalGranted();
   } else {
     const summary = [
       `${command[0]} ${intent.targetLabel ?? command[1] ?? '?'}`,
@@ -381,6 +382,182 @@ export async function requestWrite(
     ? await verifyNavigationEffect(deps.perception, effect, signal)
     : reportedVerdict;
   return { ...outcome, verdict };
+}
+
+/** 恢复时重新展示审批卡所需的 durable 摘要绑定。 */
+export type PendingApprovalBinding = {
+  requestId: string;
+  strength: ConfirmStrength;
+  payloadDigest: string;
+  presentationDigest: string;
+};
+
+/** pending approval 的实时重建结果。 */
+export type PendingApprovalReview =
+  | { kind: 'approved' }
+  | { kind: 'not_approved'; correction?: string }
+  | { kind: 'invalid'; message: string };
+
+/**
+ * 使用新 ref 重建并重新展示一个 durable approval request。
+ *
+ * @param deps - Gate 的实时页面和终端依赖。
+ * @param command - 已替换为实时唯一 ref 的浏览器命令。
+ * @param purpose - 原模型工具调用的语义目的。
+ * @param binding - Action 中持久化的 request 与摘要。
+ * @param signal - 页面探测和确认输入的取消信号。
+ * @returns 用户决定，或在展示前发现摘要漂移的 fail-closed 结果。
+ *
+ * @remarks
+ * 本函数只读取页面和用户输入，不签发 credential，也不执行 Channel 写入。
+ */
+export async function reviewPendingApproval(
+  deps: WriteFlowDeps,
+  command: readonly string[],
+  purpose: string | undefined,
+  binding: PendingApprovalBinding,
+  signal?: AbortSignal,
+): Promise<PendingApprovalReview> {
+  if (approvalPayloadDigest(command) !== binding.payloadDigest) {
+    return { kind: 'invalid', message: 'The pending approval payload no longer matches its durable request.' };
+  }
+  const inspection = await inspectWrite(deps, command, purpose, signal);
+  if (!inspection.ok) return { kind: 'invalid', message: inspection.refusal.message };
+  if (
+    approvalPresentationDigest(approvalPresentation(inspection.intent))
+    !== binding.presentationDigest
+  ) {
+    return {
+      kind: 'invalid',
+      message: 'The live approval card no longer matches the durable request.',
+    };
+  }
+  deps.onBeforeAsk();
+  const result = await askConfirmation(
+    { ...inspection.intent, requestId: binding.requestId },
+    deps.ask,
+    binding.strength,
+  );
+  return result.decision === 'approved'
+    ? { kind: 'approved' }
+    : {
+        kind: 'not_approved',
+        ...(result.correction ? { correction: result.correction } : {}),
+      };
+}
+
+type WriteInspection = {
+  ok: true;
+  intent: WriteIntent;
+  effect: WriteEffectIntent;
+  pageDigest: string;
+  plannedAriaChecked?: string;
+  plannedClickTarget?: ClickTargetProbe;
+  plannedNavigation?: ClickNavigationFacts;
+  plannedRole?: string;
+  plannedState: Awaited<ReturnType<typeof readbackState>>;
+  nativeSingleSelect: boolean;
+};
+
+async function inspectWrite(
+  deps: WriteFlowDeps,
+  command: readonly string[],
+  purpose: string | undefined,
+  signal?: AbortSignal,
+): Promise<
+  | WriteInspection
+  | { ok: false; refusal: Extract<VerifiedChannelOutcome, { kind: 'refused' }> }
+> {
+  const refusal = await preflightWrite(deps, command, signal);
+  if (refusal) return { ok: false, refusal };
+  const probeResult = await probeForIntent(deps.perception, command, purpose, signal);
+  if (!probeResult.ok) {
+    return {
+      ok: false,
+      refusal: {
+        kind: 'refused',
+        message: `Could not inspect page before write: ${probeResult.reason}`,
+      },
+    };
+  }
+  const plannedClickTarget = await probeClickTarget(deps.perception, command, signal);
+  const plannedRole = plannedClickTarget?.identity.role ?? probeResult.role;
+  const plannedState = await readbackState(
+    deps.perception,
+    command,
+    plannedRole,
+    signal,
+  );
+  const plannedAriaChecked = await readAriaChecked(deps.perception, command, signal);
+  const nativeSingleSelect = await probeNativeSingleSelect(
+    deps.perception,
+    command,
+    probeResult.role,
+    signal,
+  );
+  const pageDigest = await deps.pageDigest(signal);
+  const plannedNavigation = await probeClickNavigation(
+    deps.perception,
+    command,
+    plannedRole,
+    pageDigest,
+    signal,
+  );
+  const effect = captureWriteEffect(command, {
+    valueBefore: probeResult.valueBefore,
+    stateBefore: plannedState,
+    ...(plannedAriaChecked !== undefined ? { ariaChecked: plannedAriaChecked } : {}),
+    nativeSingleSelect,
+    clickTargetBound: plannedClickTarget?.unique === true,
+    ...(plannedNavigation ? { navigation: plannedNavigation } : {}),
+  });
+  return {
+    ok: true,
+    intent: presentEffect(probeResult.intent, effect, plannedAriaChecked),
+    effect,
+    pageDigest,
+    ...(plannedAriaChecked !== undefined ? { plannedAriaChecked } : {}),
+    ...(plannedClickTarget ? { plannedClickTarget } : {}),
+    ...(plannedNavigation ? { plannedNavigation } : {}),
+    ...(plannedRole ? { plannedRole } : {}),
+    plannedState,
+    nativeSingleSelect,
+  };
+}
+
+function authorizationPlan(
+  deps: WriteFlowDeps,
+  command: readonly string[],
+  intent: WriteIntent,
+  sensitivity: 'ordinary' | 'sensitive',
+  sensitivityReason: SensitivityReason | undefined,
+  strength: ConfirmStrength | undefined,
+): ActionAuthorizationPlan {
+  const presentation = approvalPresentation(intent);
+  return {
+    mode: strength ? 'human' : 'auto',
+    permissionLevel: deps.permissionLevel(),
+    ...(strength ? { strength } : {}),
+    sensitivity,
+    ...(sensitivityReason ? { sensitivityReason } : {}),
+    payloadDigest: approvalPayloadDigest(command),
+    presentationDigest: approvalPresentationDigest(presentation),
+  };
+}
+
+function approvalPresentation(intent: WriteIntent): ApprovalPresentation {
+  return {
+    verb: intent.verb,
+    args: intent.args,
+    ...(intent.targetLabel ? { targetLabel: intent.targetLabel } : {}),
+    before: intent.before,
+    ...(intent.after !== undefined ? { after: intent.after } : {}),
+    ...(intent.purpose ? { purpose: intent.purpose } : {}),
+    sensitivity: {
+      level: intent.sensitivity?.level ?? 'ordinary',
+      ...(intent.sensitivity?.reason ? { reason: intent.sensitivity.reason } : {}),
+    },
+  };
 }
 
 type ClickTargetProbe = {
