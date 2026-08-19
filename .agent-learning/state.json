@@ -1,12 +1,12 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-08-19T23:37:53+08:00",
+  "updated_at": "2026-08-20T01:38:45+08:00",
   "workspace": "/Users/Zhuanz/Documents/Project/sellgent",
   "working_contract": {
     "language": "zh-CN",
     "xmind_access": "read_only",
-    "project_status": "phase_four_deterministic_browser_effect_reconciliation_implemented_and_runtime_verified",
-    "current_task": "Sellgent now reconciles deterministic base-browser value, checked, expanded, and URL effects without replay; prepare the durable asynchronous approval or task completion boundary."
+    "project_status": "phase_five_durable_approval_wait_implemented_and_runtime_verified",
+    "current_task": "Sellgent now persists pending, approved, rejected, invalidated, and strong-confirmation approval outcomes across process boundaries; prepare the task-level Completion Gate and no-progress boundary."
   },
   "xmind": {
     "path": "doc/Agent开发知识体系.xmind",
@@ -35,13 +35,13 @@
       "12-Factor Agent architecture"
     ],
     "active_branch": "State / Durable Execution",
-    "route_status": "phase_four_project_application_complete"
+    "route_status": "phase_five_project_application_complete"
   },
   "current_position": {
     "mode": "project_application",
     "module": "State / Durable Execution",
-    "focus": "Sellgent deterministic browser effect contracts and read-only UNKNOWN Action reconciliation",
-    "scope": "implementation and real crash recovery for fill, clear, native single select, check, uncheck, expanded click, and exact-href navigation; generic business side effects, batch, choose, capability writes, distributed coordination, and durable asynchronous approval remain deferred"
+    "focus": "Sellgent durable asynchronous approval waits, authorization recovery, invalidation, rejection, and sensitive-input isolation",
+    "scope": "implementation and real crash recovery for a single base-browser Action waiting on human approval; batch, choose, capability writes, generic business side effects, task-level completion gating, livelock detection, and distributed coordination remain deferred"
   },
   "module_progress": {
     "State / Durable Execution": {
@@ -66,7 +66,7 @@
           "task-set success metrics -> Evaluation"
         ]
       },
-      "knowledge_delivery": "phase_four_deterministic_browser_effect_reconciliation_implemented_and_runtime_verified",
+      "knowledge_delivery": "phase_five_durable_approval_wait_implemented_and_runtime_verified",
       "taught_claims": [
         "Session History, Run State, Environment State, Model Context, Event, Checkpoint, Audit, and Trace have different authority boundaries.",
         "Conversation resume is not in-flight Run resume, and checkpointing alone does not make side effects safe.",
@@ -91,7 +91,12 @@
         "A click becomes reconcilable only when a unique semantic target exposes a boolean aria-expanded transition, or a same-tab HTTP(S) link has one deterministic destination URL.",
         "Navigation recovery compares before and after URL digests before attempting any target lookup, because the source link is expected to disappear after navigation.",
         "Page, semantic target, current state, and href are re-read after approval and before the dispatch checkpoint; any drift cancels the Action with zero writes.",
-        "Generic clicks and unverifiable business events remain explicit unsupported contracts rather than inheriting safety from nearby state."
+        "Generic clicks and unverifiable business events remain explicit unsupported contracts rather than inheriting safety from nearby state.",
+        "A durable human approval wait is orthogonal to the Run phase and persists request identity plus payload and presentation digests, while browser refs and approval credentials remain ephemeral.",
+        "Recovery from an approved boundary re-resolves the semantic target, revalidates the complete live effect intent, and issues a fresh single-use credential before the first dispatch checkpoint.",
+        "A rejected approval decision, cancelled Action, synthetic tool result, trajectory, and cleared wait commit atomically; repeating the same decision is idempotent and a conflicting decision cannot overwrite it.",
+        "Approval-time page or effect drift invalidates the Action with zero writes instead of silently reusing the earlier human decision.",
+        "A strong-confirmation mismatch is a rejection, never a correction: its raw input is discarded inside the confirmation boundary and cannot enter Run State, Session, Memory, Audit, or later model context."
       ],
       "targeted_interview_set": "delivered_pending_response",
       "immediate_concept_evidence": "L1_prompted",
@@ -107,7 +112,6 @@
         "Replace the local SQLite fencing assumption if execution is distributed across hosts or storage authorities.",
         "Extend deterministic reconciliation to batch, choose, and capability writes only where each underlying effect has an independent contract and Action identity.",
         "Require business idempotency keys, platform event IDs, or human reconciliation for publish, send, pay, and other non-repeatable business events.",
-        "Define durable asynchronous approval semantics if approval must survive process boundaries; current recovery discards refs and credentials and never reuses approval.",
         "Add a task-level Completion Gate plus no-progress and livelock detection after all required Actions have explicit terminal semantics.",
         "Add deterministic trace replay when the repository provides that runner."
       ]
@@ -138,9 +142,8 @@
   "next_actions": [
     "Extend Action reconciliation beyond base-browser single writes only where every effect has a deterministic independent contract.",
     "Design any additional recovery projection to require FencedRunClaim rather than a raw generation check.",
-    "Design asynchronous durable approval separately from Action reconciliation; keep credentials and browser refs ephemeral.",
     "Define task-level Completion Gate and no-progress semantics before claiming full Durable Execution.",
     "Use the phase-one RunStore event stream as the future trace-replay input without making OperationLog the execution cursor."
   ],
-  "handoff_summary": "Sellgent phase 4 now gives deterministic base-browser writes explicit effect contracts while preserving the phase 3.2 fenced reconciliation audit boundary. Value actions cover fill, clear, and native single select with before/after digests; checked actions cover check and uncheck; click is automatic only for a unique aria-expanded toggle or a deterministic same-tab HTTP(S) href. Recovery remains read-only and never replays UNKNOWN actions. Real crash runs 66c144bd-7f50-46f5-a7e5-d868fa4de05c and dcc38718-74fb-47b4-893c-46b70b13593d recovered expanded and navigation effects at generation 2 with the original write tool attempt still one and one fenced reconciliation audit each. Normal href navigation was independently URL-verified, generic click stayed unsupported, and run a1d5d4c0-3307-46b9-bdef-1dcd055b37ee cancelled when href changed after approval and before dispatch. Batch, choose, capability writes, business-event idempotency, durable asynchronous approval, Completion Gate, livelock detection, and distributed coordination remain deferred. Learner assessment remains pending; XMind remains read-only and unmodified."
+  "handoff_summary": "Sellgent phase 5 now models human approval as a durable Run wait instead of an in-process prompt. A pending request survives a crash and re-renders identically; an approved request resumes from an authorized Action using a newly resolved browser ref and a fresh Gate credential; full live-intent drift cancels before dispatch. Rejection atomically persists the decision, cancelled Action, synthetic tool result, trajectory, and cleared wait, so a later resume does not ask again. Strong-confirmation mismatches are discarded at the confirmation boundary and were verified absent from Run State, Session, Memory, Audit, and CLI history. Real runs ff16bc3a-16e9-47cb-aa6f-8cc09e387b96, 8751a71b-b3fe-494b-9d84-dcff5337882b, 44f02836-a526-498d-9a51-21fc866e92cd, and e4c3d120-6786-4acf-b3a8-0b15da73c894 cover authorized recovery, approval drift, durable rejection, and sensitive-input isolation. Batch, choose, capability writes, business-event idempotency, Completion Gate, livelock detection, and distributed coordination remain deferred. Learner assessment remains pending; XMind remains read-only and unmodified."
 }
