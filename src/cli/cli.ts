@@ -1,6 +1,6 @@
-import type { Kernel } from '../harness/kernel/loop.js';
+import type { Kernel, TurnResult } from '../harness/kernel/loop.js';
 import { Session } from '../harness/session/session.js';
-import type { SessionStore } from '../harness/session/sessionStore.js';
+import type { RunStore, SessionStore } from '../harness/session/sessionStore.js';
 import type { TemplateStore } from '../harness/memory/knowledge/templateStore.js';
 import type { MemoryStore } from '../harness/memory/storage/memoryStore.js';
 import type { LlmClient } from '../runtime/llm/types.js';
@@ -54,12 +54,15 @@ export class Cli {
   async start(
     kernel: Kernel,
     session: Session,
+    sessionId: string,
     sessionStore?: SessionStore,
+    runStore?: RunStore,
     context: { budget: number; charsPerToken: number } = { budget: 120_000, charsPerToken: 4 },
   ): Promise<void> {
     const terminal = this.deps.terminal;
     const ctrlC: CtrlCState = { running: false, lastCtrlCAt: null };
     let activeSession = session;
+    let activeSessionId = sessionId;
     // 模板跨后续回合持续生效，直到显式 clear 或替换，以支持分多轮补充模板数据。
     let templateContext: TemplateContext | undefined;
 
@@ -72,6 +75,24 @@ export class Cli {
     });
     console.log(renderBanner(renderPermissionBanner(this.deps.permissions)));
     console.log(dim('  ' + '› /resume to continue a saved conversation.\n'));
+
+    const executeTurn = async (
+      operation: (signal: AbortSignal) => Promise<TurnResult>,
+    ): Promise<void> => {
+      ctrlC.running = true;
+      this.controller = new AbortController();
+      terminal.beginTurn(this.controller.signal);
+      try {
+        const result = await operation(this.controller.signal);
+        const streamed = terminal.finishTurn();
+        this.report(result.stopReason, result.summary, streamed);
+      } finally {
+        terminal.endTurn();
+        ctrlC.running = false;
+        this.controller = null;
+        ctrlC.lastCtrlCAt = null;
+      }
+    };
 
     try {
       for (;;) {
@@ -115,10 +136,20 @@ export class Cli {
         })) continue;
 
         if (instruction === '/resume') {
-          const resumed = await resumeSession(sessionStore, (prompt) => terminal.ask(prompt));
+          const resumed = await resumeSession(
+            sessionStore,
+            runStore,
+            (prompt) => terminal.ask(prompt),
+          );
           if (resumed) {
-            activeSession = resumed;
+            activeSession = resumed.session;
+            activeSessionId = resumed.sessionId;
             templateContext = undefined;
+            if (resumed.runId) {
+              await executeTurn((signal) => (
+                kernel.resumeRun(activeSession, resumed.runId!, signal)
+              ));
+            }
           }
           continue;
         }
@@ -148,24 +179,15 @@ export class Cli {
         terminal.recordInstruction(actualInstruction);
         if (actualInstruction === 'exit' || actualInstruction === 'quit') break;
 
-        ctrlC.running = true;
-        this.controller = new AbortController();
-        terminal.beginTurn(this.controller.signal);
-        try {
-          const result = await kernel.runTurn(
+        await executeTurn((signal) => (
+          kernel.runTurn(
             activeSession,
+            activeSessionId,
             actualInstruction,
-            this.controller.signal,
+            signal,
             templateContext,
-          );
-          const streamed = terminal.finishTurn();
-          this.report(result.stopReason, result.summary, streamed);
-        } finally {
-          terminal.endTurn();
-          ctrlC.running = false;
-          this.controller = null;
-          ctrlC.lastCtrlCAt = null;
-        }
+          )
+        ));
       }
     } finally {
       await terminal.close();
@@ -186,7 +208,7 @@ export class Cli {
         console.log(dim('\nInterrupted; stopped safely.'));
         break;
       case 'error':
-        console.log(dim('\nThis turn ended on an error. You can type a new instruction.'));
+        console.log(dim('\nThis turn ended on an error. Use /resume if an interrupted task is listed.'));
         break;
     }
   }

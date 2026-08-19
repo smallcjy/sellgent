@@ -1,8 +1,26 @@
 import { randomUUID } from 'node:crypto';
+import { mkdirSync } from 'node:fs';
 import { appendFile, mkdir, readdir, readFile, rename, stat } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import type { ChatCompletionMessageParam } from 'openai/resources/chat/completions';
-import type { SessionHandle, SessionMeta, SessionStore } from './sessionStore.js';
+import { debugLog } from '../../runtime/logging/debug.js';
+import {
+  RunCheckpointError,
+  type CommitToolResultInput,
+  type CreateRunInput,
+  type DurableModelRound,
+  type DurableRun,
+  type DurableRunMeta,
+  type DurableRunStatus,
+  type PendingRunTerminal,
+  type RunCapabilityBinding,
+  type RunClaim,
+  type RunStore,
+  type SessionHandle,
+  type SessionMeta,
+  type SessionStore,
+} from './sessionStore.js';
 import { dropTrailingIncompleteTurn } from './historyRepair.js';
 import { splitTurns } from './tokenEstimate.js';
 
@@ -83,6 +101,22 @@ export class JsonlSessionStore implements SessionStore {
     await appendFile(this.activeFile, lines, 'utf-8');
   }
 
+  async appendRun(
+    sessionId: string,
+    runId: string,
+    messages: ChatCompletionMessageParam[],
+  ): Promise<void> {
+    await this.migrateIfNeeded();
+    if (messages.length === 0) return;
+    await mkdir(this.dir, { recursive: true });
+    const envelope = {
+      __meta: 'run_transcript',
+      runId,
+      messages,
+    };
+    await appendFile(this.sessionFile(sessionId), JSON.stringify(envelope) + '\n', 'utf-8');
+  }
+
   async load(): Promise<ChatCompletionMessageParam[] | null> {
     await this.migrateIfNeeded();
     return this.parseHistoryFile(this.activeFile);
@@ -144,10 +178,26 @@ export class JsonlSessionStore implements SessionStore {
    * 加载指定历史并在成功后切换活跃会话，使后续增量继续写入同一文件。
    * 读取失败不改变原活跃会话。
    */
-  async loadById(id: string): Promise<ChatCompletionMessageParam[] | null> {
-    const msgs = await this.parseHistoryFile(this.sessionFile(id));
-    if (msgs) this.activeId = id;
-    return msgs;
+  async loadById(
+    id: string,
+    excludeRunId?: string,
+  ): Promise<ChatCompletionMessageParam[] | null> {
+    const path = this.sessionFile(id);
+    try {
+      const file = await stat(path);
+      if (!file.isFile()) {
+        if (!excludeRunId) return null;
+        this.activeId = id;
+        return [];
+      }
+    } catch {
+      if (!excludeRunId) return null;
+      this.activeId = id;
+      return [];
+    }
+    const msgs = await this.parseHistoryFile(path, excludeRunId);
+    this.activeId = id;
+    return msgs ?? [];
   }
 
   /**
@@ -160,7 +210,8 @@ export class JsonlSessionStore implements SessionStore {
     this.activeId = id;
     if (name) {
       await mkdir(this.dir, { recursive: true });
-      await appendFile(this.sessionFile(id), JSON.stringify({ __meta: 'session_name', name }) + '\n', 'utf-8');
+      const metadata = { __meta: 'session_name', name };
+      await appendFile(this.sessionFile(id), JSON.stringify(metadata) + '\n', 'utf-8');
     }
     return { id };
   }
@@ -191,7 +242,10 @@ export class JsonlSessionStore implements SessionStore {
    * 逐行容错读取消息，并在内存中移除末尾协议不完整的回合。
    * metadata、坏行和半写入尾行不会进入 Session；缺失或没有完整用户回合时返回 `null`。
    */
-  private async parseHistoryFile(path: string): Promise<ChatCompletionMessageParam[] | null> {
+  private async parseHistoryFile(
+    path: string,
+    excludeRunId?: string,
+  ): Promise<ChatCompletionMessageParam[] | null> {
     let raw: string;
     try {
       raw = await readFile(path, 'utf-8');
@@ -200,12 +254,30 @@ export class JsonlSessionStore implements SessionStore {
     }
 
     const msgs: ChatCompletionMessageParam[] = [];
+    const projectedRuns = new Set<string>();
     for (const line of raw.split('\n')) {
       const trimmed = line.trim();
       if (trimmed === '') continue;
       try {
-        const parsed = JSON.parse(trimmed) as { __meta?: string } | ChatCompletionMessageParam;
-        if (parsed && typeof parsed === 'object' && '__meta' in parsed) continue;
+        const parsed = JSON.parse(trimmed) as {
+          __meta?: string;
+          runId?: string;
+          messages?: unknown[];
+        } | ChatCompletionMessageParam;
+        if (parsed && typeof parsed === 'object' && '__meta' in parsed) {
+          if (
+            parsed.__meta === 'run_transcript'
+            && typeof parsed.runId === 'string'
+            && parsed.runId !== excludeRunId
+            && !projectedRuns.has(parsed.runId)
+            && Array.isArray(parsed.messages)
+            && parsed.messages.every(isModelMessage)
+          ) {
+            projectedRuns.add(parsed.runId);
+            msgs.push(...parsed.messages as ChatCompletionMessageParam[]);
+          }
+          continue;
+        }
         msgs.push(parsed as ChatCompletionMessageParam);
       } catch {
       }
@@ -215,6 +287,435 @@ export class JsonlSessionStore implements SessionStore {
     const repaired = dropTrailingIncompleteTurn(msgs);
     if (repaired.every((m) => m.role === 'system')) return null;
     return repaired;
+  }
+}
+
+/**
+ * SQLite-backed RunStore：每次 checkpoint 在一个事务中同时提交最新快照和控制事件。
+ * Session transcript 是 terminal 投影，不参与活动 Run 的恢复判断。
+ */
+export class SqliteRunStore implements RunStore {
+  private readonly db: DatabaseSync;
+
+  constructor(filePath: string) {
+    mkdirSync(dirname(filePath), { recursive: true });
+    this.db = new DatabaseSync(filePath);
+    this.db.exec(`
+      PRAGMA foreign_keys = ON;
+      PRAGMA journal_mode = WAL;
+      PRAGMA synchronous = FULL;
+
+      CREATE TABLE IF NOT EXISTS runs (
+        run_id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('active', 'completed', 'blocked', 'aborted', 'failed')),
+        phase TEXT NOT NULL CHECK (phase IN ('ready_for_model', 'model_in_flight', 'dispatching_tools', 'projecting_session')),
+        round INTEGER NOT NULL CHECK (round >= 1),
+        generation INTEGER NOT NULL CHECK (generation >= 1),
+        state_json TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE UNIQUE INDEX IF NOT EXISTS one_active_run_per_session
+        ON runs(session_id) WHERE status = 'active';
+
+      CREATE TABLE IF NOT EXISTS run_events (
+        run_id TEXT NOT NULL,
+        sequence INTEGER NOT NULL CHECK (sequence >= 1),
+        event_type TEXT NOT NULL,
+        round INTEGER NOT NULL CHECK (round >= 1),
+        payload_json TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY(run_id, sequence),
+        FOREIGN KEY(run_id) REFERENCES runs(run_id)
+      );
+    `);
+  }
+
+  async create(input: CreateRunInput): Promise<DurableRun> {
+    const now = new Date().toISOString();
+    const run: DurableRun = {
+      schemaVersion: 1,
+      id: randomUUID(),
+      sessionId: input.sessionId,
+      instruction: input.instruction,
+      ...(input.templateContext ? { templateContext: input.templateContext } : {}),
+      status: 'active',
+      phase: 'ready_for_model',
+      round: 1,
+      maxRounds: input.maxRounds,
+      generation: 1,
+      modelId: input.modelId,
+      modelAttempts: {},
+      toolAttempts: {},
+      rounds: [],
+      trajectory: { steps: [], writes: 0, knowledgeUsed: [] },
+      lastEventSeq: 1,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    this.transaction(() => {
+      this.db.prepare(
+        `INSERT INTO runs(
+          run_id, session_id, status, phase, round, generation,
+          state_json, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        run.id,
+        run.sessionId,
+        run.status,
+        run.phase,
+        run.round,
+        run.generation,
+        JSON.stringify(run),
+        now,
+        now,
+      );
+      this.insertEvent(run, 'RUN_CREATED', {
+        instruction: run.instruction,
+        templateContext: run.templateContext ?? null,
+        maxRounds: run.maxRounds,
+        modelId: run.modelId,
+      });
+    });
+    logCheckpoint(run, 'RUN_CREATED', {});
+    return cloneRun(run);
+  }
+
+  async get(runId: string): Promise<DurableRun | null> {
+    try {
+      const row = this.db.prepare('SELECT state_json FROM runs WHERE run_id = ?').get(runId);
+      return row ? parseRun(row.state_json) : null;
+    } catch (error) {
+      if (error instanceof RunCheckpointError) throw error;
+      throw new RunCheckpointError(
+        `Run state read failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+
+  async listActive(): Promise<DurableRunMeta[]> {
+    const rows = this.db.prepare(
+      `SELECT state_json FROM runs
+       WHERE status = 'active'
+       ORDER BY updated_at DESC, run_id ASC`,
+    ).all();
+    const active: DurableRunMeta[] = [];
+    for (const row of rows) {
+      try {
+        const run = parseRun(row.state_json);
+        active.push({
+          id: run.id,
+          sessionId: run.sessionId,
+          instruction: run.instruction,
+          phase: run.phase,
+          round: run.round,
+          updatedAt: run.updatedAt,
+        });
+      } catch {
+      }
+    }
+    return active;
+  }
+
+  async claim(runId: string): Promise<DurableRun | null> {
+    let claimed: DurableRun | null = null;
+    this.transaction(() => {
+      const row = this.db.prepare(
+        `SELECT state_json FROM runs WHERE run_id = ? AND status = 'active'`,
+      ).get(runId);
+      if (!row) return;
+      const run = parseRun(row.state_json);
+      run.generation++;
+      const payload = { generation: run.generation };
+      claimed = this.writeMutation(run, 'RECOVERY_CLAIMED', payload);
+    });
+    if (claimed) logCheckpoint(claimed, 'RECOVERY_CLAIMED', {});
+    return claimed ? cloneRun(claimed) : null;
+  }
+
+  async recordRecoveryObservation(
+    claim: RunClaim,
+    observation: { url: string; snapshot: string },
+  ): Promise<DurableRun> {
+    return this.mutate(claim, 'RECOVERY_OBSERVATION', (run) => {
+      run.recoveryObservation = observation;
+      return observation;
+    });
+  }
+
+  async markModelStarted(claim: RunClaim, round: number): Promise<DurableRun> {
+    return this.mutate(claim, 'MODEL_STARTED', (run) => {
+      if (
+        run.round !== round
+        || (run.phase !== 'ready_for_model' && run.phase !== 'model_in_flight')
+        || run.rounds.some((item) => item.round === round)
+      ) throw transitionError(run, `cannot start model round ${round}`);
+      const key = String(round);
+      const attempt = (run.modelAttempts[key] ?? 0) + 1;
+      run.modelAttempts[key] = attempt;
+      run.phase = 'model_in_flight';
+      return { logicalStepId: `model:${round}`, eventRound: round, attempt };
+    });
+  }
+
+  async commitModel(
+    claim: RunClaim,
+    round: number,
+    response: import('../../runtime/llm/types.js').LlmResponse,
+    toolsetDigest: string,
+    capabilityBindings: RunCapabilityBinding[],
+    terminal?: PendingRunTerminal,
+  ): Promise<DurableRun> {
+    return this.mutate(claim, 'MODEL_COMPLETED', (run) => {
+      if (
+        run.round !== round
+        || run.phase !== 'model_in_flight'
+        || run.rounds.some((item) => item.round === round)
+      ) throw transitionError(run, `cannot complete model round ${round}`);
+      if (terminal && response.toolCalls.length > 0) {
+        throw transitionError(run, 'a terminal model result cannot contain tool calls');
+      }
+      const checkpoint: DurableModelRound = {
+        round,
+        response,
+        toolsetDigest,
+        capabilityBindings,
+        toolResults: {},
+      };
+      run.rounds.push(checkpoint);
+      if (terminal) {
+        run.phase = 'projecting_session';
+        run.pendingTerminal = terminal;
+      } else {
+        run.phase = 'dispatching_tools';
+      }
+      return {
+        logicalStepId: `model:${round}`,
+        eventRound: round,
+        response,
+        toolsetDigest,
+        capabilityBindings,
+        terminal: terminal ?? null,
+      };
+    });
+  }
+
+  async markToolStarted(
+    claim: RunClaim,
+    round: number,
+    call: import('../../runtime/llm/types.js').ToolCall,
+  ): Promise<DurableRun> {
+    return this.mutate(claim, 'TOOL_STARTED', (run) => {
+      const checkpoint = activeModelRound(run, round);
+      if (!checkpoint.response.toolCalls.some((candidate) => candidate.id === call.id)) {
+        throw transitionError(run, `tool call ${call.id} does not belong to round ${round}`);
+      }
+      if (checkpoint.toolResults[call.id]) {
+        throw transitionError(run, `tool call ${call.id} is already completed`);
+      }
+      const key = toolStepKey(round, call.id);
+      const attempt = (run.toolAttempts[key] ?? 0) + 1;
+      run.toolAttempts[key] = attempt;
+      return {
+        logicalStepId: `tool:${round}:${call.id}`,
+        eventRound: round,
+        attempt,
+        call,
+      };
+    });
+  }
+
+  async commitToolResult(
+    claim: RunClaim,
+    round: number,
+    callId: string,
+    result: CommitToolResultInput,
+  ): Promise<DurableRun> {
+    return this.mutate(claim, 'TOOL_COMPLETED', (run, now) => {
+      const checkpoint = activeModelRound(run, round);
+      const calls = checkpoint.response.toolCalls;
+      if (!calls.some((call) => call.id === callId)) {
+        throw transitionError(run, `tool call ${callId} does not belong to round ${round}`);
+      }
+      if (checkpoint.toolResults[callId]) {
+        throw transitionError(run, `tool call ${callId} is already completed`);
+      }
+      checkpoint.toolResults[callId] = {
+        content: result.content,
+        completedAt: now,
+        ...(result.evidencePack ? { evidencePack: result.evidencePack } : {}),
+        ...(result.synthetic ? { synthetic: true } : {}),
+        ...(result.stop ? { stop: result.stop } : {}),
+      };
+      run.trajectory = cloneTrajectory(result.trajectory);
+
+      if (result.stop) {
+        for (const call of calls) {
+          if (checkpoint.toolResults[call.id]) continue;
+          checkpoint.toolResults[call.id] = {
+            content: 'This tool call was not executed because finish ended the run.',
+            completedAt: now,
+            synthetic: true,
+          };
+        }
+        run.phase = 'projecting_session';
+        run.pendingTerminal = {
+          stopReason: result.stop.outcome,
+          summary: result.stop.summary,
+        };
+      } else if (calls.every((call) => checkpoint.toolResults[call.id])) {
+        run.phase = 'ready_for_model';
+        run.round = round + 1;
+      }
+
+      return {
+        logicalStepId: `tool:${round}:${callId}`,
+        eventRound: round,
+        callId,
+        result,
+      };
+    });
+  }
+
+  async prepareTerminal(
+    claim: RunClaim,
+    terminal: PendingRunTerminal,
+    pendingToolContent?: string,
+  ): Promise<DurableRun> {
+    return this.mutate(claim, 'RUN_TERMINAL_PREPARED', (run, now) => {
+      const checkpoint = run.rounds.find((candidate) => candidate.round === run.round);
+      if (checkpoint) {
+        const missing = checkpoint.response.toolCalls.filter(
+          (call) => !checkpoint.toolResults[call.id],
+        );
+        if (missing.length > 0 && !pendingToolContent) {
+          throw transitionError(run, 'pending tool calls require an explicit terminal result');
+        }
+        for (const call of missing) {
+          checkpoint.toolResults[call.id] = {
+            content: pendingToolContent!,
+            completedAt: now,
+            synthetic: true,
+          };
+        }
+      }
+      run.phase = 'projecting_session';
+      run.pendingTerminal = terminal;
+      return {
+        terminal,
+        pendingToolContent: pendingToolContent ?? null,
+      };
+    });
+  }
+
+  async completeProjection(claim: RunClaim): Promise<DurableRun> {
+    return this.mutate(claim, terminalEventType, (run) => {
+      if (run.phase !== 'projecting_session' || !run.pendingTerminal) {
+        throw transitionError(run, 'cannot complete a session projection');
+      }
+      run.status = statusForStopReason(run.pendingTerminal.stopReason);
+      return { terminal: run.pendingTerminal };
+    });
+  }
+
+  private mutate(
+    claim: RunClaim,
+    eventType: string | ((run: DurableRun) => string),
+    operation: (run: DurableRun, now: string) => Record<string, unknown>,
+  ): DurableRun {
+    let committed: DurableRun | undefined;
+    let payload: Record<string, unknown> = {};
+    let resolvedEvent = '';
+    this.transaction(() => {
+      const row = this.db.prepare(
+        `SELECT state_json FROM runs WHERE run_id = ? AND status = 'active'`,
+      ).get(claim.runId);
+      if (!row) throw new RunCheckpointError(`Active run ${claim.runId} was not found.`);
+      const run = parseRun(row.state_json);
+      if (run.generation !== claim.generation) {
+        throw new RunCheckpointError(`Run ${claim.runId} is owned by a newer recovery generation.`);
+      }
+      const now = new Date().toISOString();
+      payload = operation(run, now);
+      resolvedEvent = typeof eventType === 'function' ? eventType(run) : eventType;
+      committed = this.writeMutation(run, resolvedEvent, payload, now);
+    });
+    if (!committed) throw new RunCheckpointError(`Run ${claim.runId} checkpoint did not commit.`);
+    logCheckpoint(committed, resolvedEvent, payload);
+    return cloneRun(committed);
+  }
+
+  private writeMutation(
+    run: DurableRun,
+    eventType: string,
+    payload: Record<string, unknown>,
+    now = new Date().toISOString(),
+  ): DurableRun {
+    run.lastEventSeq++;
+    run.updatedAt = now;
+    const updated = this.db.prepare(
+      `UPDATE runs
+       SET status = ?, phase = ?, round = ?, generation = ?, state_json = ?, updated_at = ?
+       WHERE run_id = ?`,
+    ).run(
+      run.status,
+      run.phase,
+      run.round,
+      run.generation,
+      JSON.stringify(run),
+      now,
+      run.id,
+    );
+    if (Number(updated.changes) !== 1) {
+      throw new RunCheckpointError(`Run ${run.id} checkpoint lost its owner.`);
+    }
+    this.insertEvent(run, eventType, payload, now);
+    return run;
+  }
+
+  private insertEvent(
+    run: DurableRun,
+    eventType: string,
+    payload: Record<string, unknown>,
+    now = run.updatedAt,
+  ): void {
+    this.db.prepare(
+      `INSERT INTO run_events(run_id, sequence, event_type, round, payload_json, created_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    ).run(
+      run.id,
+      run.lastEventSeq,
+      eventType,
+      eventRound(run, payload),
+      JSON.stringify(payload),
+      now,
+    );
+  }
+
+  private transaction<T>(operation: () => T): T {
+    let active = false;
+    try {
+      this.db.exec('BEGIN IMMEDIATE');
+      active = true;
+      const result = operation();
+      this.db.exec('COMMIT');
+      active = false;
+      return result;
+    } catch (error) {
+      if (active) {
+        try {
+          this.db.exec('ROLLBACK');
+        } catch {
+        }
+      }
+      if (error instanceof RunCheckpointError) throw error;
+      throw new RunCheckpointError(
+        `Run checkpoint failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
   }
 }
 
@@ -233,4 +734,121 @@ function deriveName(msgs: ChatCompletionMessageParam[] | null): string {
   return text.length > DERIVED_NAME_MAX_CHARS
     ? text.slice(0, DERIVED_NAME_MAX_CHARS) + '…'
     : text;
+}
+
+function isModelMessage(value: unknown): value is ChatCompletionMessageParam {
+  return Boolean(
+    value
+    && typeof value === 'object'
+    && 'role' in value
+    && typeof value.role === 'string',
+  );
+}
+
+function parseRun(value: unknown): DurableRun {
+  if (typeof value !== 'string') throw new RunCheckpointError('Run state row is missing JSON.');
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(value);
+  } catch {
+    throw new RunCheckpointError('Run state row contains invalid JSON.');
+  }
+  if (
+    !parsed
+    || typeof parsed !== 'object'
+    || !('schemaVersion' in parsed)
+    || parsed.schemaVersion !== 1
+    || !('id' in parsed)
+    || typeof parsed.id !== 'string'
+    || !('sessionId' in parsed)
+    || typeof parsed.sessionId !== 'string'
+    || !('status' in parsed)
+    || typeof parsed.status !== 'string'
+    || !('phase' in parsed)
+    || typeof parsed.phase !== 'string'
+    || !('rounds' in parsed)
+    || !Array.isArray(parsed.rounds)
+  ) throw new RunCheckpointError('Run state row has an unsupported shape.');
+  return parsed as DurableRun;
+}
+
+function cloneRun(run: DurableRun): DurableRun {
+  return JSON.parse(JSON.stringify(run)) as DurableRun;
+}
+
+function cloneTrajectory(
+  trajectory: CommitToolResultInput['trajectory'],
+): CommitToolResultInput['trajectory'] {
+  return JSON.parse(JSON.stringify(trajectory)) as CommitToolResultInput['trajectory'];
+}
+
+function activeModelRound(run: DurableRun, round: number): DurableModelRound {
+  if (run.phase !== 'dispatching_tools' || run.round !== round) {
+    throw transitionError(run, `round ${round} is not dispatching tools`);
+  }
+  const checkpoint = run.rounds.find((candidate) => candidate.round === round);
+  if (!checkpoint) throw transitionError(run, `round ${round} has no model checkpoint`);
+  return checkpoint;
+}
+
+function toolStepKey(round: number, callId: string): string {
+  return `${round}:${callId}`;
+}
+
+function transitionError(run: DurableRun, message: string): RunCheckpointError {
+  return new RunCheckpointError(
+    `Run ${run.id} ${message} from ${run.status}/${run.phase} at round ${run.round}.`,
+  );
+}
+
+function statusForStopReason(reason: PendingRunTerminal['stopReason']): DurableRunStatus {
+  switch (reason) {
+    case 'done':
+      return 'completed';
+    case 'blocked':
+      return 'blocked';
+    case 'aborted':
+      return 'aborted';
+    case 'max_rounds':
+    case 'error':
+      return 'failed';
+  }
+}
+
+function terminalEventType(run: DurableRun): string {
+  switch (run.pendingTerminal?.stopReason) {
+    case 'done':
+      return 'RUN_COMPLETED';
+    case 'blocked':
+      return 'RUN_BLOCKED';
+    case 'aborted':
+      return 'RUN_ABORTED';
+    case 'max_rounds':
+    case 'error':
+    default:
+      return 'RUN_FAILED';
+  }
+}
+
+function logCheckpoint(
+  run: DurableRun,
+  event: string,
+  payload: Record<string, unknown>,
+): void {
+  debugLog(`[run-checkpoint] ${JSON.stringify({
+    runId: run.id,
+    sequence: run.lastEventSeq,
+    event,
+    phase: run.phase,
+    round: eventRound(run, payload),
+    generation: run.generation,
+    ...('logicalStepId' in payload ? { logicalStepId: payload.logicalStepId } : {}),
+    ...('attempt' in payload ? { attempt: payload.attempt } : {}),
+  })}`);
+}
+
+function eventRound(run: DurableRun, payload: Record<string, unknown>): number {
+  return typeof payload.eventRound === 'number' && Number.isInteger(payload.eventRound)
+    ? payload.eventRound
+    : run.round;
 }

@@ -101,6 +101,7 @@ interface SessionPackingState {
   messages: ChatCompletionMessageParam[];
   systemPrompt: string;
   restored: boolean;
+  recoveryObservation?: { url: string; snapshot: string };
 }
 
 /**
@@ -112,7 +113,9 @@ export function buildLlmView(
   opts: ViewOptions): LlmView {
     const estOpts = { charsPerToken: opts.charsPerToken };
     const { messages: lived, collapsed } = collapseSupersededObservations(state.messages);
-    const recoveryNote = state.restored ? resumedBrowserBoundary() : [];
+    const recoveryNote = state.restored
+      ? resumedBrowserBoundary(state.recoveryObservation)
+      : [];
     const view = insertAfterSystem(lived, recoveryNote);
 
     if (estimateTokens(view, estOpts) <= opts.budget) {
@@ -157,7 +160,9 @@ export function packLlmView(
     const { messages: lived, collapsed } = collapseSupersededObservations(state.messages);
     const turns = splitTurns(lived);
     const sys: ChatCompletionMessageParam = { role: 'system', content: state.systemPrompt };
-    const recovery = state.restored ? resumedBrowserBoundary() : [];
+    const recovery = state.restored
+      ? resumedBrowserBoundary(state.recoveryObservation)
+      : [];
     const callInfo = toolCallInfo(lived);
     const latestObservationId = latestPageObservationId(lived, callInfo);
     const latestObservationTurn = latestObservationId
@@ -499,7 +504,21 @@ function contextDiagnostics(input: {
  * 恢复的会话描述的是已经结束的浏览器进程，其中的页面观察和 ref 可能失效。
  * 提示在读取时动态注入而不落盘，避免它递归进入会话并改变原始历史。
  */
-function resumedBrowserBoundary(): ChatCompletionMessageParam[] {
+function resumedBrowserBoundary(
+  observation?: { url: string; snapshot: string },
+): ChatCompletionMessageParam[] {
+  if (observation) {
+    return [{
+      role: 'system',
+      content: [
+        'This task was explicitly resumed after a process restart. Reuse committed model and tool results as history, but do not trust any earlier browser element reference.',
+        `Browser URL observed at recovery: ${observation.url}`,
+        'Interactive snapshot observed at recovery:',
+        observation.snapshot,
+        'Only references from this recovery snapshot may be used. Replan from newer tool results whenever the page has changed since recovery.',
+      ].join('\n\n'),
+    }];
+  }
   return [{
     role: 'system',
     content:

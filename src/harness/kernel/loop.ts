@@ -1,8 +1,20 @@
-import { randomUUID } from 'node:crypto';
-import type { ChatCompletionMessageParam } from 'openai/resources/chat/completions';
+import { createHash } from 'node:crypto';
+import type {
+  ChatCompletionMessageParam,
+  ChatCompletionTool,
+} from 'openai/resources/chat/completions';
 import type { LlmClient } from '../../runtime/llm/types.js';
 import type { Session } from '../session/session.js';
-import type { SessionStore } from '../session/sessionStore.js';
+import {
+  RunCheckpointError,
+  type DurableModelRound,
+  type DurableRun,
+  type DurableRunStopReason,
+  type RunCapabilityBinding,
+  type RunClaim,
+  type RunStore,
+  type SessionStore,
+} from '../session/sessionStore.js';
 import type {
   Channel,
 } from '../channel/channel.js';
@@ -11,7 +23,10 @@ import type { OperationLog } from '../../runtime/logging/operationLog.js';
 import type { Gate } from '../gate/gate.js';
 import { isAbortError } from '../../runtime/interrupt.js';
 import { PAGE_CAPABILITY_REGISTRY } from './tools.js';
-import { CapabilityManager } from '../memory/capability/manager.js';
+import {
+  CapabilityManager,
+  type ActiveCapabilitySet,
+} from '../memory/capability/manager.js';
 import { CapabilityRuntime } from '../memory/capability/runtime.js';
 import { debugLog } from '../../runtime/logging/debug.js';
 import type { MemoryPort } from '../memory/port.js';
@@ -19,7 +34,12 @@ import { EvidenceLifecycle } from './evidenceLifecycle.js';
 import { KnowledgeToolExecutor } from './knowledgeExecution.js';
 import { BrowserExecutor } from './browserExecution.js';
 import { CapabilityExecutor } from './capabilityExecution.js';
-import { ToolDispatcher, type Trajectory } from './toolDispatch.js';
+import {
+  decideToolRecovery,
+  ToolDispatcher,
+  type ToolCheckpointResult,
+  type Trajectory,
+} from './toolDispatch.js';
 import { OperationRecorder } from './operationRecorder.js';
 import { RoundContext } from './roundContext.js';
 
@@ -31,7 +51,7 @@ import { RoundContext } from './roundContext.js';
  * 否则两套规则会随演进产生漂移。
  */
 
-export type StopReason = 'done' | 'blocked' | 'max_rounds' | 'aborted' | 'error';
+export type StopReason = DurableRunStopReason;
 
 export interface TurnResult {
   stopReason: StopReason;
@@ -63,6 +83,7 @@ export interface KernelDeps {
   gate: Gate;
   perception: Perception;
   sessionStore: SessionStore;
+  runStore: RunStore;
   log: OperationLog;
   ui: KernelUI;
   maxRounds: number;
@@ -110,30 +131,107 @@ export class Kernel {
   }
 
   /**
-   * 执行一个有界 Agent 回合。用户指令先写入 Session；每轮 assistant 消息必须先于对应
-   * tool result 持久化。取消或异常可能发生在副作用之后，因此会补齐 unknown 工具结果，
-   * 保持历史协议合法并要求下一轮重新观察页面。
+   * 执行一个有界 Agent 回合。Run 先持久化用户指令，再在模型结果和每个工具结果边界提交；
+   * terminal 后才把完整协议历史幂等投影到 Session，checkpoint 失败时不启动后续外部动作。
    */
   async runTurn(
     session: Session,
+    sessionId: string,
     instruction: string,
     signal?: AbortSignal,
     templateContext?: { name: string; data: string },
   ): Promise<TurnResult> {
-    // 用户提交后立即写入会话，再做模板或知识加载。这样即使准备阶段收到 Ctrl+C，
-    // 已提交的指令也不会从下一轮历史中消失。
+    let run: DurableRun;
+    try {
+      run = await this.deps.runStore.create({
+        sessionId,
+        instruction,
+        ...(templateContext ? { templateContext } : {}),
+        maxRounds: this.deps.maxRounds,
+        modelId: this.deps.llm.modelId ?? 'unknown',
+      });
+    } catch (error) {
+      this.deps.ui.onNotice(
+        checkpointFailureMessage(error),
+        'error',
+      );
+      return { stopReason: 'error', rounds: 0 };
+    }
     session.addUser(instruction);
+    return this.executeRun(session, run, false, signal);
+  }
 
-    let round = 0;
-    const runId = randomUUID();
+  /** 显式 claim 一个 active Run，重建其协议历史和实时页面边界后继续执行。 */
+  async resumeRun(
+    session: Session,
+    runId: string,
+    signal?: AbortSignal,
+  ): Promise<TurnResult> {
+    let run: DurableRun | null;
+    try {
+      run = await this.deps.runStore.claim(runId);
+    } catch (error) {
+      this.deps.ui.onNotice(checkpointFailureMessage(error), 'error');
+      return { stopReason: 'error', rounds: 0 };
+    }
+    if (!run) {
+      const summary = 'This interrupted task is no longer available to resume.';
+      this.deps.ui.onNotice(summary, 'warning');
+      return { stopReason: 'blocked', rounds: 0, summary };
+    }
+
+    hydrateSessionFromRun(session, run);
+    if (run.phase !== 'projecting_session') {
+      const observation = await this.browserExecutor.recoveryObservation(signal);
+      if (observation) {
+        try {
+          run = await this.deps.runStore.recordRecoveryObservation(
+            claimFor(run),
+            observation,
+          );
+          session.setRecoveryObservation(observation);
+        } catch (error) {
+          this.deps.ui.onNotice(checkpointFailureMessage(error), 'error');
+          return { stopReason: 'error', rounds: run.rounds.length };
+        }
+      } else {
+        this.deps.ui.onNotice(
+          'The live page could not be observed during recovery. Earlier browser references remain invalid.',
+          'warning',
+        );
+      }
+    }
+
+    const committedTools = run.rounds.reduce(
+      (count, checkpoint) => count + Object.keys(checkpoint.toolResults).length,
+      0,
+    );
+    this.deps.ui.onNotice(
+      `Resuming interrupted task ${run.id.slice(0, 8)} at round ${run.round}. `
+        + `Reusing ${run.rounds.length} committed model result${run.rounds.length === 1 ? '' : 's'} `
+        + `and ${committedTools} committed tool result${committedTools === 1 ? '' : 's'}.`,
+      'info',
+    );
+    return this.executeRun(session, run, true, signal);
+  }
+
+  private async executeRun(
+    session: Session,
+    initial: DurableRun,
+    recovered: boolean,
+    signal?: AbortSignal,
+  ): Promise<TurnResult> {
+    let current = initial;
+    const claim = claimFor(initial);
     const evidence = new EvidenceLifecycle(this.deps.memory);
+    restoreEvidence(current, evidence);
     const knowledgeTools = new KnowledgeToolExecutor({
       memory: this.deps.memory,
       ui: this.deps.ui,
       recordTiming: debugRuntimeTiming,
     });
     const browser = this.browserExecutor;
-    const trajectory: Trajectory = { steps: [], writes: 0, knowledgeUsed: [] };
+    const trajectory = cloneTrajectory(current.trajectory);
     const roundContext = new RoundContext({
       memory: this.deps.memory,
       capabilityManager: this.capabilityManager,
@@ -142,11 +240,6 @@ export class Kernel {
       minKeepTurns: this.deps.minKeepTurns,
       charsPerToken: this.deps.charsPerToken,
     });
-    const template = await roundContext.resolveTemplate(templateContext, signal);
-    if (!template.ok) {
-      this.deps.ui.onNotice(template.reason, 'warning');
-      return { stopReason: 'blocked', rounds: 0 };
-    }
     const dispatcher = new ToolDispatcher({
       capabilityManager: this.capabilityManager,
       capabilityExecutor: this.capabilityExecutor,
@@ -158,98 +251,332 @@ export class Kernel {
       record: (parsed, outcome, rawInstruction, knowledgeUsed) => (
         this.operationRecorder.record(parsed, outcome, rawInstruction, knowledgeUsed)
       ),
+      lifecycle: {
+        started: async (call, round) => {
+          await this.deps.runStore.markToolStarted(claim, round, call);
+        },
+        completed: async (call, round, result) => {
+          await this.deps.runStore.commitToolResult(
+            claim,
+            round,
+            call.id,
+            checkpointToolResult(result, trajectory),
+          );
+        },
+      },
     });
 
     try {
-      while (round < this.deps.maxRounds) {
-        if (signal?.aborted) return this.stop(session, 'aborted', round);
-        round++;
+      if (current.phase === 'projecting_session') {
+        return this.projectTerminal(session, current, claim);
+      }
 
-        const prepared = await roundContext.prepare(
+      const template = await roundContext.resolveTemplate(current.templateContext, signal);
+      if (!template.ok) {
+        this.deps.ui.onNotice(template.reason, 'warning');
+        return this.prepareTerminal(
           session,
-          instruction,
-          round,
-          template.text,
-          evidence,
-          signal,
+          current,
+          claim,
+          { stopReason: 'blocked', summary: template.reason },
         );
-        if (!prepared.ok) {
-          return this.stop(session, 'blocked', round, prepared.message);
+      }
+
+      let recoveringDispatch = recovered && current.phase === 'dispatching_tools';
+      let disclosedCapabilities: ActiveCapabilitySet | undefined;
+
+      while (current.status === 'active') {
+        if (signal?.aborted) {
+          return this.prepareTerminal(
+            session,
+            current,
+            claim,
+            { stopReason: 'aborted' },
+            'This tool call was cancelled. Its effect is unknown; inspect the current page before doing anything else.',
+          );
         }
-        const { disclosure, packed } = prepared;
 
-        const agentStarted = Date.now();
-        const agentRetriesBefore = llmRetryCount(this.deps.llm);
-        const response = await this.deps.llm.chat(packed.messages, packed.tools, {
-          ...(signal ? { signal } : {}),
-          onTextDelta: (d) => this.deps.ui.onTextDelta(d),
-        });
-        debugRuntimeTiming({
-          turnRunId: runId,
-          stage: 'main_agent',
-          round,
-          durationMs: Date.now() - agentStarted,
-          status: 'ok',
-          providerRetries: llmRetryCount(this.deps.llm) - agentRetriesBefore,
-        });
-        evidence.recordUsed(
-          response.text,
-          response.toolCalls.map((call) => call.rawArguments),
-        );
-        // 先保存包含 tool_calls 的 assistant message；dispatcher 随后追加的每个 tool result
-        // 才有合法且顺序一致的配对对象。
-        session.addAssistant(response.raw);
+        if (current.phase === 'projecting_session') {
+          return this.projectTerminal(session, current, claim);
+        }
 
-        if (response.toolCalls.length === 0) {
+        if (current.phase === 'ready_for_model' || current.phase === 'model_in_flight') {
+          if (current.round > current.maxRounds) {
+            return this.prepareTerminal(
+              session,
+              current,
+              claim,
+              { stopReason: 'max_rounds' },
+            );
+          }
+
+          const round = current.round;
+          const prepared = await roundContext.prepare(
+            session,
+            current.instruction,
+            round,
+            template.text,
+            evidence,
+            signal,
+          );
+          if (!prepared.ok) {
+            return this.prepareTerminal(
+              session,
+              current,
+              claim,
+              { stopReason: 'blocked', summary: prepared.message },
+            );
+          }
+
+          current = await this.deps.runStore.markModelStarted(claim, round);
+          const agentStarted = Date.now();
+          const agentRetriesBefore = llmRetryCount(this.deps.llm);
+          const response = await this.deps.llm.chat(
+            prepared.packed.messages,
+            prepared.packed.tools,
+            {
+              ...(signal ? { signal } : {}),
+              onTextDelta: (delta) => this.deps.ui.onTextDelta(delta),
+            },
+          );
+          debugRuntimeTiming({
+            turnRunId: current.id,
+            stage: 'main_agent',
+            round,
+            durationMs: Date.now() - agentStarted,
+            status: 'ok',
+            providerRetries: llmRetryCount(this.deps.llm) - agentRetriesBefore,
+          });
+
           const summary = response.text ?? undefined;
-          await this.maybeOfferRoute(trajectory, instruction, summary, signal);
-          return this.stop(session, 'done', round, summary);
-        }
+          current = await this.deps.runStore.commitModel(
+            claim,
+            round,
+            response,
+            toolsetDigest(prepared.packed.tools),
+            capabilityBindings(prepared.disclosure.active),
+            response.toolCalls.length === 0
+              ? { stopReason: 'done', ...(summary ? { summary } : {}) }
+              : undefined,
+          );
+          session.consumeRecoveryBoundary();
+          evidence.recordUsed(
+            response.text,
+            response.toolCalls.map((call) => call.rawArguments),
+          );
+          session.addAssistant(response.raw);
+          disclosedCapabilities = prepared.disclosure.active;
 
-        const dispatched = await dispatcher.dispatch(
-          response.toolCalls,
-          disclosure.active,
-          session,
-          trajectory,
-          instruction,
-          runId,
-          round,
-          signal,
-        );
-        if (dispatched.kind === 'stop') {
-          if (dispatched.outcome === 'done') {
+          if (response.toolCalls.length === 0) {
             await this.maybeOfferRoute(
               trajectory,
-              instruction,
-              dispatched.summary,
+              current.instruction,
+              summary,
               signal,
             );
           }
-          return this.stop(
-            session,
-            dispatched.outcome,
-            round,
+          continue;
+        }
+
+        const round = current.round;
+        let checkpoint = modelRound(current, round);
+        if (recoveringDispatch) {
+          const resolution = await this.capabilityManager.resolve(signal);
+          const recoveredTools = await this.recoverPendingTools(
+            current,
+            claim,
+            checkpoint,
+            resolution.active,
+            trajectory,
+          );
+          current = recoveredTools.run;
+          disclosedCapabilities = resolution.active;
+          recoveringDispatch = false;
+          if (recoveredTools.blocked || current.phase !== 'dispatching_tools') {
+            appendRoundToolResults(session, current, round);
+            continue;
+          }
+          checkpoint = modelRound(current, round);
+        }
+
+        const pending = checkpoint.response.toolCalls.filter(
+          (call) => !checkpoint.toolResults[call.id],
+        );
+        if (pending.length === 0) {
+          throw new Error(`Run ${current.id} has no pending tool call at its dispatch cursor.`);
+        }
+        const capabilities = disclosedCapabilities
+          ?? (await this.capabilityManager.resolve(signal)).active;
+        const dispatched = await dispatcher.dispatch(
+          pending,
+          capabilities,
+          trajectory,
+          current.instruction,
+          current.id,
+          round,
+          signal,
+        );
+        current = await requiredRun(this.deps.runStore, current.id);
+        restoreEvidence(current, evidence);
+        appendRoundToolResults(session, current, round);
+        disclosedCapabilities = undefined;
+
+        if (dispatched.kind === 'stop' && dispatched.outcome === 'done') {
+          await this.maybeOfferRoute(
+            trajectory,
+            current.instruction,
             dispatched.summary,
+            signal,
           );
         }
       }
-      return this.stop(session, 'max_rounds', round);
+
+      throw new Error(`Run ${current.id} left the active lifecycle without projection.`);
     } catch (error) {
+      if (error instanceof RunCheckpointError) {
+        this.deps.ui.onNotice(checkpointFailureMessage(error), 'error');
+        return { stopReason: 'error', rounds: current.rounds.length };
+      }
+
+      current = await this.deps.runStore.get(current.id) ?? current;
       if (isAbortError(error)) {
-        session.completePendingToolCalls(
+        return this.prepareTerminal(
+          session,
+          current,
+          claim,
+          { stopReason: 'aborted' },
           'This tool call was cancelled. Its effect is unknown; inspect the current page before doing anything else.',
         );
-        return this.stop(session, 'aborted', round);
       }
-      session.completePendingToolCalls(
-        'This tool call did not complete because this turn stopped unexpectedly. Inspect the current page before deciding what to do next.',
-      );
       this.deps.ui.onNotice(
         `This turn stopped on an error: ${error instanceof Error ? error.message : String(error)}`,
         'error',
       );
-      return this.stop(session, 'error', round);
+      return this.prepareTerminal(
+        session,
+        current,
+        claim,
+        { stopReason: 'error' },
+        'This tool call did not complete because this turn stopped unexpectedly. Inspect the current page before deciding what to do next.',
+      );
     }
+  }
+
+  private async recoverPendingTools(
+    run: DurableRun,
+    claim: RunClaim,
+    checkpoint: DurableModelRound,
+    currentCapabilities: ActiveCapabilitySet,
+    trajectory: Trajectory,
+  ): Promise<{ run: DurableRun; blocked: boolean }> {
+    const pending = checkpoint.response.toolCalls.filter(
+      (call) => !checkpoint.toolResults[call.id],
+    );
+    const decisions = pending.map((call) => ({
+      call,
+      decision: decideToolRecovery(
+        call,
+        checkpoint.capabilityBindings.find((binding) => binding.toolName === call.name),
+        currentCapabilities,
+      ),
+    }));
+    const unsafe = decisions.find(({ decision }) => decision.kind === 'block');
+    if (unsafe?.decision.kind === 'block') {
+      const summary = [
+        unsafe.decision.message,
+        'The interrupted task stopped without replaying it. Inspect the current page and start a new instruction.',
+      ].join(' ');
+      this.deps.ui.onNotice(summary, 'warning');
+      const blocked = await this.deps.runStore.prepareTerminal(
+        claim,
+        { stopReason: 'blocked', summary },
+        'This interrupted tool call was not replayed after restart. Inspect the current page before deciding what to do next.',
+      );
+      return { run: blocked, blocked: true };
+    }
+
+    let current = run;
+    for (const { call, decision } of decisions) {
+      if (decision.kind !== 'complete') continue;
+      await this.deps.runStore.markToolStarted(claim, checkpoint.round, call);
+      current = await this.deps.runStore.commitToolResult(
+        claim,
+        checkpoint.round,
+        call.id,
+        {
+          content: decision.content,
+          synthetic: true,
+          trajectory: cloneTrajectory(trajectory),
+        },
+      );
+    }
+    return { run: current, blocked: false };
+  }
+
+  private async prepareTerminal(
+    session: Session,
+    run: DurableRun,
+    claim: RunClaim,
+    terminal: { stopReason: StopReason; summary?: string },
+    pendingToolContent?: string,
+  ): Promise<TurnResult> {
+    try {
+      const prepared = run.phase === 'projecting_session'
+        ? run
+        : await this.deps.runStore.prepareTerminal(
+          claim,
+          terminal,
+          pendingToolContent,
+        );
+      const checkpoint = prepared.rounds.find((candidate) => (
+        candidate.round === prepared.round
+      ));
+      if (checkpoint?.response.toolCalls.length) {
+        appendRoundToolResults(session, prepared, checkpoint.round);
+      }
+      return this.projectTerminal(session, prepared, claim);
+    } catch (error) {
+      this.deps.ui.onNotice(checkpointFailureMessage(error), 'error');
+      return { stopReason: 'error', rounds: run.rounds.length };
+    }
+  }
+
+  private async projectTerminal(
+    session: Session,
+    run: DurableRun,
+    claim: RunClaim,
+  ): Promise<TurnResult> {
+    const terminal = run.pendingTerminal;
+    if (!terminal) {
+      this.deps.ui.onNotice(
+        'This run reached session projection without a terminal result.',
+        'error',
+      );
+      return { stopReason: 'error', rounds: run.rounds.length };
+    }
+    try {
+      await this.deps.sessionStore.appendRun(
+        run.sessionId,
+        run.id,
+        messagesForRun(run),
+      );
+      session.markPersisted();
+      await this.deps.runStore.completeProjection(claim);
+      session.consumeRecoveryBoundary();
+    } catch (error) {
+      this.deps.ui.onNotice(
+        error instanceof RunCheckpointError
+          ? checkpointFailureMessage(error)
+          : 'This run finished, but its session projection could not be committed. Use /resume to finalize it.',
+        'error',
+      );
+      return { stopReason: 'error', rounds: run.rounds.length };
+    }
+    return {
+      stopReason: terminal.stopReason,
+      rounds: run.rounds.length,
+      ...(terminal.summary ? { summary: terminal.summary } : {}),
+    };
   }
 
   /**
@@ -288,24 +615,113 @@ export class Kernel {
     }
   }
 
-  /** 尝试以 append-only 方式保存本轮新增消息；保存失败只通知 UI，不改写本轮结果。 */
-  private async stop(
-    session: Session,
-    stopReason: StopReason,
-    rounds: number,
-    summary?: string,
-  ): Promise<TurnResult> {
-    const pending = session.pendingAppend();
-    if (pending.length > 0) {
-      try {
-        await this.deps.sessionStore.append(pending);
-      } catch {
-        this.deps.ui.onNotice('This turn could not be saved to the session file.', 'info');
-      }
-    }
-    return { stopReason, rounds, ...(summary ? { summary } : {}) };
-  }
+}
 
+function claimFor(run: DurableRun): RunClaim {
+  return { runId: run.id, generation: run.generation };
+}
+
+function cloneTrajectory(trajectory: Trajectory): Trajectory {
+  return JSON.parse(JSON.stringify(trajectory)) as Trajectory;
+}
+
+function checkpointToolResult(
+  result: ToolCheckpointResult,
+  trajectory: Trajectory,
+) {
+  return {
+    ...result,
+    trajectory: cloneTrajectory(trajectory),
+  };
+}
+
+function toolsetDigest(tools: readonly ChatCompletionTool[]): string {
+  return createHash('sha256').update(JSON.stringify(tools)).digest('hex');
+}
+
+function capabilityBindings(active: ActiveCapabilitySet): RunCapabilityBinding[] {
+  return active.capabilities.flatMap((capability) => (
+    capability.operations.map((operation) => ({
+      toolName: operation.tool.name,
+      capabilityId: capability.id,
+      fingerprint: capability.fingerprint,
+      effect: operation.effect,
+    }))
+  ));
+}
+
+function modelRound(run: DurableRun, round: number): DurableModelRound {
+  const checkpoint = run.rounds.find((candidate) => candidate.round === round);
+  if (!checkpoint) {
+    throw new Error(`Run ${run.id} has no committed model result for round ${round}.`);
+  }
+  return checkpoint;
+}
+
+function hydrateSessionFromRun(session: Session, run: DurableRun): void {
+  session.addUser(run.instruction);
+  for (const checkpoint of [...run.rounds].sort((a, b) => a.round - b.round)) {
+    session.addAssistant(checkpoint.response.raw);
+    const complete = checkpoint.response.toolCalls.every(
+      (call) => checkpoint.toolResults[call.id],
+    );
+    if (!complete) continue;
+    for (const call of checkpoint.response.toolCalls) {
+      session.addToolResult(call.id, checkpoint.toolResults[call.id]!.content);
+    }
+  }
+}
+
+function appendRoundToolResults(
+  session: Session,
+  run: DurableRun,
+  round: number,
+): void {
+  const checkpoint = modelRound(run, round);
+  const missing = checkpoint.response.toolCalls.find(
+    (call) => !checkpoint.toolResults[call.id],
+  );
+  if (missing) {
+    throw new Error(`Run ${run.id} is missing the result for tool call ${missing.id}.`);
+  }
+  for (const call of checkpoint.response.toolCalls) {
+    session.addToolResult(call.id, checkpoint.toolResults[call.id]!.content);
+  }
+}
+
+function messagesForRun(run: DurableRun): ChatCompletionMessageParam[] {
+  const messages: ChatCompletionMessageParam[] = [
+    { role: 'user', content: run.instruction },
+  ];
+  for (const checkpoint of [...run.rounds].sort((a, b) => a.round - b.round)) {
+    messages.push(checkpoint.response.raw);
+    for (const call of checkpoint.response.toolCalls) {
+      const result = checkpoint.toolResults[call.id];
+      if (!result) {
+        throw new Error(`Run ${run.id} cannot project without tool result ${call.id}.`);
+      }
+      messages.push({ role: 'tool', tool_call_id: call.id, content: result.content });
+    }
+  }
+  return messages;
+}
+
+function restoreEvidence(run: DurableRun, evidence: EvidenceLifecycle): void {
+  for (const checkpoint of run.rounds) {
+    for (const [callId, result] of Object.entries(checkpoint.toolResults)) {
+      if (result.evidencePack) evidence.register(callId, result.evidencePack);
+    }
+  }
+}
+
+async function requiredRun(runStore: RunStore, runId: string): Promise<DurableRun> {
+  const run = await runStore.get(runId);
+  if (!run) throw new RunCheckpointError(`Run ${runId} disappeared after checkpoint.`);
+  return run;
+}
+
+function checkpointFailureMessage(_error: unknown): string {
+  return 'The durable checkpoint could not be committed. No later model or browser step was started. Use /resume to continue from the last committed boundary.';
 }
 
 function debugRuntimeTiming(event: {

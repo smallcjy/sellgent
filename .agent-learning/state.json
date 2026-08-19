@@ -1,0 +1,125 @@
+{
+  "schema_version": 1,
+  "updated_at": "2026-08-19T18:23:40+08:00",
+  "workspace": "/Users/Zhuanz/Documents/Project/sellgent",
+  "working_contract": {
+    "language": "zh-CN",
+    "xmind_access": "read_only",
+    "project_status": "phase_one_run_state_implemented_and_runtime_verified",
+    "current_task": "Sellgent phase-one explicit Run State and read-only checkpoint recovery are implemented and verified; prepare the next durable action/reconciliation phase."
+  },
+  "xmind": {
+    "path": "doc/Agent开发知识体系.xmind",
+    "access": "read_only",
+    "last_inspected_at": "2026-08-19T17:24:51+08:00",
+    "status": "verified_present",
+    "canonical_branch": "State / Durable Execution x Security / Guardrails",
+    "write_status": "user_owned_not_modified"
+  },
+  "roadmap": {
+    "baseline": [
+      "Agent Foundations",
+      "Agent Harness Core",
+      "Model",
+      "Loop",
+      "Context",
+      "Function & Tool Calling",
+      "State / Durable Execution",
+      "Memory",
+      "RAG",
+      "Policy, Security & Guardrails",
+      "Multi-Agent",
+      "Evaluation",
+      "Observability",
+      "Agent sustainable evolution",
+      "12-Factor Agent architecture"
+    ],
+    "active_branch": "State / Durable Execution",
+    "route_status": "phase_one_project_application_complete"
+  },
+  "current_position": {
+    "mode": "project_application",
+    "module": "State / Durable Execution",
+    "focus": "Sellgent phase-one explicit Run State, model/tool result checkpoints, and read-only crash recovery",
+    "scope": "implementation and real SIGKILL recovery verification; write reconciliation and durable approval remain deferred"
+  },
+  "module_progress": {
+    "State / Durable Execution": {
+      "pass_state": "in_progress",
+      "required_coverage_audit": "complete_for_sellgent_project_mapping",
+      "scope_contract": {
+        "canonical_here": [
+          "Run State persistence",
+          "checkpoint boundaries",
+          "action lifecycle",
+          "resume and reconciliation"
+        ],
+        "overview_here": [
+          "Session History and Model Context boundaries",
+          "approval invalidation",
+          "completion gating",
+          "trace and audit separation"
+        ],
+        "deferred_to_module": [
+          "Policy details -> Policy, Security & Guardrails",
+          "trace analytics -> Observability",
+          "task-set success metrics -> Evaluation"
+        ]
+      },
+      "knowledge_delivery": "phase_one_implemented_and_runtime_verified",
+      "taught_claims": [
+        "Session History, Run State, Environment State, Model Context, Event, Checkpoint, Audit, and Trace have different authority boundaries.",
+        "Conversation resume is not in-flight Run resume, and checkpointing alone does not make side effects safe.",
+        "A side-effect intent must be durable before dispatch; a crash in the may-have-run window becomes UNKNOWN.",
+        "Browser writes generally require live reconciliation rather than blind replay because the external site does not consume Sellgent action IDs.",
+        "Approval credentials and element refs remain ephemeral and are invalid across process restart.",
+        "Completion is blocked while required actions are UNKNOWN or externally unverified.",
+        "Phase one can guarantee reuse only for locally committed model and tool results; a provider or read tool that finished before its checkpoint may execute again after recovery.",
+        "The active RunStore, not Session History or OperationLog, is authoritative for an interrupted turn; terminal run messages are projected to Session History idempotently.",
+        "Packed model context, route selection, and browser refs are derived or ephemeral and must be rebuilt rather than treated as durable execution state."
+      ],
+      "targeted_interview_set": "delivered_pending_response",
+      "immediate_concept_evidence": "L1_prompted",
+      "scenario_evidence": "not_tested",
+      "engineering_evidence": "project_runtime_verified_not_learner_assessed",
+      "interview_defense_evidence": "not_tested",
+      "xmind_write_status": "not_requested",
+      "read_only_xmind_verification": "Run State and Durable Execution branches located; no write performed.",
+      "delayed_review_status": "not_started",
+      "outstanding_gaps": [
+        "Answer the targeted crash-window recovery question if the user wants to complete the learning module.",
+        "Design explicit durable action states for writes, including intent, dispatch, unknown, reconciliation, and verified completion.",
+        "Define restart-safe approval invalidation and live environment reconciliation before enabling write resume.",
+        "Add deterministic trace replay when the repository provides that runner."
+      ]
+    }
+  },
+  "misconceptions_and_corrections": [],
+  "delayed_review_queue": [],
+  "source_registry": [
+    {
+      "title": "Temporal architecture",
+      "url": "https://github.com/temporalio/temporal/blob/main/docs/architecture/README.md",
+      "source_type": "official_primary",
+      "modules_supported": ["State / Durable Execution"]
+    },
+    {
+      "title": "LangGraph Functional API overview",
+      "url": "https://docs.langchain.com/oss/javascript/langgraph/functional-api",
+      "source_type": "official_primary_framework_example",
+      "modules_supported": ["State / Durable Execution"]
+    },
+    {
+      "title": "Stripe idempotent requests",
+      "url": "https://docs.stripe.com/api/idempotent_requests",
+      "source_type": "official_primary_service_example",
+      "modules_supported": ["State / Durable Execution"]
+    }
+  ],
+  "next_actions": [
+    "Design phase two around explicit durable action lifecycle states instead of inferring write progress from messages.",
+    "Add live reconciliation for UNKNOWN browser writes and require fresh approval/page witnesses after restart.",
+    "Use the phase-one RunStore event stream as the future trace-replay input without making OperationLog the execution cursor."
+  ],
+  "handoff_summary": "Sellgent phase one now treats one Kernel.runTurn as one durable Run. SQLite checkpoints the complete model response before dispatch and each complete tool result before the next model step. In real run f83de3d6-f66a-44a8-b079-dfe29ddc349c, SIGKILL occurred after five committed model results and nine committed tool results; /resume claimed generation 2 at round 6, reused all committed results, created no second attempt for rounds 1-5, and completed at round 16. Fresh run f0cc0869-1c17-43ae-b2b0-7ebe0f58ae7b completed after the final transaction-failure and session-lifecycle cleanup. Pending writes, stale refs, and unclassified calls still block after restart by design. XMind remains read-only and unmodified."
+}

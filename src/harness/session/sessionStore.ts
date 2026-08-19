@@ -1,4 +1,6 @@
 import type { ChatCompletionMessageParam } from 'openai/resources/chat/completions';
+import type { LlmResponse, ToolCall } from '../../runtime/llm/types.js';
+import type { EvidencePack } from '../memory/retrieval/evidencePack.js';
 
 /**
  * Session 与对话历史持久化实现之间的异步边界。
@@ -22,6 +24,16 @@ export interface SessionStore {
    */
   append(messages: ChatCompletionMessageParam[]): Promise<void>;
 
+  /**
+   * 将一个 terminal Run 的完整消息作为单个幂等投影写入指定 Session。
+   * 同一 run id 的重复物理记录在读取时只展开一次。
+   */
+  appendRun(
+    sessionId: string,
+    runId: string,
+    messages: ChatCompletionMessageParam[],
+  ): Promise<void>;
+
   /** 归档当前活跃会话并清除活跃指向；没有可归档内容时允许无操作返回。 */
   archive(): Promise<void>;
 
@@ -34,11 +46,15 @@ export interface SessionStore {
   /**
    * 按 id 加载并切换当前活跃会话。
    * 找不到或无法恢复时返回 `null`，并保持原活跃会话不变。
+   * `excludeRunId` 表示正在恢复独立 Run；此时尚未产生 Session 文件也应绑定 id 并返回空历史。
    */
-  loadById(id: string): Promise<ChatCompletionMessageParam[] | null>;
+  loadById(
+    id: string,
+    excludeRunId?: string,
+  ): Promise<ChatCompletionMessageParam[] | null>;
 
   /**
-   * 创建并切换到新会话。名字可省略，由实现从后续历史确定性派生。
+   * 创建并切换到新会话。名字可省略，由实现从后续 terminal Run 投影确定性派生。
    */
   create(name?: string): Promise<SessionHandle>;
 }
@@ -58,4 +74,223 @@ export interface SessionMeta {
 /** 新会话的稳定句柄。 */
 export interface SessionHandle {
   id: string;
+}
+
+/** Run 的持久生命周期；只有 `active` 能继续推进执行游标。 */
+export type DurableRunStatus =
+  | 'active'
+  | 'completed'
+  | 'blocked'
+  | 'aborted'
+  | 'failed';
+
+/** active Run 的唯一下一步位置。 */
+export type DurableRunPhase =
+  | 'ready_for_model'
+  | 'model_in_flight'
+  | 'dispatching_tools'
+  | 'projecting_session';
+
+/** Kernel 对外已有停止原因在持久层中的稳定表示。 */
+export type DurableRunStopReason =
+  | 'done'
+  | 'blocked'
+  | 'max_rounds'
+  | 'aborted'
+  | 'error';
+
+/**
+ * 一轮模型披露的动态 Capability 绑定。
+ *
+ * @property toolName - 模型看见的私有工具名。
+ * @property capabilityId - 受信任 artifact 的稳定 ID。
+ * @property fingerprint - 模型决策时 artifact 的内容指纹。
+ * @property effect - 恢复时可否自动重试的声明效果。
+ */
+export type RunCapabilityBinding = {
+  toolName: string;
+  capabilityId: string;
+  fingerprint: string;
+  effect: 'read' | 'composite-write';
+};
+
+/**
+ * 已 durable commit 的单个工具结果。
+ *
+ * @property content - 回填模型协议的精确文本。
+ * @property completedAt - 本地事务提交时间。
+ * @property evidencePack - evidence 工具恢复注入所需的结构化内容。
+ * @property synthetic - 是否由恢复策略产生而未调用外部工具。
+ * @property stop - finish 工具携带的 terminal 结果。
+ */
+export type DurableToolResult = {
+  content: string;
+  completedAt: string;
+  evidencePack?: EvidencePack;
+  synthetic?: boolean;
+  stop?: { outcome: 'done' | 'blocked'; summary: string };
+};
+
+/**
+ * 一次完整模型结果及其工具 checkpoint。
+ *
+ * @property round - 与 Kernel 诊断一致的 1-based 模型轮次。
+ * @property response - 已完整收流的原始模型协议结果。
+ * @property toolsetDigest - 该模型请求实际工具 schema 的摘要。
+ * @property capabilityBindings - 动态工具在该轮绑定的 artifact 身份。
+ * @property toolResults - 按 call id 索引的已提交结果。
+ */
+export type DurableModelRound = {
+  round: number;
+  response: LlmResponse;
+  toolsetDigest: string;
+  capabilityBindings: RunCapabilityBinding[];
+  toolResults: Record<string, DurableToolResult>;
+};
+
+/**
+ * 可跨模型轮次恢复的最小轨迹。
+ *
+ * @property steps - 已执行的语义步骤。
+ * @property writes - 已观察到的实际写入数。
+ * @property snapshotBeforeLastWrite - route 学习所需的最近写前页面结构。
+ * @property urlBeforeLastWrite - 最近写前页面 URL。
+ * @property knowledgeUsed - 已用于本 Run 的知识名称。
+ */
+export type DurableTrajectory = {
+  steps: string[];
+  writes: number;
+  snapshotBeforeLastWrite?: string;
+  urlBeforeLastWrite?: string;
+  knowledgeUsed: string[];
+};
+
+/** terminal 事实先于 Session 投影提交，投影成功后才关闭 Run。 */
+export type PendingRunTerminal = {
+  stopReason: DurableRunStopReason;
+  summary?: string;
+};
+
+/**
+ * RunStore 的完整可恢复快照。
+ *
+ * @property id - 单个 `Kernel.runTurn` 的稳定 ID。
+ * @property sessionId - 完成后接收消息投影的 Session。
+ * @property instruction - 创建 Run 时已经 durable commit 的用户输入。
+ * @property templateContext - 模板调用的原始输入 envelope。
+ * @property status - 生命周期状态。
+ * @property phase - active Run 的执行游标。
+ * @property round - 当前或下一次 1-based 模型轮次。
+ * @property maxRounds - Run 创建时冻结的轮次上限。
+ * @property generation - 恢复 claim 的 fencing token。
+ * @property modelId - Run 创建时的模型身份，仅用于兼容性诊断。
+ * @property modelAttempts - 每轮发起过的 provider attempt 数。
+ * @property toolAttempts - 每个逻辑工具 step 发起过的 attempt 数。
+ * @property rounds - durable model/tool checkpoint 序列。
+ * @property trajectory - route 和归因所需的最小执行轨迹。
+ * @property recoveryObservation - 最近一次恢复时重新读取的实时页面。
+ * @property pendingTerminal - 等待幂等 Session 投影的 terminal 事实。
+ * @property lastEventSeq - 已提交控制事件的单调序号。
+ * @property createdAt - Run 创建时间。
+ * @property updatedAt - 最近 checkpoint 时间。
+ */
+export type DurableRun = {
+  schemaVersion: 1;
+  id: string;
+  sessionId: string;
+  instruction: string;
+  templateContext?: { name: string; data: string };
+  status: DurableRunStatus;
+  phase: DurableRunPhase;
+  round: number;
+  maxRounds: number;
+  generation: number;
+  modelId: string;
+  modelAttempts: Record<string, number>;
+  toolAttempts: Record<string, number>;
+  rounds: DurableModelRound[];
+  trajectory: DurableTrajectory;
+  recoveryObservation?: { url: string; snapshot: string };
+  pendingTerminal?: PendingRunTerminal;
+  lastEventSeq: number;
+  createdAt: string;
+  updatedAt: string;
+};
+
+/** `/resume` 列表所需的非敏感 active Run 摘要。 */
+export type DurableRunMeta = Pick<
+  DurableRun,
+  'id' | 'sessionId' | 'instruction' | 'phase' | 'round' | 'updatedAt'
+>;
+
+/** Run 发生进程级恢复后使用的稳定写入凭据。 */
+export type RunClaim = { runId: string; generation: number };
+
+/** 新 Run 的冻结输入。 */
+export type CreateRunInput = {
+  sessionId: string;
+  instruction: string;
+  templateContext?: { name: string; data: string };
+  maxRounds: number;
+  modelId: string;
+};
+
+/** 工具完成事务写入的全部恢复信息。 */
+export type CommitToolResultInput = {
+  content: string;
+  trajectory: DurableTrajectory;
+  evidencePack?: EvidencePack;
+  synthetic?: boolean;
+  stop?: { outcome: 'done' | 'blocked'; summary: string };
+};
+
+/**
+ * 独立于 Session History 和 OperationLog 的 durable Run 边界。
+ *
+ * @remarks
+ * 所有 mutation 都校验 {@link RunClaim}；checkpoint 失败必须在下一次模型或工具调用前抛出。
+ */
+export type RunStore = {
+  create(input: CreateRunInput): Promise<DurableRun>;
+  get(runId: string): Promise<DurableRun | null>;
+  listActive(): Promise<DurableRunMeta[]>;
+  claim(runId: string): Promise<DurableRun | null>;
+  recordRecoveryObservation(
+    claim: RunClaim,
+    observation: { url: string; snapshot: string },
+  ): Promise<DurableRun>;
+  markModelStarted(claim: RunClaim, round: number): Promise<DurableRun>;
+  commitModel(
+    claim: RunClaim,
+    round: number,
+    response: LlmResponse,
+    toolsetDigest: string,
+    capabilityBindings: RunCapabilityBinding[],
+    terminal?: PendingRunTerminal,
+  ): Promise<DurableRun>;
+  markToolStarted(
+    claim: RunClaim,
+    round: number,
+    call: ToolCall,
+  ): Promise<DurableRun>;
+  commitToolResult(
+    claim: RunClaim,
+    round: number,
+    callId: string,
+    result: CommitToolResultInput,
+  ): Promise<DurableRun>;
+  prepareTerminal(
+    claim: RunClaim,
+    terminal: PendingRunTerminal,
+    pendingToolContent?: string,
+  ): Promise<DurableRun>;
+  completeProjection(claim: RunClaim): Promise<DurableRun>;
+};
+
+/** checkpoint 不可提交时保留 active Run，调用方不得继续产生新外部动作。 */
+export class RunCheckpointError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'RunCheckpointError';
+  }
 }

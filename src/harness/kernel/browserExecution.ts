@@ -49,6 +49,11 @@ export interface BrowserReadResult {
   outcome: ChannelOutcome;
 }
 
+type ParallelReadLifecycle = {
+  started(call: ToolCall): Promise<void>;
+  completed(result: BrowserReadResult): Promise<void>;
+};
+
 export interface BrowserCommandResult {
   outcome: ChannelOutcome | VerifiedChannelOutcome;
   scrollEffect?: ScrollEffect;
@@ -90,6 +95,7 @@ export class BrowserExecutor {
     calls: readonly ToolCall[],
     turnRunId: string,
     round: number,
+    lifecycle: ParallelReadLifecycle,
     signal?: AbortSignal,
   ): Promise<BrowserReadResult[] | undefined> {
     if (calls.length <= 1) return undefined;
@@ -105,6 +111,7 @@ export class BrowserExecutor {
     }
 
     return Promise.all(reads.map(async ({ call, command, purpose }) => {
+      await lifecycle.started(call);
       const browserStarted = Date.now();
       this.deps.ui.onProgress(purpose, command);
       const outcome = await this.deps.channel.read(command, signal);
@@ -119,8 +126,28 @@ export class BrowserExecutor {
         status: ok ? 'ok' : 'error',
         parallel: true,
       });
-      return { call, command, purpose, outcome };
+      const result = { call, command, purpose, outcome };
+      await lifecycle.completed(result);
+      return result;
     }));
+  }
+
+  /**
+   * 进程恢复后重新建立当前页面事实和 Gate witness。
+   * 返回内容只进入本轮动态 Context；任何旧 snapshot ref 都不会被带入该边界。
+   */
+  async recoveryObservation(
+    signal?: AbortSignal,
+  ): Promise<{ url: string; snapshot: string } | undefined> {
+    try {
+      const structure = await this.deps.perception.structure(signal);
+      const url = await this.deps.perception.currentUrl(signal);
+      if (!url || structure.exitCode !== 0 || !structure.text.trim()) return undefined;
+      await this.deps.gate.witnessPage(signal);
+      return { url, snapshot: structure.text };
+    } catch {
+      return undefined;
+    }
   }
 
   /**
