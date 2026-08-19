@@ -10,6 +10,11 @@ import { completionEffectFrontier } from '../durable/completionFrontier.js';
 import { durableCompletionId } from '../durable/completionState.js';
 import { durableIntentDigest } from '../durable/effectContract.js';
 import {
+  emptyDurableProgress,
+  recordDurableRoundProgress,
+  type DurableProgressRound,
+} from '../durable/progressState.js';
+import {
   durableActionId,
   RunCheckpointError,
   type CommitToolResultInput,
@@ -366,6 +371,7 @@ export class SqliteRunStore implements RunStore {
       rounds: [],
       actions: {},
       trajectory: { steps: [], writes: 0, knowledgeUsed: [] },
+      progress: emptyDurableProgress(),
       lastEventSeq: 1,
       createdAt: now,
       updatedAt: now,
@@ -867,6 +873,8 @@ export class SqliteRunStore implements RunStore {
           throw transitionError(run, 'an implicit completion candidate has tool calls');
         }
 
+        const progress = recordDurableRoundProgress(run, checkpoint, now);
+
         if (decision.status === 'verified') {
           run.phase = 'projecting_session';
           run.pendingTerminal = {
@@ -881,6 +889,7 @@ export class SqliteRunStore implements RunStore {
           logicalStepId: `completion:${candidate.round}:${candidate.toolCallId ?? 'model'}`,
           candidateId,
           completionStatus: decision.status,
+          progress: progressPayload(run, progress),
           eventRound: candidate.round,
           ...(decision.status === 'rejected' ? { reason: decision.reason } : {}),
         };
@@ -938,6 +947,7 @@ export class SqliteRunStore implements RunStore {
       authorization.decidedAt = now;
       action.updatedAt = now;
       delete run.wait;
+      let progress: DurableProgressRound | undefined;
 
       if (decision.kind === 'approved') {
         action.status = 'authorized';
@@ -957,6 +967,7 @@ export class SqliteRunStore implements RunStore {
         if (checkpoint.response.toolCalls.every((call) => checkpoint.toolResults[call.id])) {
           run.phase = 'ready_for_model';
           run.round = action.round + 1;
+          progress = recordDurableRoundProgress(run, checkpoint, now);
         }
       }
 
@@ -970,6 +981,7 @@ export class SqliteRunStore implements RunStore {
         ...(decision.kind === 'rejected'
           ? { toolCallId: action.toolCallId, result: decision.result }
           : {}),
+        ...(progress ? { progress: progressPayload(run, progress) } : {}),
       };
       committed = this.writeMutation(
         run,
@@ -1077,6 +1089,7 @@ export class SqliteRunStore implements RunStore {
         ...(result.stop ? { stop: result.stop } : {}),
       };
       run.trajectory = cloneTrajectory(result.trajectory);
+      let roundClosed = false;
 
       if (result.action?.status === 'recovery_required') {
         completeSiblingCalls(
@@ -1089,6 +1102,7 @@ export class SqliteRunStore implements RunStore {
           stopReason: 'blocked',
           summary: result.action.summary,
         };
+        roundClosed = true;
       } else if (result.stop) {
         completeSiblingCalls(
           checkpoint,
@@ -1100,10 +1114,15 @@ export class SqliteRunStore implements RunStore {
           stopReason: result.stop.outcome,
           summary: result.stop.summary,
         };
+        roundClosed = true;
       } else if (calls.every((call) => checkpoint.toolResults[call.id])) {
         run.phase = 'ready_for_model';
         run.round = round + 1;
+        roundClosed = true;
       }
+      const progress = roundClosed
+        ? recordDurableRoundProgress(run, checkpoint, now)
+        : undefined;
 
       return {
         logicalStepId: `tool:${round}:${callId}`,
@@ -1115,6 +1134,7 @@ export class SqliteRunStore implements RunStore {
               actionStatus: result.action.status,
             }
           : {}),
+        ...(progress ? { progress: progressPayload(run, progress) } : {}),
         result,
       };
     });
@@ -1342,6 +1362,9 @@ function parseRun(value: unknown): DurableRun {
   if (!run.actions || typeof run.actions !== 'object' || Array.isArray(run.actions)) {
     run.actions = {};
   }
+  if (!run.progress || typeof run.progress !== 'object' || Array.isArray(run.progress)) {
+    run.progress = emptyDurableProgress();
+  }
   // Schema-1 Actions created before intentDigest derive the same non-sensitive
   // binding on read, so active Runs remain resumable without rewriting history.
   for (const action of Object.values(run.actions)) {
@@ -1440,6 +1463,16 @@ function transitionError(run: DurableRun, message: string): RunCheckpointError {
   return new RunCheckpointError(
     `Run ${run.id} ${message} from ${run.status}/${run.phase} at round ${run.round}.`,
   );
+}
+
+function progressPayload(run: DurableRun, round: DurableProgressRound): Record<string, unknown> {
+  return {
+    observedFactDigests: [...round.observedFactDigests],
+    novelFactDigests: [...round.novelFactDigests],
+    attemptDigest: round.attemptDigest,
+    frontierDigest: round.frontierDigest,
+    consecutiveNoProgressRounds: run.progress.consecutiveNoProgressRounds,
+  };
 }
 
 function sameStrings(left: readonly string[], right: readonly string[]): boolean {

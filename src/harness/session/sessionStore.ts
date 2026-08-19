@@ -12,6 +12,7 @@ import type {
   DurableCompletionWitness,
   PrepareCompletionInput,
 } from '../durable/completionState.js';
+import type { DurableProgressState } from '../durable/progressState.js';
 
 export type {
   CompletionWitnessInput,
@@ -19,6 +20,10 @@ export type {
   DurableCompletionWitness,
   PrepareCompletionInput,
 } from '../durable/completionState.js';
+export type {
+  DurableProgressRound,
+  DurableProgressState,
+} from '../durable/progressState.js';
 
 export { durableFactDigest } from '../durable/effectContract.js';
 
@@ -297,6 +302,7 @@ export type PendingRunTerminal = {
  * @property rounds - durable model/tool checkpoint 序列。
  * @property actions - 按稳定 action ID 索引的浏览器写生命周期。
  * @property trajectory - route 和归因所需的最小执行轨迹。
+ * @property progress - 仅由外部事实摘要组成的 bounded durable 进展账本。
  * @property recoveryObservation - 最近一次恢复时重新读取的实时页面。
  * @property completion - 正在检查或已经决议的任务终止候选。
  * @property pendingTerminal - 等待幂等 Session 投影的 terminal 事实。
@@ -322,6 +328,7 @@ export type DurableRun = {
   actions: Record<string, DurableAction>;
   wait?: DurableRunWait;
   trajectory: DurableTrajectory;
+  progress: DurableProgressState;
   recoveryObservation?: { url: string; snapshot: string };
   completion?: DurableCompletionState;
   pendingTerminal?: PendingRunTerminal;
