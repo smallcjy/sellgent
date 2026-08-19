@@ -18,6 +18,7 @@ import {
   type DurableAction,
   type DurableTargetIdentity,
 } from '../session/sessionStore.js';
+import type { ActionEffectResult } from '../durable/actionEffect.js';
 import {
   compareAnchor,
   isScroll,
@@ -86,11 +87,6 @@ export interface BrowserChooseResult {
   arrival?: { snapshot: string; url: string };
   writes: number;
 }
-
-/** UNKNOWN action 在新鲜页面事实上的确定性收敛结果。 */
-export type ActionReconciliationResult =
-  | { status: 'verified'; content: string }
-  | { status: 'recovery_required'; content: string };
 
 /**
  * 将浏览器类 tool call 适配到 Channel/Gate，并补充进度、计时、列标签、scroll 效果和到达页证据。
@@ -175,7 +171,7 @@ export class BrowserExecutor {
   async reconcileAction(
     action: DurableAction,
     signal?: AbortSignal,
-  ): Promise<ActionReconciliationResult> {
+  ): Promise<ActionEffectResult> {
     if (action.status !== 'unknown') {
       return recoveryRequired('The interrupted write is not in the UNKNOWN state.');
     }
@@ -213,7 +209,7 @@ export class BrowserExecutor {
 
     return {
       status: 'verified',
-      content: 'Recovered write verified from the live page; the interrupted fill was not replayed.',
+      content: 'The expected post-write state matches the live page.',
     };
   }
 
@@ -404,7 +400,7 @@ function sameDurableIdentity(
     && (expected.column === undefined || expected.column === observed.column);
 }
 
-function recoveryRequired(content: string): ActionReconciliationResult {
+function recoveryRequired(content: string): ActionEffectResult {
   return { status: 'recovery_required', content };
 }
 

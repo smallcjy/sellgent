@@ -45,6 +45,11 @@ import {
 } from './toolDispatch.js';
 import { OperationRecorder } from './operationRecorder.js';
 import { RoundContext } from './roundContext.js';
+import { ActionAudit } from '../durable/actionAudit.js';
+import {
+  ActionRecovery,
+  ActionRecoveryCheckpointError,
+} from '../durable/actionRecovery.js';
 
 /**
  * Agent 主循环：观察 → 决策 → 执行 → 再观察 → 判断。
@@ -105,6 +110,7 @@ export class Kernel {
   private readonly capabilityExecutor: CapabilityExecutor;
   private readonly browserExecutor: BrowserExecutor;
   private readonly operationRecorder: OperationRecorder;
+  private readonly actionRecovery: ActionRecovery;
 
   constructor(private readonly deps: KernelDeps) {
     this.capabilityRuntime = new CapabilityRuntime(deps.channel);
@@ -130,6 +136,10 @@ export class Kernel {
       log: deps.log,
       gate: deps.gate,
       ui: deps.ui,
+    });
+    this.actionRecovery = new ActionRecovery({
+      audit: new ActionAudit(deps.log),
+      effect: this.browserExecutor,
     });
   }
 
@@ -470,6 +480,10 @@ export class Kernel {
         this.deps.ui.onNotice(checkpointFailureMessage(error), 'error');
         return { stopReason: 'error', rounds: current.rounds.length };
       }
+      if (error instanceof ActionRecoveryCheckpointError) {
+        this.deps.ui.onNotice(error.message, 'error');
+        return { stopReason: 'error', rounds: current.rounds.length };
+      }
 
       current = await this.deps.runStore.get(current.id) ?? current;
       if (isAbortError(error)) {
@@ -544,10 +558,7 @@ export class Kernel {
         return { run: blocked, blocked: true };
       }
 
-      const audit = await this.operationRecorder.verifiedActionAudit(run.id, action.id);
-      const reconciliation = audit.ok
-        ? await this.browserExecutor.reconcileAction(action, signal)
-        : { status: 'recovery_required' as const, content: audit.reason };
+      const reconciliation = await this.actionRecovery.reconcile(run.id, action, signal);
       if (reconciliation.status === 'verified') {
         trajectory.steps.push(action.purpose);
         trajectory.writes++;
@@ -563,7 +574,7 @@ export class Kernel {
           action: {
             actionId: action.id,
             status: reconciliation.status,
-            auditRecorded: audit.ok,
+            auditRecorded: reconciliation.auditRecorded,
             summary: reconciliation.content,
           },
         },

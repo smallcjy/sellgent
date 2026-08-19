@@ -13,13 +13,8 @@ interface OperationRecorderDeps {
   ui: OperationRecorderUI;
 }
 
-/** 把一条写审计绑定到可恢复 Action 的稳定身份。 */
+/** 把一条执行审计绑定到可恢复 Action 的稳定身份。 */
 export type ActionAuditContext = { runId: string; actionId: string };
-
-/** UNKNOWN 对账前对 action-bound 审计记录的完整性检查。 */
-export type ActionAuditCheck =
-  | { ok: true }
-  | { ok: false; reason: string };
 
 export class OperationRecorder {
   constructor(private readonly deps: OperationRecorderDeps) {}
@@ -99,42 +94,6 @@ export class OperationRecorder {
       this.deps.ui.onNotice('This step could not be written to the audit log.', 'info');
       return false;
     }
-  }
-
-  /**
-   * 要求 action 恰好存在一条已执行且写后验证成功的审计记录。
-   *
-   * @param runId - 恢复中 Run 的稳定 ID。
-   * @param actionId - UNKNOWN action 的稳定 ID。
-   * @returns 审计记录可用时返回 ok；缺失、重复或未验证均返回可展示原因。
-   */
-  async verifiedActionAudit(runId: string, actionId: string): Promise<ActionAuditCheck> {
-    const matches = (await this.deps.log.load()).filter((entry) => (
-      entry.recordType === 'write_operation'
-      && entry.runId === runId
-      && entry.actionId === actionId
-    ));
-    if (matches.length !== 1) {
-      return {
-        ok: false,
-        reason: matches.length === 0
-          ? 'No durable audit record exists for the interrupted write.'
-          : 'More than one durable audit record exists for the interrupted write.',
-      };
-    }
-    const [entry] = matches;
-    if (
-      entry?.recordType !== 'write_operation'
-      || entry.status !== 'executed'
-      || entry.verification?.checked !== true
-      || entry.verification.ok !== true
-    ) {
-      return {
-        ok: false,
-        reason: 'The durable audit record does not prove a successfully verified write.',
-      };
-    }
-    return { ok: true };
   }
 }
 

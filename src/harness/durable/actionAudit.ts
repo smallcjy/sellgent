@@ -1,0 +1,197 @@
+import type {
+  ActionReconciliationLogEntry,
+  OperationLogEntry,
+  OperationLogRecord,
+} from '../../runtime/logging/operationLog.js';
+import type { DurableAction } from '../session/sessionStore.js';
+
+interface ActionAuditLog {
+  append(entry: OperationLogRecord): Promise<void>;
+  loadRequired(): Promise<OperationLogRecord[]>;
+}
+
+/** Action 恢复时可接受的互斥审计事实。 */
+export type ActionAuditEvidence =
+  | { kind: 'missing' }
+  | { kind: 'verified_execution' }
+  | { kind: 'verified_reconciliation' }
+  | { kind: 'conflict'; reason: string }
+  | { kind: 'unavailable'; reason: string };
+
+/** 对账审计的持久化结果；持久层故障与证据冲突必须由上层分别处理。 */
+export type ReconciliationAuditCommit =
+  | {
+      ok: true;
+      evidence: Extract<ActionAuditEvidence, {
+        kind: 'verified_execution' | 'verified_reconciliation';
+      }>;
+      appended: boolean;
+    }
+  | { ok: false; kind: 'conflict' | 'persistence'; reason: string };
+
+/**
+ * Action 审计的读写边界。
+ *
+ * @remarks
+ * 原执行审计和效果对账审计是互斥的终态证据。稳定 event ID 让单执行器在
+ * “审计已追加、Run checkpoint 未提交”的崩溃后复用原记录；任何重复或冲突记录
+ * 都会被识别为 conflict，而不是被静默挑选。
+ */
+export class ActionAudit {
+  constructor(private readonly log: ActionAuditLog) {}
+
+  /** 分类与当前 durable Action 绑定的完整审计证据。 */
+  async inspect(runId: string, action: DurableAction): Promise<ActionAuditEvidence> {
+    let records: OperationLogRecord[];
+    try {
+      records = await this.log.loadRequired();
+    } catch {
+      return {
+        kind: 'unavailable',
+        reason: 'The durable audit log could not be read for action recovery.',
+      };
+    }
+    const execution = records.filter((entry): entry is OperationLogEntry => (
+      entry.recordType === 'write_operation'
+      && entry.runId === runId
+      && entry.actionId === action.id
+    ));
+    const expectedEventId = reconciliationEventId(action.id);
+    const reconciliation = records.filter((entry): entry is ActionReconciliationLogEntry => (
+      entry.recordType === 'action_reconciliation'
+      && (
+        (entry.runId === runId && entry.actionId === action.id)
+        || entry.eventId === expectedEventId
+      )
+    ));
+
+    if (execution.length > 1 || reconciliation.length > 1) {
+      return conflict('More than one terminal audit record exists for the interrupted write.');
+    }
+    if (execution.length === 1 && reconciliation.length === 1) {
+      return conflict('Execution and reconciliation audits both claim the interrupted write.');
+    }
+    if (execution.length === 1) {
+      return validExecutionAudit(execution[0]!)
+        ? { kind: 'verified_execution' }
+        : conflict('The execution audit does not prove a successfully verified write.');
+    }
+    if (reconciliation.length === 1) {
+      return validReconciliationAudit(
+        reconciliation[0]!,
+        expectedEventId,
+        runId,
+        action,
+      )
+        ? { kind: 'verified_reconciliation' }
+        : conflict('The reconciliation audit is not valid for this interrupted write.');
+    }
+    return { kind: 'missing' };
+  }
+
+  /**
+   * 为已由实时页面验证的 expected-after 效果追加或复用一条审计。
+   *
+   * @remarks 调用方必须先完成页面对账；本方法不读取页面，也不推断原执行归因。
+   */
+  async commitEffectVerification(
+    runId: string,
+    action: DurableAction,
+  ): Promise<ReconciliationAuditCommit> {
+    const existing = await this.inspect(runId, action);
+    if (existing.kind === 'verified_execution' || existing.kind === 'verified_reconciliation') {
+      return { ok: true, evidence: existing, appended: false };
+    }
+    if (existing.kind === 'conflict') {
+      return { ok: false, kind: 'conflict', reason: existing.reason };
+    }
+    if (existing.kind === 'unavailable') {
+      return { ok: false, kind: 'persistence', reason: existing.reason };
+    }
+    if (action.reconciliation.kind !== 'fill_value') {
+      return {
+        ok: false,
+        kind: 'conflict',
+        reason: 'This action has no auditable expected-after reconciliation contract.',
+      };
+    }
+
+    try {
+      await this.log.append({
+        recordType: 'action_reconciliation',
+        eventId: reconciliationEventId(action.id),
+        timestamp: new Date().toISOString(),
+        runId,
+        actionId: action.id,
+        actor: 'system',
+        actionVerb: action.verb,
+        reconciliationKind: action.reconciliation.kind,
+        pageDigest: action.pageDigest,
+        result: 'effect_verified',
+        executionAttribution: 'unknown',
+        verification: {
+          checked: true,
+          ok: true,
+          source: 'live_page',
+          basis: 'expected_after',
+        },
+      });
+    } catch {
+      return {
+        ok: false,
+        kind: 'persistence',
+        reason: 'The reconciliation audit could not be committed.',
+      };
+    }
+
+    const committed = await this.inspect(runId, action);
+    if (committed.kind === 'verified_reconciliation') {
+      return { ok: true, evidence: committed, appended: true };
+    }
+    if (committed.kind === 'conflict') {
+      return { ok: false, kind: 'conflict', reason: committed.reason };
+    }
+    if (committed.kind === 'unavailable') {
+      return { ok: false, kind: 'persistence', reason: committed.reason };
+    }
+    return {
+      ok: false,
+      kind: 'persistence',
+      reason: 'The reconciliation audit could not be read back after it was appended.',
+    };
+  }
+}
+
+function validExecutionAudit(entry: OperationLogEntry): boolean {
+  return entry.status === 'executed'
+    && entry.verification?.checked === true
+    && entry.verification.ok === true;
+}
+
+function validReconciliationAudit(
+  entry: ActionReconciliationLogEntry,
+  eventId: string,
+  runId: string,
+  action: DurableAction,
+): boolean {
+  return entry.eventId === eventId
+    && entry.runId === runId
+    && entry.actionId === action.id
+    && entry.actionVerb === action.verb
+    && entry.reconciliationKind === action.reconciliation.kind
+    && entry.pageDigest === action.pageDigest
+    && entry.result === 'effect_verified'
+    && entry.executionAttribution === 'unknown'
+    && entry.verification.checked === true
+    && entry.verification.ok === true
+    && entry.verification.source === 'live_page'
+    && entry.verification.basis === 'expected_after';
+}
+
+function reconciliationEventId(actionId: string): string {
+  return `action-reconciliation:${actionId}`;
+}
+
+function conflict(reason: string): Extract<ActionAuditEvidence, { kind: 'conflict' }> {
+  return { kind: 'conflict', reason };
+}

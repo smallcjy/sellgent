@@ -1,12 +1,12 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-08-19T20:45:35+08:00",
+  "updated_at": "2026-08-19T21:27:20+08:00",
   "workspace": "/Users/Zhuanz/Documents/Project/sellgent",
   "working_contract": {
     "language": "zh-CN",
     "xmind_access": "read_only",
-    "project_status": "phase_two_durable_fill_reconciliation_implemented_and_runtime_verified",
-    "current_task": "Sellgent explicit durable Action State and UNKNOWN fill reconciliation are implemented and verified; prepare expansion to additional write kinds and asynchronous approval."
+    "project_status": "phase_three_missing_execution_audit_reconciliation_implemented_and_runtime_verified",
+    "current_task": "Sellgent can now reconcile an UNKNOWN fill whose original execution audit is absent by recording effect verification with unknown execution attribution; prepare executor fencing and additional write-specific contracts."
   },
   "xmind": {
     "path": "doc/Agent开发知识体系.xmind",
@@ -35,13 +35,13 @@
       "12-Factor Agent architecture"
     ],
     "active_branch": "State / Durable Execution",
-    "route_status": "phase_two_project_application_complete"
+    "route_status": "phase_three_project_application_complete"
   },
   "current_position": {
     "mode": "project_application",
     "module": "State / Durable Execution",
-    "focus": "Sellgent explicit Action State, may-have-run UNKNOWN transitions, and deterministic fill reconciliation",
-    "scope": "implementation and real SQLite-lock plus SIGKILL recovery verification; non-fill writes and durable asynchronous approval remain deferred"
+    "focus": "Sellgent UNKNOWN fill reconciliation across missing execution audit, live page state, and idempotent reconciliation audit",
+    "scope": "implementation and real write-after-audit-block plus SIGKILL recovery verification; concurrent executor fencing, non-fill writes, and durable asynchronous approval remain deferred"
   },
   "module_progress": {
     "State / Durable Execution": {
@@ -66,7 +66,7 @@
           "task-set success metrics -> Evaluation"
         ]
       },
-      "knowledge_delivery": "phase_two_fill_reconciliation_implemented_and_runtime_verified",
+      "knowledge_delivery": "phase_three_missing_execution_audit_reconciliation_implemented_and_runtime_verified",
       "taught_claims": [
         "Session History, Run State, Environment State, Model Context, Event, Checkpoint, Audit, and Trace have different authority boundaries.",
         "Conversation resume is not in-flight Run resume, and checkpointing alone does not make side effects safe.",
@@ -78,18 +78,22 @@
         "The active RunStore, not Session History or OperationLog, is authoritative for an interrupted turn; terminal run messages are projected to Session History idempotently.",
         "Packed model context, route selection, and browser refs are derived or ephemeral and must be rebuilt rather than treated as durable execution state.",
         "Sellgent now persists one Action per base-browser write with intent_committed, dispatching, unknown, and terminal resolution states.",
-        "UNKNOWN fill recovery requires one action-bound verified audit plus a fresh same-page, unique-target, expected-value match; it never replays the original fill."
+        "UNKNOWN fill recovery requires a fresh same-page, unique-target, expected-value match and never replays the original fill.",
+        "When the original execution audit is absent, a live expected-after match proves only that the effect exists; execution attribution remains unknown.",
+        "A distinct action_reconciliation audit with a stable event ID closes that evidence gap without masquerading as an execution record.",
+        "An unavailable reconciliation audit sink leaves the Action UNKNOWN so a later resume can retry evidence projection without replaying the write."
       ],
       "targeted_interview_set": "delivered_pending_response",
       "immediate_concept_evidence": "L1_prompted",
       "scenario_evidence": "not_tested",
-      "engineering_evidence": "phase_two_project_runtime_verified_not_learner_assessed",
+      "engineering_evidence": "phase_three_project_runtime_verified_not_learner_assessed",
       "interview_defense_evidence": "not_tested",
       "xmind_write_status": "not_requested",
       "read_only_xmind_verification": "Run State and Durable Execution branches located; no write performed.",
       "delayed_review_status": "not_started",
       "outstanding_gaps": [
         "Answer the targeted crash-window recovery question if the user wants to complete the learning module.",
+        "Add concurrent executor fencing and an atomic or reconciled cross-store audit projection boundary.",
         "Extend deterministic reconciliation beyond base-browser fill to click, batch, choose, and capability writes only where an effect contract is possible.",
         "Define durable asynchronous approval semantics if approval must survive process boundaries; current recovery discards refs and credentials and never reuses approval.",
         "Add deterministic trace replay when the repository provides that runner."
@@ -119,9 +123,10 @@
     }
   ],
   "next_actions": [
+    "Add executor fencing before treating stable reconciliation event IDs as a cross-process uniqueness guarantee.",
     "Extend Action reconciliation one write kind at a time, beginning only where a deterministic live effect contract can be stated.",
     "Design asynchronous durable approval separately from Action reconciliation; keep credentials and browser refs ephemeral.",
     "Use the phase-one RunStore event stream as the future trace-replay input without making OperationLog the execution cursor."
   ],
-  "handoff_summary": "Sellgent phase two now gives each base-browser write an explicit durable Action. Intent and dispatch boundaries commit before the external result; recovery claims turn unresolved dispatching Actions into UNKNOWN. Base fill can reconcile only from one verified action-bound audit plus a fresh same-page, unique semantic target and expected-value digest match, and never replays the old fill, ref, credential, or approval. In real run 59b6f9fd-a444-4268-9d86-233937d34c96, the page write and audit completed while a SQLite lock prevented TOOL_COMPLETED; after SIGKILL, /resume claimed generation 2, recorded UNKNOWN, reconciled the live value to verified, kept the original fill attempt count at one, and completed the task. Other write kinds still block after restart. Learner assessment remains pending; XMind remains read-only and unmodified."
+  "handoff_summary": "Sellgent phase three now closes the crash window where a base fill changed the page but the original execution audit never committed. ActionAudit classifies execution, reconciliation, missing, conflict, and unavailable evidence; ActionRecovery combines that with the read-only live-page contract outside Kernel. When expected-after matches and execution evidence is absent, it appends one action_reconciliation record that states effect_verified and executionAttribution unknown, then commits the Action verified without replaying fill. In real run b6f1ab2f-a6de-4298-9cc6-9fbd2e0b1381, the fill completed while a FIFO blocked its original audit; after SIGKILL, /resume generated exactly one reconciliation audit, retained fill tool attempt count one, verified the Action, and completed the Run. Concurrent executor fencing, cross-store atomic projection, other write kinds, and durable asynchronous approval remain deferred. Learner assessment remains pending; XMind remains read-only and unmodified."
 }
