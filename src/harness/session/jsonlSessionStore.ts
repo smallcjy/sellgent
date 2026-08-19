@@ -10,6 +10,7 @@ import { completionEffectFrontier } from '../durable/completionFrontier.js';
 import { durableCompletionId } from '../durable/completionState.js';
 import { durableIntentDigest } from '../durable/effectContract.js';
 import {
+  durableProgressStop,
   emptyDurableProgress,
   recordDurableRoundProgress,
   type DurableProgressRound,
@@ -884,6 +885,7 @@ export class SqliteRunStore implements RunStore {
         } else {
           run.phase = 'ready_for_model';
           run.round = candidate.round + 1;
+          applyProgressStop(run, now);
         }
         return {
           logicalStepId: `completion:${candidate.round}:${candidate.toolCallId ?? 'model'}`,
@@ -968,6 +970,7 @@ export class SqliteRunStore implements RunStore {
           run.phase = 'ready_for_model';
           run.round = action.round + 1;
           progress = recordDurableRoundProgress(run, checkpoint, now);
+          applyProgressStop(run, now);
         }
       }
 
@@ -1123,6 +1126,7 @@ export class SqliteRunStore implements RunStore {
       const progress = roundClosed
         ? recordDurableRoundProgress(run, checkpoint, now)
         : undefined;
+      if (progress && run.phase === 'ready_for_model') applyProgressStop(run, now);
 
       return {
         logicalStepId: `tool:${round}:${callId}`,
@@ -1472,6 +1476,22 @@ function progressPayload(run: DurableRun, round: DurableProgressRound): Record<s
     attemptDigest: round.attemptDigest,
     frontierDigest: round.frontierDigest,
     consecutiveNoProgressRounds: run.progress.consecutiveNoProgressRounds,
+    ...(run.progress.terminal ? { terminal: { ...run.progress.terminal } } : {}),
+  };
+}
+
+function applyProgressStop(run: DurableRun, detectedAt: string): void {
+  const stop = durableProgressStop(run.progress);
+  if (!stop) return;
+  run.progress.terminal = {
+    reason: stop.reason,
+    round: stop.round,
+    detectedAt,
+  };
+  run.phase = 'projecting_session';
+  run.pendingTerminal = {
+    stopReason: 'blocked',
+    summary: stop.summary,
   };
 }
 

@@ -57,6 +57,7 @@ import {
 } from '../durable/actionRecovery.js';
 import { CompletionGate } from '../durable/completionGate.js';
 import { BrowserCompletionRevalidator } from './completionRevalidation.js';
+import { durableProgressPrompt } from '../durable/progressState.js';
 
 /**
  * Agent 主循环：观察 → 决策 → 执行 → 再观察 → 判断。
@@ -499,11 +500,15 @@ export class Kernel {
           }
 
           const round = current.round;
+          const requiredRuntimeContext = [
+            template.text,
+            durableProgressPrompt(current.progress),
+          ].filter(Boolean).join('\n\n');
           const prepared = await roundContext.prepare(
             session,
             current.instruction,
             round,
-            template.text,
+            requiredRuntimeContext,
             evidence,
             signal,
           );

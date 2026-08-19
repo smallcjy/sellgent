@@ -9,6 +9,16 @@ import type {
 
 export const DURABLE_PROGRESS_FACT_LIMIT = 64;
 export const DURABLE_PROGRESS_ROUND_LIMIT = 8;
+export const DURABLE_PROGRESS_STALL_LIMIT = 3;
+
+export type DurableProgressStopReason = 'no_progress' | 'livelock';
+
+/** Progress policy 触发的持久化终止事实。 */
+export type DurableProgressTerminal = {
+  reason: DurableProgressStopReason;
+  round: number;
+  detectedAt: string;
+};
 
 /** 一轮关闭时由真实工具结果派生的 bounded progress 记录。 */
 export type DurableProgressRound = {
@@ -31,11 +41,55 @@ export type DurableProgressState = {
   factDigests: string[];
   recentRounds: DurableProgressRound[];
   consecutiveNoProgressRounds: number;
+  terminal?: DurableProgressTerminal;
 };
 
 /** Run 创建或读取旧 schema-1 数据时使用的空账本。 */
 export function emptyDurableProgress(): DurableProgressState {
   return { factDigests: [], recentRounds: [], consecutiveNoProgressRounds: 0 };
+}
+
+/**
+ * 返回连续停滞的结构化原因；同一 frontier 上重复同一 attempt 是更具体的 livelock。
+ */
+export function durableProgressStop(
+  progress: DurableProgressState,
+): { reason: DurableProgressStopReason; round: number; summary: string } | undefined {
+  if (progress.consecutiveNoProgressRounds < DURABLE_PROGRESS_STALL_LIMIT) return undefined;
+  const stalled = progress.recentRounds.slice(-DURABLE_PROGRESS_STALL_LIMIT);
+  if (
+    stalled.length < DURABLE_PROGRESS_STALL_LIMIT
+    || stalled.some((round) => round.novelFactDigests.length > 0)
+  ) return undefined;
+
+  const first = stalled[0];
+  const livelock = stalled.every((round) => (
+    round.attemptDigest === first.attemptDigest
+    && round.frontierDigest === first.frontierDigest
+  ));
+  return livelock
+    ? {
+        reason: 'livelock',
+        round: stalled.at(-1)!.round,
+        summary: 'The run repeated the same action against the same external state for 3 rounds without discovering a new fact. It stopped to avoid a livelock.',
+      }
+    : {
+        reason: 'no_progress',
+        round: stalled.at(-1)!.round,
+        summary: 'The run completed 3 consecutive rounds without discovering a new external fact. It stopped to avoid unbounded work.',
+      };
+}
+
+/** 由 durable ledger 派生、仅注入下一轮模型视图的停滞提醒。 */
+export function durableProgressPrompt(progress: DurableProgressState): string {
+  if (progress.terminal) return '';
+  if (progress.consecutiveNoProgressRounds === 1) {
+    return '[Run progress] The last completed round discovered no new external fact. Change approach or obtain genuinely new evidence instead of repeating the same attempt.';
+  }
+  if (progress.consecutiveNoProgressRounds === 2) {
+    return '[Run progress] Two consecutive rounds discovered no new external fact. The next stagnant round will stop this run. Change strategy, or finish as blocked if external progress is impossible.';
+  }
+  return '';
 }
 
 /**
