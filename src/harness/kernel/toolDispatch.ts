@@ -36,9 +36,7 @@ import {
   RETRIEVE_EVIDENCE_TOOL_NAME,
 } from './tools.js';
 import {
-  parseBrowserBatchCall,
   parseBrowserCall,
-  parseBrowserChooseCall,
   parseFinish,
   parseKnowledgeCall,
   parseRetrieveEvidenceCall,
@@ -151,9 +149,18 @@ export class ToolDispatcher {
 
     for (const call of calls) {
       await this.deps.lifecycle.started(call, round);
+      const unsupportedWrite = durableUnsupportedWrite(call, capabilities);
+      if (unsupportedWrite) {
+        await this.complete(call, round, {
+          content: unsupportedWrite,
+          synthetic: true,
+          stop: { outcome: 'blocked', summary: unsupportedWrite },
+        });
+        return { kind: 'stop', outcome: 'blocked', summary: unsupportedWrite };
+      }
       const capability = await this.deps.capabilityExecutor.execute(call, capabilities, signal);
       if (capability.kind === 'rejected') {
-        await this.complete(call, round, { content: capability.content });
+        await this.complete(call, round, { content: capability.content, synthetic: true });
         continue;
       }
       if (capability.kind === 'executed') {
@@ -213,68 +220,11 @@ export class ToolDispatcher {
         continue;
       }
 
-      if (call.name === BROWSER_BATCH_TOOL_NAME) {
-        const parsed = parseBrowserBatchCall(call.rawArguments);
-        if (!parsed.ok) {
-          await this.complete(call, round, { content: parsed.message });
-          continue;
-        }
-        const executed = await this.deps.browser.executeBatch(
-          parsed.commands,
-          parsed.purpose,
-          this.deps.captureRouteArrival,
-          signal,
-        );
-        trajectory.steps.push(executed.purpose);
-        trajectory.writes += executed.writes;
-        applyArrival(trajectory, executed.arrival);
-        if (executed.writes > 0) this.deps.capabilityManager.invalidate();
-        for (let index = 0; index < executed.outcomes.length; index++) {
-          const command = parsed.commands[index];
-          const outcome = executed.outcomes[index];
-          if (!command || !outcome) continue;
-          await this.deps.record(
-            { command: [...command], purpose: executed.purpose },
-            outcome,
-            instruction,
-            trajectory.knowledgeUsed,
-          );
-        }
-        await this.complete(call, round, { content: executed.content });
-        continue;
-      }
-
-      if (call.name === BROWSER_CHOOSE_TOOL_NAME) {
-        const parsed = parseBrowserChooseCall(call.rawArguments);
-        if (!parsed.ok) {
-          await this.complete(call, round, { content: parsed.message });
-          continue;
-        }
-        const executed = await this.deps.browser.executeChoose(
-          parsed.spec,
-          parsed.purpose,
-          this.deps.captureRouteArrival,
-          signal,
-        );
-        trajectory.steps.push(executed.purpose);
-        trajectory.writes += executed.writes;
-        applyArrival(trajectory, executed.arrival);
-        if (executed.writes > 0) this.deps.capabilityManager.invalidate();
-        await this.deps.record(
-          { command: executed.command, purpose: executed.purpose },
-          executed.outcome,
-          instruction,
-          trajectory.knowledgeUsed,
-        );
-        await this.complete(call, round, { content: executed.content });
-        continue;
-      }
-
       if (call.name !== BROWSER_TOOL_NAME) {
         await this.complete(call, round, {
           content: `There is no tool named "${call.name}". Use "${BROWSER_TOOL_NAME}", `
-            + `"${BROWSER_BATCH_TOOL_NAME}", "${BROWSER_CHOOSE_TOOL_NAME}", `
-            + `"${KNOWLEDGE_TOOL_NAME}", "${RETRIEVE_EVIDENCE_TOOL_NAME}", or "${FINISH_TOOL_NAME}".`,
+            + `"${KNOWLEDGE_TOOL_NAME}", "${RETRIEVE_EVIDENCE_TOOL_NAME}", `
+            + `or "${FINISH_TOOL_NAME}".`,
         });
         continue;
       }
@@ -449,6 +399,25 @@ export type ToolRecoveryDecision =
   | { kind: 'retry' }
   | { kind: 'complete'; content: string }
   | { kind: 'block'; message: string };
+
+/** 在任何 Gate 或页面程序运行前识别尚无 Action contract 的复合写入。 */
+function durableUnsupportedWrite(
+  call: ToolCall,
+  current: ActiveCapabilitySet,
+): string | undefined {
+  if (call.name === BROWSER_BATCH_TOOL_NAME || call.name === BROWSER_CHOOSE_TOOL_NAME) {
+    return `${call.name} cannot execute durably yet. No page change was dispatched. `
+      + 'Use one supported browser write at a time in a new task.';
+  }
+  const capability = capabilityForTool(call.name, current.capabilities);
+  if (!capability) return undefined;
+  const operation = capability.operations.find(
+    (candidate) => candidate.tool.name === call.name,
+  );
+  if (operation?.effect !== 'composite-write') return undefined;
+  return `The ${capability.id} capability operation ${operation.name} is a composite write `
+    + 'and cannot execute durably yet. No page change was dispatched.';
+}
 
 /** 根据持久模型绑定和当前页面能力决定 pending call 是否允许在新进程中执行。 */
 export function decideToolRecovery(

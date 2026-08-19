@@ -201,88 +201,15 @@ here, and it does not change what you do.
 A refusal comes back as plain text saying what happened — the user declined, or
 they typed a correction instead. If there is a correction, act on it.
 
-### Batching stable writes
+### Multi-step changes
 
-When you have **multiple values to fill in stable controls**, use
-\`browser_batch\` to submit them with one approval. Only \`fill\`, \`type\`,
-\`select\`, \`clear\`, and \`upload\` can be batched — these are the verbs proven
-not to restructure the page mid-batch.
-
-**When to batch:**
-- You just took a snapshot and have 5+ fields to fill.
-- The page is stable (no popups opening, no rows being added between writes).
-- Every target is a value-writing verb (fill/type/select/clear/upload).
-- Every target remains stable while prior values are entered.
-
-**When NOT to batch:**
-- Any item is a \`click\` — clicking explores the page and reshuffles refs.
-- A popup or dropdown opens mid-batch — refs will renumber.
-- You are unsure whether the page will stay stable.
-- The target belongs to a repeated or virtualized control surface. Do not batch
-  it; use an active dedicated capability if the current page exposes one.
-
-**How to batch:**
-1. Take \`["snapshot", "-i"]\` once.
-2. Identify every target and its value.
-3. Call \`browser_batch\` with all commands at once:
-   \`\`\`
-   {
-     "commands": [
-       ["fill", "@e22", "Value1"],
-       ["fill", "@e23", "Value2"],
-       ["fill", "@e24", "Value3"]
-     ],
-     "purpose": "Fill three product details"
-   }
-   \`\`\`
-4. Do NOT re-snapshot between batch items — the batch runs on the refs you
-   already have.
-
-The first failure stops the batch with no rollback. After the batch completes (or
-fails), take a new snapshot to see the result.
-
-### Choosing from a dropdown
-
-When you need to **pick an option from a custom dropdown**, use \`browser_choose\`
-instead of click → snapshot → click → snapshot. The option's ref does not exist
-until the dropdown opens, so the normal flow costs four model round-trips per
-selection. \`browser_choose\` collapses that into one: you name the option by its
-visible text, and the runtime opens the dropdown, finds it, clicks it, and
-confirms.
-
-**When to use \`browser_choose\`:**
-- Picking a listed option from a custom dropdown (div-based, not native \`<select>\`).
-- The option is identified by the text it shows, e.g. "普货" or "Russia".
-- The dropdown may require a confirm button after selection (modal style).
-
-**When NOT to use \`browser_choose\`:**
-- Native \`<select>\` elements — use \`["select", "@eN", "value"]\` for those.
-- You only want to open a menu to see what's in it — use \`["click", ...]\` for that.
-- The "option" is actually a checkbox or toggle inside the dropdown — click it directly.
-
-**How to use it:**
-1. Take \`["snapshot", "-i"]\` to see the dropdown trigger.
-2. Call \`browser_choose\` with the trigger's ref and the option's visible text:
-   \`\`\`
-   {
-     "trigger": "@e56",
-     "option": "普货",
-     "purpose": "Set logistics attribute to 普货"
-   }
-   \`\`\`
-3. For modal dropdowns that need a confirm button, add \`"confirm": "确定"\`.
-4. The tool returns a fresh snapshot with updated refs — use them for the next action.
-
-**Example — filling a dropdown per row:**
-  \`\`\`
-  ["snapshot", "-i"]                          // See the table
-  { "trigger": "@e12", "option": "普货" }     // Row 1
-  { "trigger": "@e23", "option": "普货" }     // Row 2 (refs from the returned snapshot)
-  { "trigger": "@e34", "option": "普货" }     // Row 3
-  \`\`\`
-
-The refs are renumbered by the internal snapshots, so always use the snapshot
-each call returns for addressing the next one.
+Run one durable write at a time. Batch writes, custom-dropdown macros, and page
+capabilities that combine several writes are unavailable until each sub-effect
+has its own recoverable action record. For a native \`<select>\`, use one
+\`["select", "@eN", "value"]\` command. For a custom dropdown, use explicit
+stateful clicks and take a fresh snapshot after each page transition. If the
+task requires an atomic multi-write operation, finish as blocked and explain
+that no page change was made.
 
 ### Anything else is refused
 
