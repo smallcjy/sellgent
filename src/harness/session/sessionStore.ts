@@ -1,7 +1,9 @@
-import { createHash } from 'node:crypto';
 import type { ChatCompletionMessageParam } from 'openai/resources/chat/completions';
 import type { LlmResponse, ToolCall } from '../../runtime/llm/types.js';
+import type { DurableEffectContract } from '../durable/effectContract.js';
 import type { EvidencePack } from '../memory/retrieval/evidencePack.js';
+
+export { durableFactDigest } from '../durable/effectContract.js';
 
 /**
  * Session 与对话历史持久化实现之间的异步边界。
@@ -195,9 +197,7 @@ export type DurableTargetIdentity = {
  * @remarks
  * 只保存规范化值的摘要，不保存可能敏感的明文；不支持的写入保持显式 unsupported。
  */
-export type DurableReconciliationContract =
-  | { kind: 'fill_value'; expectedValueDigest: string }
-  | { kind: 'unsupported' };
+export type DurableReconciliationContract = DurableEffectContract;
 
 /**
  * 单个浏览器写操作的 durable authority。
@@ -211,6 +211,7 @@ export type DurableReconciliationContract =
  * @property pageDigest - intent commit 时页面 URL 的摘要。
  * @property target - 模型选择目标时的语义身份；缺失时不得自动对账。
  * @property reconciliation - 可执行的恢复对账契约。
+ * @property intentDigest - 绑定动词、页面、目标和效果契约的稳定摘要。
  * @property auditRecorded - terminal action 是否已有唯一审计记录。
  * @property resolutionSummary - 状态收敛时的非敏感说明。
  * @property preparedAt - intent commit 时间。
@@ -226,6 +227,7 @@ export type DurableAction = {
   pageDigest: string;
   target?: DurableTargetIdentity;
   reconciliation: DurableReconciliationContract;
+  intentDigest: string;
   auditRecorded?: boolean;
   resolutionSummary?: string;
   preparedAt: string;
@@ -421,18 +423,6 @@ export class RunCheckpointError extends Error {
     super(message);
     this.name = 'RunCheckpointError';
   }
-}
-
-/**
- * 生成不含明文事实的稳定摘要。
- *
- * @param value - 写入时或对账时的事实值。
- * @returns 规范化字符串的 SHA-256 十六进制摘要。
- * @remarks 写入与恢复比较必须共同调用该函数，避免规范化规则漂移。
- */
-export function durableFactDigest(value: unknown): string {
-  const normalized = value === null || value === undefined ? '' : String(value).trim();
-  return createHash('sha256').update(normalized).digest('hex');
 }
 
 /**

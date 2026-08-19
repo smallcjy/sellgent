@@ -6,8 +6,11 @@ import type {
 import type { LlmClient } from '../../runtime/llm/types.js';
 import type { Session } from '../session/session.js';
 import {
-  durableActionId,
   durableFactDigest,
+  type DurableEffectContract,
+} from '../durable/effectContract.js';
+import {
+  durableActionId,
   RunCheckpointError,
   type DurableAction,
   type DurableModelRound,
@@ -36,6 +39,7 @@ import type { MemoryPort } from '../memory/port.js';
 import { EvidenceLifecycle } from './evidenceLifecycle.js';
 import { KnowledgeToolExecutor } from './knowledgeExecution.js';
 import { BrowserExecutor } from './browserExecution.js';
+import { BrowserEffectReconciler } from './browserEffectReconciler.js';
 import { CapabilityExecutor } from './capabilityExecution.js';
 import {
   decideToolRecovery,
@@ -139,7 +143,7 @@ export class Kernel {
     });
     this.actionRecovery = new ActionRecovery({
       audit: new ActionAudit(deps.log),
-      effect: this.browserExecutor,
+      effect: new BrowserEffectReconciler(deps.perception),
       fence: deps.runStore,
     });
   }
@@ -283,15 +287,7 @@ export class Kernel {
             purpose: durableActionPurpose(intent),
             pageDigest: durableFactDigest(intent.pageDigest),
             ...(intent.target ? { target: { ...intent.target } } : {}),
-            reconciliation:
-              intent.verb === 'fill'
-              && intent.target
-              && intent.expectedValue !== undefined
-                ? {
-                    kind: 'fill_value',
-                    expectedValueDigest: durableFactDigest(intent.expectedValue),
-                  }
-                : { kind: 'unsupported' },
+            reconciliation: durableEffectOf(intent),
           });
           return durableActionId(claim.runId, round, call.id);
         },
@@ -759,6 +755,27 @@ function durableActionPurpose(intent: WriteRecoveryIntent): string {
   return target.column
     ? `${intent.verb} ${identity} in column "${target.column}"`
     : `${intent.verb} ${identity}`;
+}
+
+function durableEffectOf(intent: WriteRecoveryIntent): DurableEffectContract {
+  if (!intent.target) {
+    return { kind: 'unsupported', reason: 'missing_target_identity' };
+  }
+  switch (intent.effect.kind) {
+    case 'fill_value':
+      return {
+        kind: 'fill_value',
+        expectedValueDigest: durableFactDigest(intent.effect.expectedAfter),
+      };
+    case 'checked_equals':
+      return {
+        kind: 'checked_equals',
+        expectedBefore: intent.effect.expectedBefore,
+        expectedAfter: intent.effect.expectedAfter,
+      };
+    case 'unsupported':
+      return { kind: 'unsupported', reason: intent.effect.reason };
+  }
 }
 
 function cloneTrajectory(trajectory: Trajectory): Trajectory {

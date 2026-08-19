@@ -95,14 +95,14 @@ export class ActionRecovery {
           auditRecorded: true,
           content:
             'Recovered write verified from its execution audit and the live page; '
-            + 'the interrupted fill was not replayed.',
+            + 'the interrupted action was not replayed.',
         }
       : {
           status: 'verified',
           auditRecorded: true,
           content:
             'The expected post-write state matches the live page. The original execution '
-            + 'is not attributable, and the interrupted fill was not replayed.',
+            + 'is not attributable, and the interrupted action was not replayed.',
         };
   }
 }

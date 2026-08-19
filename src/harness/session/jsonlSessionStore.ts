@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { ChatCompletionMessageParam } from 'openai/resources/chat/completions';
 import { debugLog } from '../../runtime/logging/debug.js';
+import { durableIntentDigest } from '../durable/effectContract.js';
 import {
   durableActionId,
   RunCheckpointError,
@@ -614,6 +615,12 @@ export class SqliteRunStore implements RunStore {
         pageDigest: input.pageDigest,
         ...(input.target ? { target: input.target } : {}),
         reconciliation: input.reconciliation,
+        intentDigest: durableIntentDigest({
+          verb: input.verb,
+          pageDigest: input.pageDigest,
+          ...(input.target ? { target: input.target } : {}),
+          effect: input.reconciliation,
+        }),
         preparedAt: now,
         updatedAt: now,
       };
@@ -950,6 +957,17 @@ function parseRun(value: unknown): DurableRun {
   // normalized here so old active runs remain resumable without a migration.
   if (!run.actions || typeof run.actions !== 'object' || Array.isArray(run.actions)) {
     run.actions = {};
+  }
+  // Schema-1 Actions created before intentDigest derive the same non-sensitive
+  // binding on read, so active Runs remain resumable without rewriting history.
+  for (const action of Object.values(run.actions)) {
+    if (typeof action.intentDigest === 'string' && action.intentDigest.length > 0) continue;
+    action.intentDigest = durableIntentDigest({
+      verb: action.verb,
+      pageDigest: action.pageDigest,
+      ...(action.target ? { target: action.target } : {}),
+      effect: action.reconciliation,
+    });
   }
   return run;
 }

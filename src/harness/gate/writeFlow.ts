@@ -14,6 +14,11 @@ import { judge } from './judge.js';
 import { readbackState, readbackTarget } from './readback.js';
 import { checkRefFreshness, RefWitness, VALUE_WRITING_VERBS } from './refFreshness.js';
 import { classifySensitivity } from './sensitivity.js';
+import {
+  captureWriteEffect,
+  validateCheckedPrecondition,
+  type WriteEffectIntent,
+} from './writeEffect.js';
 
 export interface WriteFlowDeps {
   channel: Channel;
@@ -43,7 +48,7 @@ export type WriteRecoveryIntent = {
   verb: string;
   pageDigest: string;
   target?: RefIdentity;
-  expectedValue?: unknown;
+  effect: WriteEffectIntent;
 };
 
 /** 单条写操作进入可能执行区间前的 durable checkpoint 回调。 */
@@ -180,7 +185,20 @@ export async function requestWrite(
     };
   }
 
-  const intent = probeResult.intent;
+  const plannedState = await readbackState(
+    deps.perception,
+    command,
+    probeResult.role,
+    signal,
+  );
+  const plannedAriaChecked = await readAriaChecked(deps.perception, command, signal);
+  const effect = captureWriteEffect(
+    command,
+    probeResult.intent.after,
+    plannedState,
+    plannedAriaChecked,
+  );
+  const intent = presentEffect(probeResult.intent, effect, plannedAriaChecked);
   const sensitivity = intent.sensitivity!;
   const pageDigest = await deps.pageDigest(signal);
   if (lifecycle) {
@@ -189,11 +207,8 @@ export async function requestWrite(
       verb: command[0]!,
       pageDigest,
       ...(target ? { target } : {}),
-      ...(intent.after !== undefined ? { expectedValue: intent.after } : {}),
+      effect,
     });
-    // dispatching 表示已打开“下一个持久边界前可能产生外部结果”的区间。
-    // 它在等待人工批准前提交，因此进程中断时必须保守进入 UNKNOWN。
-    await lifecycle.dispatchStarted();
   }
   const decision = deps.decide(sensitivity.level);
   let approvalMode: ApprovalMode = 'auto';
@@ -223,12 +238,52 @@ export async function requestWrite(
     deps.onAutoApproved(summary);
   }
 
+  // 审批不授权一个已经变化的页面。重新校验发生在 dispatch checkpoint 之前，
+  // 因此此处中断或拒绝仍能被恢复为“确定没有进入可能写入区间”。
+  const postApprovalRefusal = await preflightWrite(deps, command, signal);
+  if (postApprovalRefusal) {
+    return {
+      kind: 'refused',
+      reason: 'page-changed-after-approval',
+      message:
+        'The write target changed after approval. Nothing was written. ' +
+        postApprovalRefusal.message,
+    };
+  }
+  const currentPageDigest = await deps.pageDigest(signal);
+  if (currentPageDigest !== pageDigest) {
+    return {
+      kind: 'refused',
+      reason: 'page-changed-after-approval',
+      message: 'The page changed after approval. Nothing was written.',
+    };
+  }
+  const stateBefore = await readbackState(
+    deps.perception,
+    command,
+    probeResult.role,
+    signal,
+  );
+  const currentAriaChecked = await readAriaChecked(deps.perception, command, signal);
+  const checkedPreconditionFailure = validateCheckedPrecondition(
+    effect,
+    stateBefore,
+    currentAriaChecked,
+  );
+  if (checkedPreconditionFailure) {
+    return {
+      kind: 'refused',
+      reason: 'page-changed-after-approval',
+      message: checkedPreconditionFailure,
+    };
+  }
+
   const targetColumn = columnOf(deps.witness, command[1]);
   const boundTarget = intent.targetLabel ?? command.join(' ');
   const credential = deps.issueCredential({
     target: targetColumn ? `${boundTarget} in column "${targetColumn}"` : boundTarget,
     columnVerified: targetColumn !== undefined,
-    pageDigest,
+    pageDigest: currentPageDigest,
     before: intent.before,
     after: intent.after,
     approvalMode,
@@ -237,8 +292,9 @@ export async function requestWrite(
     ...(sensitivity.reason ? { sensitivityReason: sensitivity.reason } : {}),
   });
 
-  // 有状态控件必须比较紧邻写入前后的页面状态；浏览器进程成功退出不能证明点击已生效。
-  const stateBefore = await readbackState(deps.perception, command, probeResult.role, signal);
+  // dispatching 只覆盖浏览器命令可能已经产生外部效果、但工具结果尚未 durable commit
+  // 的区间。等待审批和审批后校验都保持 intent_committed。
+  await lifecycle?.dispatchStarted();
   const outcome = await deps.channel.write(command, credential, signal);
   if (outcome.kind === 'refused') return outcome;
 
@@ -262,6 +318,38 @@ export async function requestWrite(
     stateChange,
   );
   return { ...outcome, verdict };
+}
+
+async function readAriaChecked(
+  perception: Perception,
+  command: readonly string[],
+  signal?: AbortSignal,
+): Promise<string | undefined> {
+  const verb = command[0];
+  const target = command[1];
+  if ((verb !== 'check' && verb !== 'uncheck') || !target) return undefined;
+  try {
+    const observed = await perception.attribute(target, 'aria-checked', signal);
+    if (observed.exitCode !== 0 && observed.exitCode !== null) return undefined;
+    return observed.text;
+  } catch {
+    return undefined;
+  }
+}
+
+function presentEffect(
+  intent: WriteIntent,
+  effect: WriteEffectIntent,
+  ariaChecked: string | undefined,
+): WriteIntent {
+  if (intent.verb !== 'check' && intent.verb !== 'uncheck') return intent;
+  const expectedAfter = intent.verb === 'check' ? 'checked' : 'unchecked';
+  const before = ariaChecked?.trim().toLowerCase() === 'mixed'
+    ? 'mixed'
+    : effect.kind === 'checked_equals'
+      ? effect.expectedBefore ? 'checked' : 'unchecked'
+      : intent.before;
+  return { ...intent, before, after: expectedAfter };
 }
 
 function targetIdentity(

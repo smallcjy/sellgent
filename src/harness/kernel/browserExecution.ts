@@ -14,12 +14,6 @@ import { renderVerdict } from '../gate/judge.js';
 import { annotateColumns, resolveColumns } from '../perception/columnLabels.js';
 import type { Perception } from '../perception/perception.js';
 import {
-  durableFactDigest,
-  type DurableAction,
-  type DurableTargetIdentity,
-} from '../session/sessionStore.js';
-import type { ActionEffectResult } from '../durable/actionEffect.js';
-import {
   compareAnchor,
   isScroll,
   readAnchor,
@@ -158,59 +152,6 @@ export class BrowserExecutor {
     } catch {
       return undefined;
     }
-  }
-
-  /**
-   * 用新页面上唯一的语义目标和实时值对账 UNKNOWN fill。
-   *
-   * @param action - 已恢复为 UNKNOWN 且不含旧 ref/明文值的 durable action。
-   * @param signal - 取消新鲜页面观察的信号。
-   * @returns 只有页面、目标和值摘要全部匹配才是 verified，其余均需人工恢复。
-   * @remarks 该方法只执行 probe，绝不重放 action 中的浏览器写入。
-   */
-  async reconcileAction(
-    action: DurableAction,
-    signal?: AbortSignal,
-  ): Promise<ActionEffectResult> {
-    if (action.status !== 'unknown') {
-      return recoveryRequired('The interrupted write is not in the UNKNOWN state.');
-    }
-    if (action.reconciliation.kind !== 'fill_value' || !action.target) {
-      return recoveryRequired('This interrupted write has no automatic reconciliation contract.');
-    }
-
-    const url = await this.deps.perception.currentUrl(signal);
-    if (!url || durableFactDigest(url) !== action.pageDigest) {
-      return recoveryRequired('The live page no longer matches the page where the write was dispatched.');
-    }
-
-    const refs = action.target.column === undefined
-      ? await this.deps.perception.refMap(signal)
-      : await this.deps.perception.refMapWithColumns(signal);
-    const matches = [...refs.entries()].filter(([, identity]) => (
-      sameDurableIdentity(action.target!, identity)
-    ));
-    if (matches.length !== 1) {
-      return recoveryRequired(
-        matches.length === 0
-          ? 'The write target is no longer present on the live page.'
-          : 'The write target is ambiguous on the live page.',
-      );
-    }
-
-    const [ref] = matches[0]!;
-    const observed = await this.deps.perception.value(`@${ref}`, signal);
-    if (observed.exitCode !== 0) {
-      return recoveryRequired('The live value of the write target could not be read.');
-    }
-    if (durableFactDigest(observed.text) !== action.reconciliation.expectedValueDigest) {
-      return recoveryRequired('The live value does not match the effect expected from the interrupted write.');
-    }
-
-    return {
-      status: 'verified',
-      content: 'The expected post-write state matches the live page.',
-    };
   }
 
   /**
@@ -389,19 +330,6 @@ export class BrowserExecutor {
       ...(arrival ? { arrival } : {}),
     };
   }
-}
-
-function sameDurableIdentity(
-  expected: DurableTargetIdentity,
-  observed: DurableTargetIdentity,
-): boolean {
-  return expected.role === observed.role
-    && expected.name === observed.name
-    && (expected.column === undefined || expected.column === observed.column);
-}
-
-function recoveryRequired(content: string): ActionEffectResult {
-  return { status: 'recovery_required', content };
 }
 
 export function isSnapshot(command: readonly string[]): boolean {

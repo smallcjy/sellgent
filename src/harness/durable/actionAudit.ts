@@ -3,6 +3,7 @@ import type {
   OperationLogEntry,
   OperationLogRecord,
 } from '../../runtime/logging/operationLog.js';
+import { isReconcilableEffect } from './effectContract.js';
 import type { DurableAction, FencedRunClaim } from '../session/sessionStore.js';
 
 type ActionAuditLog = {
@@ -111,7 +112,7 @@ export class ActionAudit {
     if (existing.kind === 'unavailable') {
       return { ok: false, kind: 'persistence', reason: existing.reason };
     }
-    if (action.reconciliation.kind !== 'fill_value') {
+    if (!isReconcilableEffect(action.reconciliation)) {
       return {
         ok: false,
         kind: 'conflict',
@@ -130,6 +131,7 @@ export class ActionAudit {
         actor: 'system',
         actionVerb: action.verb,
         reconciliationKind: action.reconciliation.kind,
+        intentDigest: action.intentDigest,
         pageDigest: action.pageDigest,
         result: 'effect_verified',
         executionAttribution: 'unknown',
@@ -186,6 +188,10 @@ function validReconciliationAudit(
     && entry.fence.generation >= 1
     && entry.actionVerb === action.verb
     && entry.reconciliationKind === action.reconciliation.kind
+    && (
+      entry.intentDigest === action.intentDigest
+      || (entry.intentDigest === undefined && action.reconciliation.kind === 'fill_value')
+    )
     && entry.pageDigest === action.pageDigest
     && entry.result === 'effect_verified'
     && entry.executionAttribution === 'unknown'

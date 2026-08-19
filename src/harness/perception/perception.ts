@@ -101,6 +101,29 @@ export class Perception {
   }
 
   /**
+   * 读取单个 DOM 属性，供 Gate 和恢复对账识别不能折叠为布尔值的状态。
+   * 缺失属性返回空字符串；拒绝或非零退出仍保留在 Observation 中，由调用方决定是否可用。
+   */
+  async attribute(
+    target: string,
+    name: string,
+    signal?: AbortSignal,
+  ): Promise<Observation> {
+    const command = ['get', 'attr', target, name];
+    const outcome = await this.channel.probe(command, signal);
+    if (outcome.kind === 'refused') {
+      return { command, text: outcome.message, exitCode: null };
+    }
+    const { result } = outcome;
+    return {
+      command,
+      text: extractValue(result.stdout),
+      ...(result.stderr ? { errorText: result.stderr } : {}),
+      exitCode: result.exitCode,
+    };
+  }
+
+  /**
    * 读取元素当前视口坐标，用于校验滚动是否生效。不可测量时返回 undefined，必须与
    * “确认没有移动”区分；单元素 probe 也比完整 snapshot diff 更轻量。
    */
