@@ -31,7 +31,19 @@ export class BrowserEffectReconciler implements ActionEffectReconciler {
     }
 
     const url = await this.perception.currentUrl(signal);
-    if (!url || durableFactDigest(url) !== action.pageDigest) {
+    if (!url) {
+      return recoveryRequired('The live page URL could not be read.');
+    }
+    const livePageDigest = durableFactDigest(url);
+    if (action.reconciliation.kind === 'url_equals') {
+      return this.reconcileNavigation(
+        action.pageDigest,
+        livePageDigest,
+        action.reconciliation.expectedBeforeDigest,
+        action.reconciliation.expectedAfterDigest,
+      );
+    }
+    if (livePageDigest !== action.pageDigest) {
       return recoveryRequired('The live page no longer matches the page where the write was dispatched.');
     }
 
@@ -56,6 +68,14 @@ export class BrowserEffectReconciler implements ActionEffectReconciler {
         );
       case 'checked_equals':
         return this.reconcileChecked(
+          ref,
+          action.target.role,
+          action.reconciliation.expectedBefore,
+          action.reconciliation.expectedAfter,
+          signal,
+        );
+      case 'expanded_equals':
+        return this.reconcileExpanded(
           ref,
           action.target.role,
           action.reconciliation.expectedBefore,
@@ -132,6 +152,44 @@ export class BrowserEffectReconciler implements ActionEffectReconciler {
       );
     }
     return recoveryRequired('The live checked state matches neither side of the interrupted write contract.');
+  }
+
+  private async reconcileExpanded(
+    ref: string,
+    role: string,
+    expectedBefore: boolean,
+    expectedAfter: boolean,
+    signal?: AbortSignal,
+  ): Promise<ActionEffectResult> {
+    const observed = await this.perception.state(ref, role, signal);
+    if (typeof observed?.expanded !== 'boolean') {
+      return recoveryRequired('The live expanded state of the click target could not be read.');
+    }
+    if (observed.expanded === expectedAfter) return effectVerified();
+    if (observed.expanded === expectedBefore) {
+      return recoveryRequired(
+        'The live target still matches its pre-click expanded state; the interrupted click was not replayed.',
+      );
+    }
+    return recoveryRequired('The live expanded state matches neither side of the interrupted click contract.');
+  }
+
+  private reconcileNavigation(
+    pageDigest: string,
+    livePageDigest: string,
+    expectedBeforeDigest: string,
+    expectedAfterDigest: string,
+  ): ActionEffectResult {
+    if (pageDigest !== expectedBeforeDigest) {
+      return recoveryRequired('The navigation contract does not match its dispatch page.');
+    }
+    if (livePageDigest === expectedAfterDigest) return effectVerified();
+    if (livePageDigest === expectedBeforeDigest) {
+      return recoveryRequired(
+        'The browser is still on the pre-navigation page; the interrupted click was not replayed.',
+      );
+    }
+    return recoveryRequired('The live URL matches neither side of the interrupted navigation contract.');
   }
 }
 

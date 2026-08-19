@@ -1,4 +1,4 @@
-import type { Channel, VerifiedChannelOutcome } from '../channel/channel.js';
+import type { Channel, Verdict, VerifiedChannelOutcome } from '../channel/channel.js';
 import type { Perception, RefIdentity } from '../perception/perception.js';
 import type { PermissionLevel } from '../../runtime/config/config.js';
 import type { ApprovalCredential, ApprovalMode, CredentialRequest } from './credential.js';
@@ -21,8 +21,10 @@ import { classifySensitivity } from './sensitivity.js';
 import {
   captureWriteEffect,
   executableWriteCommand,
+  validateClickPrecondition,
   validateCheckedPrecondition,
   validateValuePrecondition,
+  type ClickNavigationFacts,
   type WriteEffectIntent,
 } from './writeEffect.js';
 
@@ -191,10 +193,12 @@ export async function requestWrite(
     };
   }
 
+  const plannedClickTarget = await probeClickTarget(deps.perception, command, signal);
+  const plannedRole = plannedClickTarget?.identity.role ?? probeResult.role;
   const plannedState = await readbackState(
     deps.perception,
     command,
-    probeResult.role,
+    plannedRole,
     signal,
   );
   const plannedAriaChecked = await readAriaChecked(deps.perception, command, signal);
@@ -204,17 +208,26 @@ export async function requestWrite(
     probeResult.role,
     signal,
   );
+  const pageDigest = await deps.pageDigest(signal);
+  const plannedNavigation = await probeClickNavigation(
+    deps.perception,
+    command,
+    plannedRole,
+    pageDigest,
+    signal,
+  );
   const effect = captureWriteEffect(command, {
     valueBefore: probeResult.valueBefore,
     stateBefore: plannedState,
     ...(plannedAriaChecked !== undefined ? { ariaChecked: plannedAriaChecked } : {}),
     nativeSingleSelect,
+    clickTargetBound: plannedClickTarget?.unique === true,
+    ...(plannedNavigation ? { navigation: plannedNavigation } : {}),
   });
   const intent = presentEffect(probeResult.intent, effect, plannedAriaChecked);
   const sensitivity = intent.sensitivity!;
-  const pageDigest = await deps.pageDigest(signal);
   if (lifecycle) {
-    const target = targetIdentity(deps.witness, command[1]);
+    const target = plannedClickTarget?.identity ?? targetIdentity(deps.witness, command[1]);
     await lifecycle.intentPrepared({
       verb: command[0]!,
       pageDigest,
@@ -270,14 +283,25 @@ export async function requestWrite(
       message: 'The page changed after approval. Nothing was written.',
     };
   }
+  const currentClickTarget = await probeClickTarget(deps.perception, command, signal);
+  const clickTargetBound = plannedClickTarget !== undefined
+    && currentClickTarget?.unique === true
+    && sameTargetIdentity(plannedClickTarget.identity, currentClickTarget.identity);
   const stateBefore = await readbackState(
     deps.perception,
     command,
-    probeResult.role,
+    plannedRole,
     signal,
   );
   const currentAriaChecked = await readAriaChecked(deps.perception, command, signal);
   const currentValue = await readbackTarget(deps.perception, command, signal);
+  const currentNavigation = await probeClickNavigation(
+    deps.perception,
+    command,
+    plannedRole,
+    currentPageDigest,
+    signal,
+  );
   const checkedPreconditionFailure = validateCheckedPrecondition(
     effect,
     stateBefore,
@@ -296,6 +320,21 @@ export async function requestWrite(
       kind: 'refused',
       reason: 'page-changed-after-approval',
       message: valuePreconditionFailure,
+    };
+  }
+  const clickPreconditionFailure = validateClickPrecondition(effect, {
+    valueBefore: currentValue,
+    stateBefore,
+    ...(currentAriaChecked !== undefined ? { ariaChecked: currentAriaChecked } : {}),
+    nativeSingleSelect,
+    clickTargetBound,
+    ...(currentNavigation ? { navigation: currentNavigation } : {}),
+  });
+  if (clickPreconditionFailure) {
+    return {
+      kind: 'refused',
+      reason: 'page-changed-after-approval',
+      message: clickPreconditionFailure,
     };
   }
 
@@ -321,24 +360,118 @@ export async function requestWrite(
 
   const readback = await readbackTarget(deps.perception, command, signal);
   const stateAfter = stateBefore.attempted
-    ? await readbackState(deps.perception, command, probeResult.role, signal)
+    ? await readbackState(deps.perception, command, plannedRole, signal)
     : stateBefore;
   const stateChange = stateBefore.attempted && stateAfter.attempted
     ? {
         attempted: true,
-        ...(probeResult.role ? { role: probeResult.role } : {}),
+        ...(plannedRole ? { role: plannedRole } : {}),
         before: stateBefore.state,
         after: stateAfter.state,
       }
     : { attempted: false };
-  const verdict = judge(
+  const reportedVerdict = judge(
     command,
     outcome.result,
     { target: intent.targetLabel, before: intent.before, after: intent.after },
     readback,
     stateChange,
   );
+  const verdict = effect.kind === 'url_equals' && reportedVerdict.ok
+    ? await verifyNavigationEffect(deps.perception, effect, signal)
+    : reportedVerdict;
   return { ...outcome, verdict };
+}
+
+type ClickTargetProbe = {
+  identity: RefIdentity;
+  unique: boolean;
+};
+
+/** 为可恢复 click 建立与旧 ref 无关的实时语义目标绑定。 */
+async function probeClickTarget(
+  perception: Perception,
+  command: readonly string[],
+  signal?: AbortSignal,
+): Promise<ClickTargetProbe | undefined> {
+  const match = command[0] === 'click' && command[1]
+    ? /^@?(e\d+)$/.exec(command[1].trim())
+    : null;
+  if (!match) return undefined;
+
+  try {
+    const refs = await perception.refMapWithColumns(signal);
+    const identity = refs.get(match[1]!);
+    if (!identity) return undefined;
+    const matches = [...refs.values()].filter((candidate) => (
+      sameTargetIdentity(identity, candidate)
+    ));
+    return { identity: { ...identity }, unique: matches.length === 1 };
+  } catch {
+    return undefined;
+  }
+}
+
+/** 只读取 link click 建立确定导航所需的 href 与 browsing target。 */
+async function probeClickNavigation(
+  perception: Perception,
+  command: readonly string[],
+  role: string | undefined,
+  currentUrl: string,
+  signal?: AbortSignal,
+): Promise<ClickNavigationFacts | undefined> {
+  const target = command[1];
+  if (command[0] !== 'click' || !target || role?.toLowerCase() !== 'link') {
+    return undefined;
+  }
+  try {
+    const [href, browsingTarget] = await Promise.all([
+      perception.attribute(target, 'href', signal),
+      perception.attribute(target, 'target', signal),
+    ]);
+    if (href.exitCode !== 0 || browsingTarget.exitCode !== 0) return undefined;
+    return {
+      currentUrl,
+      href: href.text,
+      browsingTarget: browsingTarget.text,
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+/** 正常执行路径也用实时 URL 核实导航，避免只凭 click 的零退出码完成 Action。 */
+async function verifyNavigationEffect(
+  perception: Perception,
+  effect: Extract<WriteEffectIntent, { kind: 'url_equals' }>,
+  signal?: AbortSignal,
+): Promise<Verdict> {
+  const observed = await perception.currentUrl(signal);
+  if (!observed) {
+    return {
+      ok: false,
+      failure: 'perception',
+      observed: 'The click reported success, but the current URL could not be read',
+      nextStep: 'Read the current page before deciding whether any further navigation is safe.',
+    };
+  }
+  if (observed === effect.expectedAfter) {
+    return { ok: true, observed: 'the browser is at the approved destination' };
+  }
+  if (observed === effect.expectedBefore) {
+    return {
+      ok: false,
+      failure: 'execution',
+      observed: 'The click reported success, but the browser stayed on the original page',
+      nextStep: 'Inspect the link and page state before choosing a different navigation action.',
+    };
+  }
+  return {
+    ok: false,
+    failure: 'intent',
+    observed: 'The browser navigated somewhere other than the approved destination',
+    nextStep: 'Do not navigate again. Report the unexpected destination and ask the user how to proceed.',
+  };
 }
 
 async function probeNativeSingleSelect(
@@ -389,6 +522,13 @@ function presentEffect(
   effect: WriteEffectIntent,
   ariaChecked: string | undefined,
 ): WriteIntent {
+  if (effect.kind === 'expanded_equals') {
+    return {
+      ...intent,
+      before: effect.expectedBefore ? 'expanded' : 'collapsed',
+      after: effect.expectedAfter ? 'expanded' : 'collapsed',
+    };
+  }
   if (intent.verb !== 'check' && intent.verb !== 'uncheck') return intent;
   const expectedAfter = intent.verb === 'check' ? 'checked' : 'unchecked';
   const before = ariaChecked?.trim().toLowerCase() === 'mixed'
@@ -406,6 +546,12 @@ function targetIdentity(
   const match = target ? /^@?(e\d+)$/.exec(target.trim()) : null;
   const remembered = match ? witness.get(match[1]!) : undefined;
   return remembered ? { ...remembered } : undefined;
+}
+
+function sameTargetIdentity(expected: RefIdentity, observed: RefIdentity): boolean {
+  return expected.role === observed.role
+    && expected.name === observed.name
+    && expected.column === observed.column;
 }
 
 async function preflightWrite(

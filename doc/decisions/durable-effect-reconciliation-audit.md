@@ -1,7 +1,7 @@
 - Phase 3 closes the crash window after a browser write but before its execution audit append.
 - This supersedes Phase 2's original-audit requirement only when the original action audit is absent.
 - Recovery still starts only from a durable UNKNOWN Action and never replays its browser write.
-- A fresh same-page, unique-target, expected-after match may prove only that the intended effect exists.
+- Expected-after proof uses a same-page unique target for controls, or the exact URL for navigation.
 - A live effect match cannot attribute that effect to the interrupted Sellgent process.
 - Missing execution evidence therefore produces a distinct `action_reconciliation` audit record.
 - The record states `effect_verified` and `executionAttribution: unknown` explicitly.
@@ -12,7 +12,7 @@
 - An audit persistence failure leaves the Action UNKNOWN and makes a later `/resume` retryable.
 - The RunStore remains the execution cursor; OperationLog remains evidence, not scheduling authority.
 - Kernel delegates evidence classification and recovery policy to the durable Action boundary.
-- Automatic effect reconciliation covers deterministic value and checked-state browser contracts.
+- Automatic effect reconciliation covers deterministic value, checked, expanded, and URL contracts.
 - Phase 3.2 requires a branded fenced claim before ActionAudit can append reconciliation evidence.
 - RunStore holds a SQLite write transaction across audit recheck, append, and readback.
 - A newer recovery claim therefore cannot cross an in-progress audit projection boundary.

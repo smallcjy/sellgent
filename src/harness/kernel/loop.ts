@@ -774,6 +774,18 @@ function durableEffectOf(intent: WriteRecoveryIntent): DurableEffectContract {
         expectedBefore: intent.effect.expectedBefore,
         expectedAfter: intent.effect.expectedAfter,
       };
+    case 'expanded_equals':
+      return {
+        kind: 'expanded_equals',
+        expectedBefore: intent.effect.expectedBefore,
+        expectedAfter: intent.effect.expectedAfter,
+      };
+    case 'url_equals':
+      return {
+        kind: 'url_equals',
+        expectedBeforeDigest: durableFactDigest(intent.effect.expectedBefore),
+        expectedAfterDigest: durableFactDigest(intent.effect.expectedAfter),
+      };
     case 'unsupported':
       return { kind: 'unsupported', reason: intent.effect.reason };
   }

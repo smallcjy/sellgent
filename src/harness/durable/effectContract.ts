@@ -13,6 +13,16 @@ export type DurableEffectContract =
       expectedBefore: boolean;
       expectedAfter: boolean;
     }
+  | {
+      kind: 'expanded_equals';
+      expectedBefore: boolean;
+      expectedAfter: boolean;
+    }
+  | {
+      kind: 'url_equals';
+      expectedBeforeDigest: string;
+      expectedAfterDigest: string;
+    }
   | { kind: 'unsupported'; reason?: string };
 
 /** Durable Action 的语义摘要输入；字段顺序由实现固定，不能传入任意对象。 */
@@ -78,6 +88,18 @@ function canonicalEffect(effect: DurableEffectContract): object {
         kind: effect.kind,
         expectedBefore: effect.expectedBefore,
         expectedAfter: effect.expectedAfter,
+      };
+    case 'expanded_equals':
+      return {
+        kind: effect.kind,
+        expectedBefore: effect.expectedBefore,
+        expectedAfter: effect.expectedAfter,
+      };
+    case 'url_equals':
+      return {
+        kind: effect.kind,
+        expectedBeforeDigest: effect.expectedBeforeDigest,
+        expectedAfterDigest: effect.expectedAfterDigest,
       };
     case 'unsupported':
       return { kind: effect.kind, reason: effect.reason ?? null };
