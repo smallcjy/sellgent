@@ -55,6 +55,7 @@ import {
   ActionRecovery,
   ActionRecoveryCheckpointError,
 } from '../durable/actionRecovery.js';
+import { CompletionGate } from '../durable/completionGate.js';
 
 /**
  * Agent 主循环：观察 → 决策 → 执行 → 再观察 → 判断。
@@ -116,6 +117,7 @@ export class Kernel {
   private readonly browserExecutor: BrowserExecutor;
   private readonly operationRecorder: OperationRecorder;
   private readonly actionRecovery: ActionRecovery;
+  private readonly completionGate: CompletionGate;
 
   constructor(private readonly deps: KernelDeps) {
     this.capabilityRuntime = new CapabilityRuntime(deps.channel);
@@ -142,11 +144,13 @@ export class Kernel {
       gate: deps.gate,
       ui: deps.ui,
     });
+    const actionAudit = new ActionAudit(deps.log);
     this.actionRecovery = new ActionRecovery({
-      audit: new ActionAudit(deps.log),
+      audit: actionAudit,
       effect: new BrowserEffectReconciler(deps.perception),
       fence: deps.runStore,
     });
+    this.completionGate = new CompletionGate(actionAudit);
   }
 
   /**
@@ -811,7 +815,7 @@ export class Kernel {
     }
   }
 
-  /** 恢复或继续一个已落盘的 completion 候选；阶段 6.1 只建立 durable 决议边界。 */
+  /** 恢复或继续一个已落盘的 completion 候选；模型声明不能绕过 Completion Gate。 */
   private async resolvePendingCompletion(
     session: Session,
     run: DurableRun,
@@ -823,15 +827,14 @@ export class Kernel {
     if (!candidate || candidate.status !== 'checking') {
       throw new RunCheckpointError(`Run ${run.id} has no completion candidate to resolve.`);
     }
-    const resolved = await this.deps.runStore.resolveCompletion(
-      claim,
-      candidate.id,
-      { status: 'verified' },
-    );
+    const decision = await this.completionGate.inspect(run, candidate);
+    const resolved = await this.deps.runStore.resolveCompletion(claim, candidate.id, decision);
     if (candidate.source === 'finish_tool') {
       appendRoundToolResults(session, resolved, candidate.round);
     }
-    if (candidate.outcome === 'done') {
+    if (decision.status === 'rejected') {
+      this.deps.ui.onNotice(decision.reason, 'warning');
+    } else if (candidate.outcome === 'done') {
       await this.maybeOfferRoute(
         trajectory,
         resolved.instruction,

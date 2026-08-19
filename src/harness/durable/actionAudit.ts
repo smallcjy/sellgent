@@ -19,6 +19,16 @@ export type ActionAuditEvidence =
   | { kind: 'conflict'; reason: string }
   | { kind: 'unavailable'; reason: string };
 
+/** Completion Gate 对一个 terminal Action 可接受或拒绝的完整审计分类。 */
+export type CompletionActionAuditEvidence =
+  | { kind: 'missing' }
+  | { kind: 'verified_execution' }
+  | { kind: 'verified_failure' }
+  | { kind: 'verified_cancellation' }
+  | { kind: 'verified_reconciliation' }
+  | { kind: 'conflict'; reason: string }
+  | { kind: 'unavailable'; reason: string };
+
 /** 对账审计的持久化结果；持久层故障与证据冲突必须由上层分别处理。 */
 export type ReconciliationAuditCommit =
   | {
@@ -88,6 +98,35 @@ export class ActionAudit {
         : conflict('The reconciliation audit is not valid for this interrupted write.');
     }
     return { kind: 'missing' };
+  }
+
+  /**
+   * 一次读取审计日志并分类一组 terminal Action，供 Completion Gate 做最终一致性检查。
+   *
+   * @remarks
+   * 与恢复检查不同，完成检查必须区分“写成功”“写失败”和“执行前取消”；否则一个存在、
+   * 但与 Run State 终态矛盾的记录会被误当成有效审计。返回值按稳定 action ID 索引。
+   */
+  async inspectForCompletion(
+    runId: string,
+    actions: readonly DurableAction[],
+  ): Promise<Record<string, CompletionActionAuditEvidence>> {
+    let records: OperationLogRecord[];
+    try {
+      records = await this.log.loadRequired();
+    } catch {
+      return Object.fromEntries(actions.map((action) => [
+        action.id,
+        {
+          kind: 'unavailable',
+          reason: 'The durable audit log could not be read for completion checking.',
+        },
+      ]));
+    }
+    return Object.fromEntries(actions.map((action) => [
+      action.id,
+      completionEvidence(records, runId, action),
+    ]));
   }
 
   /**
@@ -172,6 +211,51 @@ function validExecutionAudit(entry: OperationLogEntry): boolean {
   return entry.status === 'executed'
     && entry.verification?.checked === true
     && entry.verification.ok === true;
+}
+
+function completionEvidence(
+  records: readonly OperationLogRecord[],
+  runId: string,
+  action: DurableAction,
+): CompletionActionAuditEvidence {
+  const execution = records.filter((entry): entry is OperationLogEntry => (
+    entry.recordType === 'write_operation'
+    && entry.runId === runId
+    && entry.actionId === action.id
+  ));
+  const expectedEventId = reconciliationEventId(action.id);
+  const reconciliation = records.filter((entry): entry is ActionReconciliationLogEntry => (
+    entry.recordType === 'action_reconciliation'
+    && (
+      (entry.runId === runId && entry.actionId === action.id)
+      || entry.eventId === expectedEventId
+    )
+  ));
+
+  if (execution.length > 1 || reconciliation.length > 1) {
+    return conflict('More than one terminal audit record exists for this write.');
+  }
+  if (execution.length === 1 && reconciliation.length === 1) {
+    return conflict('Execution and reconciliation audits both claim this write.');
+  }
+  if (reconciliation.length === 1) {
+    return validReconciliationAudit(reconciliation[0]!, expectedEventId, runId, action)
+      ? { kind: 'verified_reconciliation' }
+      : conflict('The reconciliation audit is not valid for this write.');
+  }
+  if (execution.length === 0) return { kind: 'missing' };
+
+  const entry = execution[0]!;
+  if (validExecutionAudit(entry)) return { kind: 'verified_execution' };
+  if (
+    entry.status === 'failed'
+    && entry.verification?.checked === true
+    && entry.verification.ok === false
+  ) return { kind: 'verified_failure' };
+  if (entry.status === 'cancelled' || entry.status === 'refused') {
+    return { kind: 'verified_cancellation' };
+  }
+  return conflict('The execution audit does not agree with a terminal Action outcome.');
 }
 
 function validReconciliationAudit(
