@@ -399,6 +399,15 @@ export class Kernel {
         actionDispatching: async (actionId) => {
           await this.deps.runStore.markActionDispatching(claim, actionId);
         },
+        completionPrepared: async (call, round, terminal) => {
+          await this.deps.runStore.prepareCompletion(claim, {
+            round,
+            source: 'finish_tool',
+            toolCallId: call.id,
+            outcome: terminal.outcome,
+            summary: terminal.summary,
+          });
+        },
         completed: async (call, round, result) => {
           await this.deps.runStore.commitToolResult(
             claim,
@@ -413,6 +422,19 @@ export class Kernel {
     try {
       if (current.phase === 'projecting_session') {
         return this.projectTerminal(session, current, claim);
+      }
+
+      if (current.completion?.status === 'checking') {
+        current = await this.resolvePendingCompletion(
+          session,
+          current,
+          claim,
+          trajectory,
+          signal,
+        );
+        if (current.phase === 'projecting_session') {
+          return this.projectTerminal(session, current, claim);
+        }
       }
 
       const template = await roundContext.resolveTemplate(current.templateContext, signal);
@@ -430,6 +452,17 @@ export class Kernel {
       let disclosedCapabilities: ActiveCapabilitySet | undefined;
 
       while (current.status === 'active') {
+        if (current.completion?.status === 'checking') {
+          current = await this.resolvePendingCompletion(
+            session,
+            current,
+            claim,
+            trajectory,
+            signal,
+          );
+          continue;
+        }
+
         if (signal?.aborted) {
           return this.prepareTerminal(
             session,
@@ -500,7 +533,10 @@ export class Kernel {
             toolsetDigest(prepared.packed.tools),
             capabilityBindings(prepared.disclosure.active),
             response.toolCalls.length === 0
-              ? { stopReason: 'done', ...(summary ? { summary } : {}) }
+              ? {
+                  outcome: 'done',
+                  summary: summary ?? 'The turn finished without a summary.',
+                }
               : undefined,
           );
           session.consumeRecoveryBoundary();
@@ -511,14 +547,6 @@ export class Kernel {
           session.addAssistant(response.raw);
           disclosedCapabilities = prepared.disclosure.active;
 
-          if (response.toolCalls.length === 0) {
-            await this.maybeOfferRoute(
-              trajectory,
-              current.instruction,
-              summary,
-              signal,
-            );
-          }
           continue;
         }
 
@@ -563,6 +591,9 @@ export class Kernel {
           signal,
         );
         current = await requiredRun(this.deps.runStore, current.id);
+        if (dispatched.kind === 'completion_pending') {
+          continue;
+        }
         restoreEvidence(current, evidence);
         appendRoundToolResults(session, current, round);
         disclosedCapabilities = undefined;
@@ -778,6 +809,37 @@ export class Kernel {
       this.deps.ui.onNotice(checkpointFailureMessage(error), 'error');
       return { stopReason: 'error', rounds: run.rounds.length };
     }
+  }
+
+  /** 恢复或继续一个已落盘的 completion 候选；阶段 6.1 只建立 durable 决议边界。 */
+  private async resolvePendingCompletion(
+    session: Session,
+    run: DurableRun,
+    claim: RunClaim,
+    trajectory: Trajectory,
+    signal?: AbortSignal,
+  ): Promise<DurableRun> {
+    const candidate = run.completion;
+    if (!candidate || candidate.status !== 'checking') {
+      throw new RunCheckpointError(`Run ${run.id} has no completion candidate to resolve.`);
+    }
+    const resolved = await this.deps.runStore.resolveCompletion(
+      claim,
+      candidate.id,
+      { status: 'verified' },
+    );
+    if (candidate.source === 'finish_tool') {
+      appendRoundToolResults(session, resolved, candidate.round);
+    }
+    if (candidate.outcome === 'done') {
+      await this.maybeOfferRoute(
+        trajectory,
+        resolved.instruction,
+        candidate.summary,
+        signal,
+      );
+    }
+    return resolved;
   }
 
   private async projectTerminal(

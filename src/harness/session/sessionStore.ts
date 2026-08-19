@@ -6,6 +6,15 @@ import type {
   ActionAuthorizationPlan,
   DurableActionAuthorization,
 } from '../approval/contract.js';
+import type {
+  DurableCompletionState,
+  PrepareCompletionInput,
+} from '../durable/completionState.js';
+
+export type {
+  DurableCompletionState,
+  PrepareCompletionInput,
+} from '../durable/completionState.js';
 
 export { durableFactDigest } from '../durable/effectContract.js';
 
@@ -285,6 +294,7 @@ export type PendingRunTerminal = {
  * @property actions - 按稳定 action ID 索引的浏览器写生命周期。
  * @property trajectory - route 和归因所需的最小执行轨迹。
  * @property recoveryObservation - 最近一次恢复时重新读取的实时页面。
+ * @property completion - 正在检查或已经决议的任务终止候选。
  * @property pendingTerminal - 等待幂等 Session 投影的 terminal 事实。
  * @property lastEventSeq - 已提交控制事件的单调序号。
  * @property createdAt - Run 创建时间。
@@ -309,6 +319,7 @@ export type DurableRun = {
   wait?: DurableRunWait;
   trajectory: DurableTrajectory;
   recoveryObservation?: { url: string; snapshot: string };
+  completion?: DurableCompletionState;
   pendingTerminal?: PendingRunTerminal;
   lastEventSeq: number;
   createdAt: string;
@@ -429,7 +440,7 @@ export type RunStore = {
     response: LlmResponse,
     toolsetDigest: string,
     capabilityBindings: RunCapabilityBinding[],
-    terminal?: PendingRunTerminal,
+    completion?: Omit<PrepareCompletionInput, 'round' | 'source' | 'toolCallId'>,
   ): Promise<DurableRun>;
   markToolStarted(
     claim: RunClaim,
@@ -447,6 +458,17 @@ export type RunStore = {
     actionId: string,
     requestId: string,
     result: RejectActionInput,
+  ): Promise<DurableRun>;
+  prepareCompletion(
+    claim: RunClaim,
+    input: PrepareCompletionInput,
+  ): Promise<DurableRun>;
+  resolveCompletion(
+    claim: RunClaim,
+    candidateId: string,
+    decision:
+      | { status: 'verified' }
+      | { status: 'rejected'; reason: string },
   ): Promise<DurableRun>;
   markActionDispatching(claim: RunClaim, actionId: string): Promise<DurableRun>;
   commitToolResult(

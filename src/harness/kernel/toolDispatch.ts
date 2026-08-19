@@ -64,6 +64,11 @@ type ToolLifecycle = {
   ): Promise<PreparedWriteAction>;
   actionAuthorized(actionId: string, requestId: string): Promise<ApprovalReference>;
   actionDispatching(actionId: string): Promise<void>;
+  completionPrepared(
+    call: ToolCall,
+    round: number,
+    terminal: { outcome: 'done' | 'blocked'; summary: string },
+  ): Promise<void>;
   completed(call: ToolCall, round: number, result: ToolCheckpointResult): Promise<void>;
 };
 
@@ -93,6 +98,7 @@ interface ToolDispatcherDeps {
 
 export type DispatchResult =
   | { kind: 'continue' }
+  | { kind: 'completion_pending' }
   | { kind: 'stop'; outcome: 'done' | 'blocked'; summary: string };
 
 /**
@@ -165,11 +171,8 @@ export class ToolDispatcher {
 
       if (call.name === FINISH_TOOL_NAME) {
         const { outcome, summary } = parseFinish(call.rawArguments);
-        await this.complete(call, round, {
-          content: 'acknowledged',
-          stop: { outcome, summary },
-        });
-        return { kind: 'stop', outcome, summary };
+        await this.deps.lifecycle.completionPrepared(call, round, { outcome, summary });
+        return { kind: 'completion_pending' };
       }
 
       if (call.name === KNOWLEDGE_TOOL_NAME) {

@@ -6,6 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import type { ChatCompletionMessageParam } from 'openai/resources/chat/completions';
 import { debugLog } from '../../runtime/logging/debug.js';
 import { durableApprovalRequestId } from '../approval/contract.js';
+import { durableCompletionId } from '../durable/completionState.js';
 import { durableIntentDigest } from '../durable/effectContract.js';
 import {
   durableActionId,
@@ -21,6 +22,7 @@ import {
   type FencedRunClaim,
   type PendingRunTerminal,
   type PrepareActionInput,
+  type PrepareCompletionInput,
   type RejectActionInput,
   type RunCapabilityBinding,
   type RunClaim,
@@ -534,16 +536,19 @@ export class SqliteRunStore implements RunStore {
     response: import('../../runtime/llm/types.js').LlmResponse,
     toolsetDigest: string,
     capabilityBindings: RunCapabilityBinding[],
-    terminal?: PendingRunTerminal,
+    completion?: Omit<PrepareCompletionInput, 'round' | 'source' | 'toolCallId'>,
   ): Promise<DurableRun> {
-    return this.mutate(claim, 'MODEL_COMPLETED', (run) => {
+    return this.mutate(claim, 'MODEL_COMPLETED', (run, now) => {
       if (
         run.round !== round
         || run.phase !== 'model_in_flight'
         || run.rounds.some((item) => item.round === round)
       ) throw transitionError(run, `cannot complete model round ${round}`);
-      if (terminal && response.toolCalls.length > 0) {
-        throw transitionError(run, 'a terminal model result cannot contain tool calls');
+      if (completion && response.toolCalls.length > 0) {
+        throw transitionError(run, 'an implicit completion candidate cannot contain tool calls');
+      }
+      if (!completion && response.toolCalls.length === 0) {
+        throw transitionError(run, 'a model result without tool calls requires a completion candidate');
       }
       const checkpoint: DurableModelRound = {
         round,
@@ -553,11 +558,17 @@ export class SqliteRunStore implements RunStore {
         toolResults: {},
       };
       run.rounds.push(checkpoint);
-      if (terminal) {
-        run.phase = 'projecting_session';
-        run.pendingTerminal = terminal;
-      } else {
-        run.phase = 'dispatching_tools';
+      run.phase = 'dispatching_tools';
+      if (completion) {
+        run.completion = {
+          id: durableCompletionId(run.id, round),
+          round,
+          source: 'model_response',
+          outcome: completion.outcome,
+          summary: completion.summary,
+          status: 'checking',
+          requestedAt: now,
+        };
       }
       return {
         logicalStepId: `model:${round}`,
@@ -565,7 +576,7 @@ export class SqliteRunStore implements RunStore {
         response,
         toolsetDigest,
         capabilityBindings,
-        terminal: terminal ?? null,
+        completion: run.completion ?? null,
       };
     });
   }
@@ -710,6 +721,113 @@ export class SqliteRunStore implements RunStore {
       actionId,
       requestId,
       { kind: 'rejected', result },
+    );
+  }
+
+  async prepareCompletion(
+    claim: RunClaim,
+    input: PrepareCompletionInput,
+  ): Promise<DurableRun> {
+    return this.mutate(claim, 'COMPLETION_CHECK_STARTED', (run, now) => {
+      if (input.source !== 'finish_tool' || !input.toolCallId) {
+        throw transitionError(run, 'an explicit completion candidate requires a finish tool call');
+      }
+      const checkpoint = activeModelRound(run, input.round);
+      if (!checkpoint.response.toolCalls.some((call) => call.id === input.toolCallId)) {
+        throw transitionError(
+          run,
+          `completion tool call ${input.toolCallId} does not belong to round ${input.round}`,
+        );
+      }
+      const id = durableCompletionId(run.id, input.round, input.toolCallId);
+      if (run.completion?.status === 'checking') {
+        throw transitionError(run, `completion candidate ${run.completion.id} is already checking`);
+      }
+      run.completion = {
+        id,
+        round: input.round,
+        source: input.source,
+        toolCallId: input.toolCallId,
+        outcome: input.outcome,
+        summary: input.summary,
+        status: 'checking',
+        requestedAt: now,
+      };
+      return {
+        logicalStepId: `completion:${input.round}:${input.toolCallId}`,
+        candidateId: id,
+        source: input.source,
+        outcome: input.outcome,
+        eventRound: input.round,
+      };
+    });
+  }
+
+  async resolveCompletion(
+    claim: RunClaim,
+    candidateId: string,
+    decision:
+      | { status: 'verified' }
+      | { status: 'rejected'; reason: string },
+  ): Promise<DurableRun> {
+    return this.mutate(
+      claim,
+      decision.status === 'verified' ? 'COMPLETION_VERIFIED' : 'COMPLETION_REJECTED',
+      (run, now) => {
+        const candidate = run.completion;
+        if (!candidate || candidate.id !== candidateId || candidate.status !== 'checking') {
+          throw transitionError(run, `completion candidate ${candidateId} is not checking`);
+        }
+        if (run.wait) {
+          throw transitionError(run, `cannot resolve completion while waiting for ${run.wait.kind}`);
+        }
+        const checkpoint = dispatchModelRound(run, candidate.round);
+        candidate.status = decision.status;
+        candidate.resolvedAt = now;
+        if (decision.status === 'rejected') candidate.reason = decision.reason;
+
+        if (candidate.source === 'finish_tool') {
+          const callId = candidate.toolCallId!;
+          if (checkpoint.toolResults[callId]) {
+            throw transitionError(run, `completion tool call ${callId} is already completed`);
+          }
+          checkpoint.toolResults[callId] = {
+            content: decision.status === 'verified' ? 'acknowledged' : decision.reason,
+            completedAt: now,
+            ...(decision.status === 'rejected' ? { synthetic: true } : {}),
+            ...(decision.status === 'verified'
+              ? { stop: { outcome: candidate.outcome, summary: candidate.summary } }
+              : {}),
+          };
+          completeSiblingCalls(
+            checkpoint,
+            now,
+            decision.status === 'verified'
+              ? 'This tool call was not executed because finish ended the run.'
+              : 'This tool call was not executed because the completion check ended this dispatch.',
+          );
+        } else if (checkpoint.response.toolCalls.length > 0) {
+          throw transitionError(run, 'an implicit completion candidate has tool calls');
+        }
+
+        if (decision.status === 'verified') {
+          run.phase = 'projecting_session';
+          run.pendingTerminal = {
+            stopReason: candidate.outcome,
+            summary: candidate.summary,
+          };
+        } else {
+          run.phase = 'ready_for_model';
+          run.round = candidate.round + 1;
+        }
+        return {
+          logicalStepId: `completion:${candidate.round}:${candidate.toolCallId ?? 'model'}`,
+          candidateId,
+          completionStatus: decision.status,
+          eventRound: candidate.round,
+          ...(decision.status === 'rejected' ? { reason: decision.reason } : {}),
+        };
+      },
     );
   }
 
@@ -951,6 +1069,9 @@ export class SqliteRunStore implements RunStore {
     pendingToolContent?: string,
   ): Promise<DurableRun> {
     return this.mutate(claim, 'RUN_TERMINAL_PREPARED', (run, now) => {
+      if (run.completion?.status === 'checking') {
+        throw transitionError(run, `cannot terminalize while completion ${run.completion.id} is checking`);
+      }
       if (run.wait) {
         throw transitionError(run, `cannot terminalize while waiting for ${run.wait.kind}`);
       }
@@ -1189,6 +1310,14 @@ function cloneTrajectory(
 }
 
 function activeModelRound(run: DurableRun, round: number): DurableModelRound {
+  if (run.completion?.status === 'checking') {
+    throw transitionError(run, `completion ${run.completion.id} must resolve before tool dispatch`);
+  }
+  return dispatchModelRound(run, round);
+}
+
+/** 返回处于工具分发 phase 的模型 checkpoint；completion resolver 是唯一允许的子游标调用方。 */
+function dispatchModelRound(run: DurableRun, round: number): DurableModelRound {
   if (run.phase !== 'dispatching_tools' || run.round !== round) {
     throw transitionError(run, `round ${round} is not dispatching tools`);
   }
