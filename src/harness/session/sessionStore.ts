@@ -9,10 +9,13 @@ import type {
 } from '../approval/contract.js';
 import type {
   CompletionWitnessInput,
+  DurableCompletionPermit,
   DurableCompletionState,
   DurableCompletionWitness,
-  PrepareCompletionInput,
+  DurableTaskEvidence,
+  TaskEvidenceInput,
 } from '../durable/completionState.js';
+import type { CompletionPermit } from '../durable/completionGate.js';
 import type { DurableProgressState } from '../durable/progressState.js';
 import type {
   DurableRunResolution,
@@ -21,9 +24,11 @@ import type {
 
 export type {
   CompletionWitnessInput,
+  DurableCompletionPermit,
   DurableCompletionState,
   DurableCompletionWitness,
-  PrepareCompletionInput,
+  DurableTaskEvidence,
+  TaskEvidenceInput,
 } from '../durable/completionState.js';
 export type {
   DurableProgressRound,
@@ -143,14 +148,18 @@ export type RunCapabilityBinding = {
  * @property content - 回填模型协议的精确文本。
  * @property completedAt - 本地事务提交时间。
  * @property evidencePack - evidence 工具恢复注入所需的结构化内容。
+ * @property taskEvidence - Completion Gate 可引用并重放的外部任务事实。
  * @property synthetic - 是否由恢复策略产生而未调用外部工具。
- * @property stop - finish 工具携带的 terminal 结果。
+ * @property completion - Completion Gate 原子决议时写入的控制结果。
+ * @property stop - 升级前 finish checkpoint 的只读兼容字段；新工具结果输入无法构造。
  */
 export type DurableToolResult = {
   content: string;
   completedAt: string;
   evidencePack?: EvidencePack;
+  taskEvidence?: DurableTaskEvidence;
   synthetic?: boolean;
+  completion?: { outcome: 'done' | 'blocked'; summary: string };
   stop?: { outcome: 'done' | 'blocked'; summary: string };
 };
 
@@ -439,8 +448,8 @@ export type CommitToolResultInput = {
   content: string;
   trajectory: DurableTrajectory;
   evidencePack?: EvidencePack;
+  taskEvidence?: TaskEvidenceInput;
   synthetic?: boolean;
-  stop?: { outcome: 'done' | 'blocked'; summary: string };
   action?: CommitActionResult;
 };
 
@@ -505,20 +514,11 @@ export type RunStore = {
     requestId: string,
     answer: string,
   ): Promise<DurableRun>;
-  prepareCompletion(
-    claim: RunClaim,
-    input: PrepareCompletionInput,
-  ): Promise<DurableRun>;
-  recordCompletionWitness(
-    claim: RunClaim,
-    candidateId: string,
-    witness: CompletionWitnessInput,
-  ): Promise<DurableRun>;
   resolveCompletion(
     claim: RunClaim,
     candidateId: string,
     decision:
-      | { status: 'verified' }
+      | { status: 'verified'; permit: CompletionPermit }
       | { status: 'rejected'; reason: string },
   ): Promise<DurableRun>;
   markActionDispatching(claim: RunClaim, actionId: string): Promise<DurableRun>;

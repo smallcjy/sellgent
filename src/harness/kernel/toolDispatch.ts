@@ -3,6 +3,10 @@ import type {
   DurableActionPlan,
   DurablePlannedAction,
 } from '../durable/actionPlan.js';
+import {
+  isTaskEvidenceBrowserCommand,
+  type TaskEvidenceInput,
+} from '../durable/completionState.js';
 import { renderVerdict } from '../gate/judge.js';
 import type {
   PreparedWriteAction,
@@ -35,8 +39,8 @@ export type Trajectory = DurableTrajectory;
 export type ToolCheckpointResult = {
   content: string;
   evidencePack?: EvidencePack;
+  taskEvidence?: TaskEvidenceInput;
   synthetic?: boolean;
-  stop?: { outcome: 'done' | 'blocked'; summary: string };
   action?: CommitActionResult;
 };
 
@@ -260,6 +264,7 @@ export class ToolDispatcher {
       trajectory,
       instruction,
       runId,
+      signal,
       ...(preparedAction ? { actionId: preparedAction.actionId } : {}),
     });
   }
@@ -310,6 +315,7 @@ export class ToolDispatcher {
       trajectory,
       instruction,
       runId,
+      signal,
       actionId: durableAction.id,
     });
     return stop ?? { kind: 'continue' };
@@ -325,6 +331,7 @@ export class ToolDispatcher {
     trajectory: Trajectory;
     instruction: string;
     runId: string;
+    signal?: AbortSignal;
     actionId?: string;
   }): Promise<Extract<DispatchResult, { kind: 'stop' }> | undefined> {
     input.trajectory.writes += input.executed.writes;
@@ -341,19 +348,27 @@ export class ToolDispatcher {
     const action = input.actionId
       ? actionResult(input.actionId, input.executed.outcome, verdict, auditRecorded)
       : undefined;
+    const content = action?.status === 'recovery_required'
+      ? action.summary
+      : input.executed.outcome.kind === 'refused'
+        ? input.executed.outcome.message
+        : [
+            renderResult(input.executed.outcome.result),
+            verdict ? renderVerdict(verdict) : '',
+            input.executed.scrollEffect
+              ? renderScrollEffect(input.executed.scrollEffect)
+              : '',
+          ].filter(Boolean).join('\n\n');
+    const taskEvidence = await this.taskEvidenceForBrowserResult(
+      input.command,
+      input.executed,
+      action,
+      input.signal,
+    );
     await this.complete(input.action, input.round, {
-      content: action?.status === 'recovery_required'
-        ? action.summary
-        : input.executed.outcome.kind === 'refused'
-          ? input.executed.outcome.message
-          : [
-              renderResult(input.executed.outcome.result),
-              verdict ? renderVerdict(verdict) : '',
-              input.executed.scrollEffect
-                ? renderScrollEffect(input.executed.scrollEffect)
-                : '',
-            ].filter(Boolean).join('\n\n'),
+      content,
       ...(action ? { action } : {}),
+      ...(taskEvidence ? { taskEvidence } : {}),
     });
     if (action?.status === 'recovery_required') {
       this.deps.ui.onNotice(action.summary, 'warning');
@@ -366,6 +381,26 @@ export class ToolDispatcher {
       );
     }
     return undefined;
+  }
+
+  private async taskEvidenceForBrowserResult(
+    command: string[],
+    executed: BrowserCommandResult,
+    action: CommitActionResult | undefined,
+    signal?: AbortSignal,
+  ): Promise<TaskEvidenceInput | undefined> {
+    const verifiedAction = action?.status === 'verified' && action.auditRecorded;
+    const verifiedObservation = !action
+      && isTaskEvidenceBrowserCommand(command)
+      && executed.outcome.kind === 'ran'
+      && executed.outcome.result.exitCode === 0;
+    if (!verifiedAction && !verifiedObservation) return undefined;
+
+    const boundary = await this.deps.browser.captureTaskEvidenceBoundary(signal);
+    if (!boundary) return undefined;
+    return verifiedAction
+      ? { kind: 'verified_action', actionId: action.actionId, ...boundary }
+      : { kind: 'browser_observation', command: [...command], ...boundary };
   }
 
   private async complete(

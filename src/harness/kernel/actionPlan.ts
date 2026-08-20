@@ -16,8 +16,9 @@ import {
   BROWSER_BATCH_TOOL_NAME,
   BROWSER_CHOOSE_TOOL_NAME,
   BROWSER_TOOL_NAME,
-  FINISH_TOOL_NAME,
+  COMPLETE_TASK_TOOL_NAME,
   KNOWLEDGE_TOOL_NAME,
+  REPORT_BLOCKED_TOOL_NAME,
   REQUEST_INPUT_TOOL_NAME,
   RETRIEVE_EVIDENCE_TOOL_NAME,
 } from './tools.js';
@@ -70,12 +71,11 @@ export function compileActionPlan(
   }
 
   if (calls.length === 0) {
-    return signed({
-      version: 1,
-      kind: 'terminal',
-      source: 'model_response',
-      outcome: 'done',
-      summary: response.text?.trim() || 'The turn finished without a summary.',
+    return rejected(calls, {
+      code: 'missing_control_action',
+      message:
+        'A prose response cannot complete the task. Use complete_task with Task evidence IDs, '
+        + 'report_blocked for a known external obstacle, or request_input for a missing user fact.',
     });
   }
 
@@ -98,23 +98,37 @@ export function compileActionPlan(
     });
   }
 
-  const finishCalls = calls.filter((call) => call.name === FINISH_TOOL_NAME);
-  if (finishCalls.length > 0) {
-    if (calls.length !== 1 || finishCalls.length !== 1) {
+  const completionCalls = calls.filter((call) => (
+    call.name === COMPLETE_TASK_TOOL_NAME || call.name === REPORT_BLOCKED_TOOL_NAME
+  ));
+  if (completionCalls.length > 0) {
+    if (calls.length !== 1 || completionCalls.length !== 1) {
       return rejected(calls, {
-        code: 'finish_mixed_with_actions',
-        message: 'finish must be the only tool call in a model response.',
+        code: 'completion_mixed_with_actions',
+        message: 'complete_task and report_blocked must each be the only tool call in a model response.',
       });
     }
-    const terminal = parseTerminal(finishCalls[0]!);
-    if (!terminal.ok) return rejected(calls, terminal.problem);
+    const call = completionCalls[0]!;
+    const completion = parseCompletionRequest(call);
+    if (!completion.ok) return rejected(calls, completion.problem);
+    const source = call.name === COMPLETE_TASK_TOOL_NAME
+      ? COMPLETE_TASK_TOOL_NAME
+      : REPORT_BLOCKED_TOOL_NAME;
     return signed({
       version: 1,
-      kind: 'terminal',
-      source: 'finish_tool',
-      toolCallId: finishCalls[0]!.id,
-      outcome: terminal.outcome,
-      summary: terminal.summary,
+      kind: 'completion_request',
+      source,
+      toolCallId: call.id,
+      outcome: call.name === COMPLETE_TASK_TOOL_NAME ? 'done' : 'blocked',
+      summary: completion.summary,
+      evidenceIds: completion.evidenceIds,
+    });
+  }
+
+  if (calls.some((call) => call.name === 'finish')) {
+    return rejected(calls, {
+      code: 'legacy_finish_removed',
+      message: 'finish is no longer executable; use complete_task, report_blocked, or request_input.',
     });
   }
 
@@ -343,23 +357,49 @@ function parseSingleString(raw: string, field: 'name' | 'query'):
   return { ok: true, value: value.trim() };
 }
 
-function parseTerminal(call: ToolCall):
-  | { ok: true; outcome: 'done' | 'blocked'; summary: string }
+function parseCompletionRequest(call: ToolCall):
+  | { ok: true; summary: string; evidenceIds: string[] }
   | { ok: false; problem: PlanProblem } {
-  const parsed = strictObject(call.rawArguments, new Set(['outcome', 'summary']));
+  const complete = call.name === COMPLETE_TASK_TOOL_NAME;
+  const parsed = strictObject(
+    call.rawArguments,
+    complete ? new Set(['summary', 'evidence_ids']) : new Set(['summary']),
+  );
   if (!parsed.ok) return parsed;
-  const outcome = parsed.value.outcome;
   const summary = parsed.value.summary;
-  if ((outcome !== 'done' && outcome !== 'blocked') || typeof summary !== 'string' || !summary.trim()) {
+  const evidenceIds = parsed.value.evidence_ids;
+  const validEvidenceIds = Array.isArray(evidenceIds)
+    && evidenceIds.length > 0
+    && evidenceIds.every((id): id is string => (
+      typeof id === 'string' && Boolean(id.trim())
+    ));
+  if (
+    typeof summary !== 'string'
+    || !summary.trim()
+    || (
+      complete
+      && (
+        !validEvidenceIds
+      )
+    )
+  ) {
     return {
       ok: false,
       problem: {
-        code: 'invalid_finish_arguments',
-        message: 'finish requires outcome "done" or "blocked" and a non-empty summary.',
+        code: 'invalid_completion_arguments',
+        message: complete
+          ? 'complete_task requires a non-empty summary and at least one Task evidence ID.'
+          : 'report_blocked requires a non-empty summary.',
       },
     };
   }
-  return { ok: true, outcome, summary: summary.trim() };
+  return {
+    ok: true,
+    summary: summary.trim(),
+    evidenceIds: complete && validEvidenceIds
+      ? [...new Set(evidenceIds.map((id: string) => id.trim()))].sort()
+      : [],
+  };
 }
 
 function parseInputRequest(call: ToolCall):

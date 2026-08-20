@@ -208,7 +208,7 @@ capabilities that combine several writes are unavailable until each sub-effect
 has its own recoverable action record. For a native \`<select>\`, use one
 \`["select", "@eN", "value"]\` command. For a custom dropdown, use explicit
 stateful clicks and take a fresh snapshot after each page transition. If the
-task requires an atomic multi-write operation, finish as blocked and explain
+task requires an atomic multi-write operation, call report_blocked and explain
 that no page change was made.
 
 ### Anything else is refused

@@ -71,6 +71,17 @@ export type DurablePlannedAction = {
 export type DurableActionPlan =
   | {
       version: 1;
+      kind: 'completion_request';
+      digest: string;
+      source: 'complete_task' | 'report_blocked';
+      toolCallId: string;
+      outcome: 'done' | 'blocked';
+      summary: string;
+      evidenceIds: string[];
+    }
+  /** 只为已落盘 Run 提供读取兼容；新模型响应不能再编译出该分支。 */
+  | {
+      version: 1;
       kind: 'terminal';
       digest: string;
       source: 'finish_tool' | 'model_response';
@@ -104,6 +115,7 @@ export type DurableActionPlan =
 
 /** 计算 digest 前的计划形状；显式展开联合，避免 `Omit` 丢失分支字段。 */
 export type UnsignedDurableActionPlan =
+  | Omit<Extract<DurableActionPlan, { kind: 'completion_request' }>, 'digest'>
   | Omit<Extract<DurableActionPlan, { kind: 'terminal' }>, 'digest'>
   | Omit<Extract<DurableActionPlan, { kind: 'input_request' }>, 'digest'>
   | Omit<Extract<DurableActionPlan, { kind: 'actions' }>, 'digest'>
@@ -158,6 +170,30 @@ export function durableActionPlanProblem(
       : 'an explicit terminal plan is not bound to one finish call';
   }
 
+  if (plan.kind === 'completion_request') {
+    if (!plan.summary.trim()) return 'a completion request has no summary';
+    const expectedTool = plan.outcome === 'done' ? 'complete_task' : 'report_blocked';
+    if (
+      (plan.source === 'complete_task') !== (plan.outcome === 'done')
+      || (plan.source === 'report_blocked') !== (plan.outcome === 'blocked')
+    ) return 'a completion request source does not match its outcome';
+    if (
+      plan.evidenceIds.some((id) => !id.trim())
+      || !sameStrings(plan.evidenceIds, [...new Set(plan.evidenceIds)].sort())
+    ) return 'a completion request has invalid or unordered evidence IDs';
+    if (plan.outcome === 'done' && plan.evidenceIds.length === 0) {
+      return 'a success completion request has no task evidence';
+    }
+    if (plan.outcome === 'blocked' && plan.evidenceIds.length > 0) {
+      return 'a blocked completion request cannot claim success evidence';
+    }
+    return calls.length === 1
+      && calls[0]?.id === plan.toolCallId
+      && calls[0]?.name === expectedTool
+      ? undefined
+      : `a completion request is not bound to one ${expectedTool} call`;
+  }
+
   if (plan.kind === 'input_request') {
     if (!plan.question.trim()) return 'an input request has no question';
     if (plan.context !== undefined && !plan.context.trim()) {
@@ -178,7 +214,6 @@ export function durableActionPlanProblem(
   }
 
   if (plan.kind === 'rejected') {
-    if (calls.length === 0) return 'an empty model response cannot have a rejected plan';
     return plan.code.trim() && plan.message.trim()
       ? undefined
       : 'a rejected plan has no stable code or message';

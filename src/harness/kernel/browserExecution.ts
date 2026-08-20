@@ -5,6 +5,8 @@ import type {
 } from '../channel/channel.js';
 import { classify } from '../channel/verbs.js';
 import type { DurablePlannedAction } from '../durable/actionPlan.js';
+import { durableFactDigest } from '../durable/effectContract.js';
+import { normalizeProgressFact } from '../durable/progressState.js';
 import {
   type ChooseSpec,
   type Gate,
@@ -64,6 +66,12 @@ export interface BrowserCommandResult {
   arrival?: { snapshot: string; url: string };
   writes: number;
 }
+
+/** 工具事实提交时冻结的非敏感实时页面边界。 */
+export type TaskEvidencePageBoundary = {
+  urlDigest: string;
+  structureDigest: string;
+};
 
 export interface AuthorizedBrowserCommandResult extends BrowserCommandResult {
   /** 旧 ref 已替换后的实际审计命令；解析失败时为语义目标占位。 */
@@ -164,6 +172,34 @@ export class BrowserExecutor {
       if (!url || structure.exitCode !== 0 || !structure.text.trim()) return undefined;
       await this.deps.gate.witnessPage(signal);
       return { url, snapshot: structure.text };
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * 在外部工具事实之后读取稳定页面边界，并刷新后续写入使用的 Gate witness。
+   *
+   * @returns 页面在探查期间保持同一 URL 时的摘要；不可读或发生导航时返回 undefined。
+   */
+  async captureTaskEvidenceBoundary(
+    signal?: AbortSignal,
+  ): Promise<TaskEvidencePageBoundary | undefined> {
+    try {
+      const urlBefore = await this.deps.perception.currentUrl(signal);
+      const structure = await this.deps.perception.structure(signal);
+      const urlAfter = await this.deps.perception.currentUrl(signal);
+      if (
+        !urlBefore
+        || urlBefore !== urlAfter
+        || structure.exitCode !== 0
+        || !structure.text.trim()
+      ) return undefined;
+      await this.deps.gate.witnessPage(signal);
+      return {
+        urlDigest: durableFactDigest(urlAfter),
+        structureDigest: durableFactDigest(normalizeProgressFact(structure.text)),
+      };
     } catch {
       return undefined;
     }

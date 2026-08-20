@@ -134,7 +134,6 @@ export class Kernel {
   private readonly operationRecorder: OperationRecorder;
   private readonly actionRecovery: ActionRecovery;
   private readonly completionGate: CompletionGate;
-  private readonly completionRevalidator: BrowserCompletionRevalidator;
 
   constructor(private readonly deps: KernelDeps) {
     this.capabilityRuntime = new CapabilityRuntime(deps.channel);
@@ -168,11 +167,11 @@ export class Kernel {
       effect: effectReconciler,
       fence: deps.runStore,
     });
-    this.completionGate = new CompletionGate(actionAudit);
-    this.completionRevalidator = new BrowserCompletionRevalidator(
+    const completionRevalidator = new BrowserCompletionRevalidator(
       deps.perception,
       effectReconciler,
     );
+    this.completionGate = new CompletionGate(actionAudit, completionRevalidator);
   }
 
   /**
@@ -598,6 +597,7 @@ export class Kernel {
           const requiredRuntimeContext = [
             template.text,
             durableProgressPrompt(current.progress),
+            rejectedPlanFeedback(current),
           ].filter(Boolean).join('\n\n');
           const prepared = await roundContext.prepare(
             session,
@@ -622,10 +622,7 @@ export class Kernel {
           const response = await this.deps.llm.chat(
             prepared.packed.messages,
             prepared.packed.tools,
-            {
-              ...(signal ? { signal } : {}),
-              onTextDelta: (delta) => this.deps.ui.onTextDelta(delta),
-            },
+            signal ? { signal } : undefined,
           );
           debugRuntimeTiming({
             turnRunId: current.id,
@@ -654,7 +651,9 @@ export class Kernel {
             response.text,
             response.toolCalls.map((call) => call.rawArguments),
           );
-          session.addAssistant(response.raw);
+          if (!(plan.kind === 'rejected' && response.toolCalls.length === 0)) {
+            session.addAssistant(response.raw);
+          }
           if (plan.kind === 'rejected') {
             this.deps.ui.onNotice(
               `The model action plan was rejected before execution: ${plan.message}`,
@@ -967,21 +966,14 @@ export class Kernel {
     if (!candidate || candidate.status !== 'checking') {
       throw new RunCheckpointError(`Run ${run.id} has no completion candidate to resolve.`);
     }
-    let decision = await this.completionGate.inspect(run, candidate);
-    if (decision.status === 'verified' && candidate.outcome === 'done') {
-      const revalidation = await this.completionRevalidator.inspect(run, signal);
-      if (revalidation.status === 'rejected') {
-        decision = revalidation;
-      } else {
-        await this.deps.runStore.recordCompletionWitness(
-          claim,
-          candidate.id,
-          revalidation.witness,
-        );
-      }
-    }
+    const decision = await this.completionGate.verify(
+      run,
+      candidate,
+      claim.generation,
+      signal,
+    );
     const resolved = await this.deps.runStore.resolveCompletion(claim, candidate.id, decision);
-    if (candidate.source === 'finish_tool') {
+    if (candidate.toolCallId) {
       appendRoundToolResults(session, resolved, candidate.round);
     }
     if (decision.status === 'rejected') {
@@ -1137,6 +1129,17 @@ function modelRound(run: DurableRun, round: number): DurableModelRound {
   return checkpoint;
 }
 
+function rejectedPlanFeedback(run: DurableRun): string {
+  const latest = [...run.rounds]
+    .sort((left, right) => right.round - left.round)
+    .find((checkpoint) => (
+      checkpoint.plan?.kind === 'rejected'
+      && checkpoint.response.toolCalls.length === 0
+    ));
+  if (!latest || latest.round !== run.round - 1 || latest.plan?.kind !== 'rejected') return '';
+  return `[Previous model response rejected before execution]\n${latest.plan.message}`;
+}
+
 function cancellationResolution(run: DurableRun): KernelTerminalResolution {
   const actionIds = pendingSideEffectActionIds(run);
   if (actionIds.length > 0) {
@@ -1204,6 +1207,7 @@ function userInputWaitResult(run: DurableRun): TurnResult {
 function hydrateSessionFromRun(session: Session, run: DurableRun): void {
   session.addUser(run.instruction);
   for (const checkpoint of [...run.rounds].sort((a, b) => a.round - b.round)) {
+    if (isProtocolRejectedModelRound(checkpoint)) continue;
     session.addAssistant(checkpoint.response.raw);
     const complete = checkpoint.response.toolCalls.every(
       (call) => checkpoint.toolResults[call.id],
@@ -1237,6 +1241,7 @@ function messagesForRun(run: DurableRun): ChatCompletionMessageParam[] {
     { role: 'user', content: run.instruction },
   ];
   for (const checkpoint of [...run.rounds].sort((a, b) => a.round - b.round)) {
+    if (isProtocolRejectedModelRound(checkpoint)) continue;
     messages.push(checkpoint.response.raw);
     for (const call of checkpoint.response.toolCalls) {
       const result = checkpoint.toolResults[call.id];
@@ -1247,6 +1252,10 @@ function messagesForRun(run: DurableRun): ChatCompletionMessageParam[] {
     }
   }
   return messages;
+}
+
+function isProtocolRejectedModelRound(checkpoint: DurableModelRound): boolean {
+  return checkpoint.plan?.kind === 'rejected' && checkpoint.response.toolCalls.length === 0;
 }
 
 function restoreEvidence(run: DurableRun, evidence: EvidenceLifecycle): void {

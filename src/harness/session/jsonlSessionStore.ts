@@ -7,22 +7,41 @@ import type { ChatCompletionMessageParam } from 'openai/resources/chat/completio
 import { debugLog } from '../../runtime/logging/debug.js';
 import { durableApprovalRequestId } from '../approval/contract.js';
 import { completionEffectFrontier } from '../durable/completionFrontier.js';
-import { durableCompletionId } from '../durable/completionState.js';
-import { durableIntentDigest } from '../durable/effectContract.js';
-import { durableActionPlanProblem, type DurableActionPlan } from '../durable/actionPlan.js';
+import {
+  isCompletionPermit,
+  type CompletionPermit,
+} from '../durable/completionGate.js';
+import {
+  completionPermitDigest,
+  completionWitnessDigest,
+  durableCompletionId,
+  durableTaskEvidenceId,
+  isTaskEvidenceBrowserCommand,
+  taskEvidenceMarker,
+  type CompletionWitnessInput,
+  type DurableTaskEvidence,
+  type TaskEvidenceInput,
+} from '../durable/completionState.js';
+import { durableFactDigest, durableIntentDigest } from '../durable/effectContract.js';
+import {
+  durableActionPlanProblem,
+  type DurableActionPlan,
+  type DurablePlannedAction,
+} from '../durable/actionPlan.js';
 import {
   durableProgressStop,
   emptyDurableProgress,
+  normalizeProgressFact,
   recordDurableRoundProgress,
   type DurableProgressRound,
 } from '../durable/progressState.js';
+import { isKernelOutcomeUnknownResolution } from '../durable/runResolution.js';
 import {
   durableActionId,
   pendingSideEffectActionIds,
   durableUserInputRequestId,
   RunCheckpointError,
   type CommitToolResultInput,
-  type CompletionWitnessInput,
   type CreateRunInput,
   type DurableAction,
   type DurableActionStatus,
@@ -30,10 +49,10 @@ import {
   type DurableRun,
   type DurableRunMeta,
   type DurableRunResolution,
+  type DurableToolResult,
   type FencedRunClaim,
   type KernelTerminalResolution,
   type PrepareActionInput,
-  type PrepareCompletionInput,
   type RejectActionInput,
   type RunCapabilityBinding,
   type RunClaim,
@@ -561,6 +580,8 @@ export class SqliteRunStore implements RunStore {
         ? 'PLAN_REJECTED'
         : plan.kind === 'input_request'
           ? 'USER_INPUT_REQUESTED'
+          : plan.kind === 'completion_request' || plan.kind === 'terminal'
+            ? 'COMPLETION_CHECK_STARTED'
           : 'MODEL_COMPLETED',
       (run, now) => {
         if (
@@ -583,7 +604,7 @@ export class SqliteRunStore implements RunStore {
         run.rounds.push(checkpoint);
         run.phase = 'dispatching_tools';
         let progress: DurableProgressRound | undefined;
-        if (plan.kind === 'terminal') {
+        if (plan.kind === 'completion_request' || plan.kind === 'terminal') {
           run.completion = {
             id: durableCompletionId(run.id, round, plan.toolCallId),
             round,
@@ -591,6 +612,7 @@ export class SqliteRunStore implements RunStore {
             ...(plan.toolCallId ? { toolCallId: plan.toolCallId } : {}),
             outcome: plan.outcome,
             summary: plan.summary,
+            evidenceIds: plan.kind === 'completion_request' ? [...plan.evidenceIds] : [],
             status: 'checking',
             requestedAt: now,
           };
@@ -841,96 +863,11 @@ export class SqliteRunStore implements RunStore {
     );
   }
 
-  async prepareCompletion(
-    claim: RunClaim,
-    input: PrepareCompletionInput,
-  ): Promise<DurableRun> {
-    return this.mutate(claim, 'COMPLETION_CHECK_STARTED', (run, now) => {
-      if (input.source !== 'finish_tool' || !input.toolCallId) {
-        throw transitionError(run, 'an explicit completion candidate requires a finish tool call');
-      }
-      const checkpoint = activeModelRound(run, input.round);
-      if (checkpoint.plan) {
-        throw transitionError(
-          run,
-          'a normalized terminal plan must create its completion candidate with the model checkpoint',
-        );
-      }
-      if (!checkpoint.response.toolCalls.some((call) => call.id === input.toolCallId)) {
-        throw transitionError(
-          run,
-          `completion tool call ${input.toolCallId} does not belong to round ${input.round}`,
-        );
-      }
-      const id = durableCompletionId(run.id, input.round, input.toolCallId);
-      if (run.completion?.status === 'checking') {
-        throw transitionError(run, `completion candidate ${run.completion.id} is already checking`);
-      }
-      run.completion = {
-        id,
-        round: input.round,
-        source: input.source,
-        toolCallId: input.toolCallId,
-        outcome: input.outcome,
-        summary: input.summary,
-        status: 'checking',
-        requestedAt: now,
-      };
-      return {
-        logicalStepId: `completion:${input.round}:${input.toolCallId}`,
-        candidateId: id,
-        source: input.source,
-        outcome: input.outcome,
-        eventRound: input.round,
-      };
-    });
-  }
-
-  async recordCompletionWitness(
-    claim: RunClaim,
-    candidateId: string,
-    witness: CompletionWitnessInput,
-  ): Promise<DurableRun> {
-    return this.mutate(claim, 'COMPLETION_WITNESS_RECORDED', (run, now) => {
-      const candidate = run.completion;
-      if (!candidate || candidate.id !== candidateId || candidate.status !== 'checking') {
-        throw transitionError(run, `completion candidate ${candidateId} is not checking`);
-      }
-      if (candidate.outcome !== 'done') {
-        throw transitionError(run, 'a blocked completion candidate cannot record a success witness');
-      }
-      dispatchModelRound(run, candidate.round);
-      const expectedActionIds = completionEffectFrontier(run).map((action) => action.id);
-      if (!sameStrings(witness.actionIds, expectedActionIds)) {
-        throw transitionError(run, 'completion witness does not match the final effect frontier');
-      }
-      if (!isFactDigest(witness.urlDigest) || !isFactDigest(witness.structureDigest)) {
-        throw transitionError(run, 'completion witness contains an invalid page digest');
-      }
-      candidate.witness = {
-        generation: claim.generation,
-        observedAt: now,
-        urlDigest: witness.urlDigest,
-        structureDigest: witness.structureDigest,
-        actionIds: [...witness.actionIds],
-      };
-      return {
-        logicalStepId: `completion:${candidate.round}:${candidate.toolCallId ?? 'model'}`,
-        candidateId,
-        witnessGeneration: claim.generation,
-        urlDigest: witness.urlDigest,
-        structureDigest: witness.structureDigest,
-        actionIds: [...witness.actionIds],
-        eventRound: candidate.round,
-      };
-    });
-  }
-
   async resolveCompletion(
     claim: RunClaim,
     candidateId: string,
     decision:
-      | { status: 'verified' }
+      | { status: 'verified'; permit: CompletionPermit }
       | { status: 'rejected'; reason: string },
   ): Promise<DurableRun> {
     return this.mutate(
@@ -945,27 +882,39 @@ export class SqliteRunStore implements RunStore {
           throw transitionError(run, `cannot resolve completion while waiting for ${run.wait.kind}`);
         }
         const checkpoint = dispatchModelRound(run, candidate.round);
-        if (decision.status === 'verified' && candidate.outcome === 'done') {
-          const expectedActionIds = completionEffectFrontier(run).map((action) => action.id);
-          if (
-            candidate.witness?.generation !== claim.generation
-            || !sameStrings(candidate.witness.actionIds, expectedActionIds)
-          ) {
-            throw transitionError(
-              run,
-              `completion candidate ${candidateId} has no witness from generation ${claim.generation}`,
-            );
+        if (decision.status === 'verified') {
+          const problem = completionPermitProblem(run, candidate, claim, decision.permit);
+          if (problem) throw transitionError(run, `completion permit is invalid: ${problem}`);
+          const permit = decision.permit;
+          if (permit.witness) {
+            candidate.witness = {
+              ...permit.witness,
+              generation: claim.generation,
+              observedAt: now,
+            };
           }
+          candidate.permit = {
+            digest: permit.digest,
+            runId: permit.runId,
+            generation: permit.generation,
+            candidateId: permit.candidateId,
+            outcome: permit.outcome,
+            evidenceIds: [...permit.evidenceIds],
+            actionIds: [...permit.actionIds],
+            ...(permit.witnessDigest ? { witnessDigest: permit.witnessDigest } : {}),
+            issuedAt: now,
+          };
         }
         candidate.status = decision.status;
         candidate.resolvedAt = now;
         if (decision.status === 'rejected') {
           candidate.reason = decision.reason;
           delete candidate.witness;
+          delete candidate.permit;
         }
 
-        if (candidate.source === 'finish_tool') {
-          const callId = candidate.toolCallId!;
+        if (candidate.toolCallId) {
+          const callId = candidate.toolCallId;
           if (checkpoint.toolResults[callId]) {
             throw transitionError(run, `completion tool call ${callId} is already completed`);
           }
@@ -974,14 +923,14 @@ export class SqliteRunStore implements RunStore {
             completedAt: now,
             ...(decision.status === 'rejected' ? { synthetic: true } : {}),
             ...(decision.status === 'verified'
-              ? { stop: { outcome: candidate.outcome, summary: candidate.summary } }
+              ? { completion: { outcome: candidate.outcome, summary: candidate.summary } }
               : {}),
           };
           completeSiblingCalls(
             checkpoint,
             now,
             decision.status === 'verified'
-              ? 'This tool call was not executed because finish ended the run.'
+              ? 'This tool call was not executed because the Completion Gate ended the run.'
               : 'This tool call was not executed because the completion check ended this dispatch.',
           );
         } else if (checkpoint.response.toolCalls.length > 0) {
@@ -1013,6 +962,12 @@ export class SqliteRunStore implements RunStore {
           progress: progressPayload(run, progress),
           eventRound: candidate.round,
           ...(decision.status === 'rejected' ? { reason: decision.reason } : {}),
+          ...(decision.status === 'verified'
+            ? {
+                permit: candidate.permit,
+                witness: candidate.witness ?? null,
+              }
+            : {}),
         };
       },
     );
@@ -1212,12 +1167,43 @@ export class SqliteRunStore implements RunStore {
         action.resolutionSummary = result.action.summary;
         action.updatedAt = now;
       }
+      const planned = checkpoint.plan?.kind === 'actions'
+        ? checkpoint.plan.actions.find((candidate) => candidate.callId === callId)
+        : undefined;
+      let taskEvidence: DurableTaskEvidence | undefined;
+      let content = result.content;
+      if (result.taskEvidence) {
+        const problem = taskEvidenceInputProblem(
+          run,
+          round,
+          callId,
+          planned,
+          action,
+          result,
+        );
+        if (problem) throw transitionError(run, `cannot commit task evidence: ${problem}`);
+        const id = durableTaskEvidenceId(run.id, round, callId);
+        taskEvidence = {
+          id,
+          kind: result.taskEvidence.kind,
+          round,
+          toolCallId: callId,
+          observedAt: now,
+          observationDigest: durableFactDigest(normalizeProgressFact(result.content)),
+          urlDigest: result.taskEvidence.urlDigest,
+          structureDigest: result.taskEvidence.structureDigest,
+          ...(result.taskEvidence.kind === 'browser_observation'
+            ? { command: [...result.taskEvidence.command] }
+            : { actionId: result.taskEvidence.actionId }),
+        };
+        content = `${content}\n\n${taskEvidenceMarker(id)}`;
+      }
       checkpoint.toolResults[callId] = {
-        content: result.content,
+        content,
         completedAt: now,
         ...(result.evidencePack ? { evidencePack: result.evidencePack } : {}),
+        ...(taskEvidence ? { taskEvidence } : {}),
         ...(result.synthetic ? { synthetic: true } : {}),
-        ...(result.stop ? { stop: result.stop } : {}),
       };
       run.trajectory = cloneTrajectory(result.trajectory);
       let roundClosed = false;
@@ -1242,23 +1228,6 @@ export class SqliteRunStore implements RunStore {
           },
         };
         roundClosed = true;
-      } else if (result.stop) {
-        completeSiblingCalls(
-          checkpoint,
-          now,
-          'This tool call was not executed because finish ended the run.',
-        );
-        run.phase = 'projecting_session';
-        run.pendingTerminal = {
-          resolution: result.stop.outcome === 'done'
-            ? { kind: 'succeeded', summary: result.stop.summary }
-            : {
-                kind: 'blocked',
-                code: 'model_reported_external_blocker',
-                summary: result.stop.summary,
-              },
-        };
-        roundClosed = true;
       } else if (calls.every((call) => checkpoint.toolResults[call.id])) {
         run.phase = 'ready_for_model';
         run.round = round + 1;
@@ -1280,7 +1249,7 @@ export class SqliteRunStore implements RunStore {
             }
           : {}),
         ...(progress ? { progress: progressPayload(run, progress) } : {}),
-        result,
+        result: checkpoint.toolResults[callId],
       };
     });
   }
@@ -1599,7 +1568,11 @@ function parseRun(value: unknown): DurableRun {
     }
     delete run.resolution;
   }
+  if (run.completion && !Array.isArray(run.completion.evidenceIds)) {
+    run.completion.evidenceIds = [];
+  }
   delete (run as unknown as { status?: string }).status;
+  const evidenceIds = new Set<string>();
   for (const checkpoint of run.rounds) {
     if (!checkpoint.plan) continue;
     let problem: string | undefined;
@@ -1612,6 +1585,19 @@ function parseRun(value: unknown): DurableRun {
       throw new RunCheckpointError(
         `Run ${run.id} round ${checkpoint.round} has an invalid normalized plan: ${problem}.`,
       );
+    }
+    for (const [callId, result] of Object.entries(checkpoint.toolResults)) {
+      if (!result.taskEvidence) continue;
+      const evidenceProblem = durableTaskEvidenceProblem(run, checkpoint, callId, result);
+      if (evidenceProblem) {
+        throw new RunCheckpointError(
+          `Run ${run.id} round ${checkpoint.round} has invalid task evidence: ${evidenceProblem}.`,
+        );
+      }
+      if (evidenceIds.has(result.taskEvidence.id)) {
+        throw new RunCheckpointError(`Run ${run.id} repeats task evidence ${result.taskEvidence.id}.`);
+      }
+      evidenceIds.add(result.taskEvidence.id);
     }
   }
   const stateProblem = durableRunStateProblem(run);
@@ -1755,12 +1741,162 @@ function isFactDigest(value: string): boolean {
   return /^[a-f0-9]{64}$/.test(value);
 }
 
+function taskEvidenceInputProblem(
+  run: DurableRun,
+  round: number,
+  callId: string,
+  planned: DurablePlannedAction | undefined,
+  action: DurableAction | undefined,
+  result: CommitToolResultInput,
+): string | undefined {
+  const evidence = result.taskEvidence;
+  if (!evidence) return undefined;
+  if (result.synthetic) return 'synthetic tool results cannot be evidence';
+  if (!planned) return 'the tool call has no executable normalized action';
+  if (
+    !isFactDigest(evidence.urlDigest)
+    || !isFactDigest(evidence.structureDigest)
+    || !normalizeProgressFact(result.content)
+  ) return 'the evidence has no valid external observation digest';
+
+  if (evidence.kind === 'browser_observation') {
+    if (
+      action
+      || result.action
+      || planned.invocation.kind !== 'browser'
+      || !isTaskEvidenceBrowserCommand(evidence.command)
+      || !sameStrings(evidence.command, planned.invocation.command)
+    ) return 'browser evidence is not bound to the persisted read invocation';
+    return undefined;
+  }
+
+  const expectedId = durableActionId(run.id, round, callId);
+  if (
+    !action
+    || action.id !== expectedId
+    || evidence.actionId !== expectedId
+    || result.action?.status !== 'verified'
+    || result.action.auditRecorded !== true
+    || action.status !== 'verified'
+    || action.auditRecorded !== true
+  ) return 'Action evidence is not bound to a verified and audited durable Action';
+  return undefined;
+}
+
+function durableTaskEvidenceProblem(
+  run: DurableRun,
+  checkpoint: DurableModelRound,
+  callId: string,
+  result: DurableToolResult,
+): string | undefined {
+  const evidence = result.taskEvidence;
+  if (!evidence) return undefined;
+  const expectedId = durableTaskEvidenceId(run.id, checkpoint.round, callId);
+  const marker = `\n\n${taskEvidenceMarker(expectedId)}`;
+  if (
+    result.synthetic
+    || evidence.id !== expectedId
+    || evidence.round !== checkpoint.round
+    || evidence.toolCallId !== callId
+    || typeof evidence.observedAt !== 'string'
+    || !isFactDigest(evidence.observationDigest)
+    || !isFactDigest(evidence.urlDigest)
+    || !isFactDigest(evidence.structureDigest)
+    || !result.content.endsWith(marker)
+  ) return `evidence ${evidence.id} has an invalid durable binding`;
+
+  const observation = result.content.slice(0, -marker.length);
+  if (durableFactDigest(normalizeProgressFact(observation)) !== evidence.observationDigest) {
+    return `evidence ${evidence.id} no longer matches its tool result`;
+  }
+  const planned = checkpoint.plan?.kind === 'actions'
+    ? checkpoint.plan.actions.find((candidate) => candidate.callId === callId)
+    : undefined;
+  if (!planned) return `evidence ${evidence.id} has no normalized action`;
+
+  if (evidence.kind === 'browser_observation') {
+    if (
+      planned.invocation.kind !== 'browser'
+      || !evidence.command
+      || evidence.actionId
+      || !isTaskEvidenceBrowserCommand(evidence.command)
+      || !sameStrings(evidence.command, planned.invocation.command)
+    ) return `evidence ${evidence.id} has an invalid browser-read contract`;
+    return undefined;
+  }
+
+  const action = evidence.actionId ? run.actions[evidence.actionId] : undefined;
+  if (
+    evidence.command
+    || !action
+    || action.id !== durableActionId(run.id, checkpoint.round, callId)
+    || action.status !== 'verified'
+    || action.auditRecorded !== true
+  ) return `evidence ${evidence.id} has no verified audited Action`;
+  return undefined;
+}
+
+function completionPermitProblem(
+  run: DurableRun,
+  candidate: NonNullable<DurableRun['completion']>,
+  claim: RunClaim,
+  permit: CompletionPermit,
+): string | undefined {
+  if (!isCompletionPermit(permit)) return 'it was not issued by Completion Gate';
+  const actionIds = Object.values(run.actions)
+    .sort((left, right) => left.round - right.round || left.id.localeCompare(right.id))
+    .map((action) => action.id);
+  if (
+    permit.runId !== run.id
+    || permit.generation !== claim.generation
+    || permit.candidateId !== candidate.id
+    || permit.outcome !== candidate.outcome
+    || !sameStrings(permit.evidenceIds, candidate.evidenceIds)
+    || !sameStrings(permit.actionIds, actionIds)
+  ) return 'its Run, owner, candidate, evidence, or Action binding does not match';
+
+  const binding = {
+    runId: permit.runId,
+    generation: permit.generation,
+    candidateId: permit.candidateId,
+    outcome: permit.outcome,
+    evidenceIds: [...permit.evidenceIds],
+    actionIds: [...permit.actionIds],
+    ...(permit.witnessDigest ? { witnessDigest: permit.witnessDigest } : {}),
+  };
+  if (completionPermitDigest(binding) !== permit.digest) {
+    return 'its digest does not match the frozen binding';
+  }
+
+  if (candidate.outcome === 'blocked') {
+    return permit.witness || permit.witnessDigest
+      ? 'a blocked candidate cannot carry a success witness'
+      : undefined;
+  }
+  const witness = permit.witness;
+  if (!witness || !permit.witnessDigest) return 'a success candidate has no live witness';
+  if (
+    !isFactDigest(witness.urlDigest)
+    || !isFactDigest(witness.structureDigest)
+    || completionWitnessDigest(witness) !== permit.witnessDigest
+    || !sameStrings(witness.evidenceIds, candidate.evidenceIds)
+    || !sameStrings(
+      witness.actionIds,
+      completionEffectFrontier(run).map((action) => action.id),
+    )
+  ) return 'its live witness does not match task evidence or the final effect frontier';
+  return undefined;
+}
+
 function assertTerminalResolution(
   run: DurableRun,
   resolution: KernelTerminalResolution,
 ): void {
   const pendingActionIds = pendingSideEffectActionIds(run);
   if (resolution.kind === 'outcome_unknown') {
+    if (!isKernelOutcomeUnknownResolution(resolution)) {
+      throw transitionError(run, 'OUTCOME_UNKNOWN was not issued by Kernel reconciliation');
+    }
     const supplied = [...new Set(resolution.actionIds)].sort();
     if (!sameStrings(supplied, pendingActionIds)) {
       throw transitionError(
@@ -1783,6 +1919,8 @@ function durableResolution(resolution: KernelTerminalResolution): DurableRunReso
 }
 
 function durableRunStateProblem(run: DurableRun): string | undefined {
+  const completionProblem = durableCompletionStateProblem(run);
+  if (completionProblem) return `completion ${completionProblem}`;
   const pendingProblem = run.pendingTerminal
     ? durableResolutionProblem(run.pendingTerminal.resolution)
     : undefined;
@@ -1825,6 +1963,85 @@ function durableRunStateProblem(run: DurableRun): string | undefined {
   return uncoveredAction
     ? `OUTCOME_UNKNOWN omits pending side-effect Action ${uncoveredAction}`
     : undefined;
+}
+
+function durableCompletionStateProblem(run: DurableRun): string | undefined {
+  const candidate = run.completion;
+  if (!candidate || (candidate.source !== 'complete_task' && candidate.source !== 'report_blocked')) {
+    return undefined;
+  }
+  if (
+    candidate.id !== durableCompletionId(run.id, candidate.round, candidate.toolCallId)
+    || !candidate.toolCallId
+    || !candidate.summary.trim()
+    || !sameStrings(candidate.evidenceIds, [...new Set(candidate.evidenceIds)].sort())
+    || (candidate.source === 'complete_task') !== (candidate.outcome === 'done')
+    || (candidate.source === 'report_blocked') !== (candidate.outcome === 'blocked')
+    || (candidate.outcome === 'done' && candidate.evidenceIds.length === 0)
+    || (candidate.outcome === 'blocked' && candidate.evidenceIds.length > 0)
+  ) return 'candidate does not match the explicit control protocol';
+
+  if (candidate.status === 'checking') {
+    return candidate.witness || candidate.permit
+      ? 'a checking candidate already carries Gate authority'
+      : undefined;
+  }
+  if (candidate.status === 'rejected') {
+    return candidate.witness || candidate.permit || !candidate.reason?.trim()
+      ? 'a rejected candidate carries authority or lacks a reason'
+      : undefined;
+  }
+  if (candidate.status !== 'verified' || !candidate.permit) {
+    return 'candidate has an unsupported resolution state';
+  }
+
+  const permit = candidate.permit;
+  const actionIds = Object.values(run.actions)
+    .sort((left, right) => left.round - right.round || left.id.localeCompare(right.id))
+    .map((action) => action.id);
+  const binding = {
+    runId: permit.runId,
+    generation: permit.generation,
+    candidateId: permit.candidateId,
+    outcome: permit.outcome,
+    evidenceIds: [...permit.evidenceIds],
+    actionIds: [...permit.actionIds],
+    ...(permit.witnessDigest ? { witnessDigest: permit.witnessDigest } : {}),
+  };
+  if (
+    permit.runId !== run.id
+    || permit.candidateId !== candidate.id
+    || permit.outcome !== candidate.outcome
+    || !sameStrings(permit.evidenceIds, candidate.evidenceIds)
+    || !sameStrings(permit.actionIds, actionIds)
+    || completionPermitDigest(binding) !== permit.digest
+  ) return 'permit no longer matches its durable candidate';
+
+  if (candidate.outcome === 'blocked') {
+    return candidate.witness || permit.witnessDigest
+      ? 'a blocked candidate carries a success witness'
+      : undefined;
+  }
+  const witness = candidate.witness;
+  if (
+    !witness
+    || witness.generation !== permit.generation
+    || !isFactDigest(witness.urlDigest)
+    || !isFactDigest(witness.structureDigest)
+    || !sameStrings(witness.evidenceIds, candidate.evidenceIds)
+    || !sameStrings(
+      witness.actionIds,
+      completionEffectFrontier(run).map((action) => action.id),
+    )
+    || !permit.witnessDigest
+    || completionWitnessDigest({
+      urlDigest: witness.urlDigest,
+      structureDigest: witness.structureDigest,
+      actionIds: [...witness.actionIds],
+      evidenceIds: [...witness.evidenceIds],
+    }) !== permit.witnessDigest
+  ) return 'success witness no longer matches its permit';
+  return undefined;
 }
 
 function durableResolutionProblem(resolution: unknown): string | undefined {

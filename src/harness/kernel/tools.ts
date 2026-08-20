@@ -7,7 +7,7 @@ import type {
 } from '../memory/capability/types.js';
 
 /**
- * 模型可见的稳定工具面：一个浏览器通道、少量有边界的语义读取与交互形态，以及结束工具。
+ * 模型可见的稳定工具面：一个浏览器通道、少量语义读取，以及显式暂停/完成控制工具。
  *
  * 浏览器能力不按功能逐个包装成 typed tool，否则每新增一种上游能力都要同步 schema、
  * Gate、预览和结果映射。能力说明放在 Prompt 中，工具协议本身保持稳定。
@@ -27,8 +27,10 @@ export const BROWSER_BATCH_TOOL_NAME = 'browser_batch';
 export const BROWSER_CHOOSE_TOOL_NAME = 'browser_choose';
 /** 挂起当前任务并等待用户补充一个非敏感事实或选择。 */
 export const REQUEST_INPUT_TOOL_NAME = 'request_input';
-/** 结束当前回合并返回用户答案。 */
-export const FINISH_TOOL_NAME = 'finish';
+/** 提交带持久外部证据的成功候选；只有 Completion Gate 能将其变成终态。 */
+export const COMPLETE_TASK_TOOL_NAME = 'complete_task';
+/** 提交已知外部障碍候选；它仍须通过 Action/Audit 一致性检查。 */
+export const REPORT_BLOCKED_TOOL_NAME = 'report_blocked';
 /** 按语义检索当前作用域内的 Memory 与知识，无需指定文档名。 */
 export const RETRIEVE_EVIDENCE_TOOL_NAME = 'retrieve_evidence';
 /**
@@ -222,28 +224,51 @@ const ALL_TOOLS: ChatCompletionTool[] = [
   {
     type: 'function',
     function: {
-      name: FINISH_TOOL_NAME,
+      name: COMPLETE_TASK_TOOL_NAME,
       description:
-        'End the task and tell the user the outcome. Use this only when the task is done or a ' +
-        'known external blocker leaves no available path. If the user can supply one missing ' +
-        'fact or choice in this conversation, use request_input instead. State what you observed ' +
-        'on the page — not a status code.',
+        'Request task completion only after external browser evidence shows the requested outcome. ' +
+        'Cite one or more exact Task evidence IDs returned by successful browser observations or ' +
+        'verified writes. This request is checked against live page state, every Action, and audit ' +
+        'records before it can succeed. It must be the only tool call in the response.',
       parameters: {
         type: 'object',
         properties: {
-          outcome: {
-            type: 'string',
-            enum: ['done', 'blocked'],
-            description: '"done" if the page shows the task completed; "blocked" otherwise.',
-          },
           summary: {
             type: 'string',
             description:
-              'Plain language, for someone who does not read code. If blocked, name the step ' +
-              'it stopped at and what the page shows now.',
+              'Plain-language outcome supported by the cited external evidence.',
+          },
+          evidence_ids: {
+            type: 'array',
+            items: { type: 'string' },
+            minItems: 1,
+            description: 'Exact Task evidence IDs from prior tool results in this same task.',
           },
         },
-        required: ['outcome', 'summary'],
+        required: ['summary', 'evidence_ids'],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: REPORT_BLOCKED_TOOL_NAME,
+      description:
+        'Report a known external obstacle only when no available action can continue the task. ' +
+        'If the user can provide one missing non-sensitive fact or choice, use request_input. ' +
+        'This request still checks every durable Action and audit record and must be the only tool ' +
+        'call in the response.',
+      parameters: {
+        type: 'object',
+        properties: {
+          summary: {
+            type: 'string',
+            description:
+              'Name the blocked step, the known external obstacle, and what was actually observed.',
+          },
+        },
+        required: ['summary'],
         additionalProperties: false,
       },
     },
@@ -259,7 +284,7 @@ const BASE_TOOLS = ALL_TOOLS.filter(
 );
 export const PAGE_CAPABILITY_REGISTRY: CapabilityRegistry = new FilesystemCapabilityRegistry(
   undefined,
-  new Set(ALL_TOOLS.map((tool) => tool.function.name)),
+  new Set([...ALL_TOOLS.map((tool) => tool.function.name), 'finish']),
 );
 
 function toolsForInstalledCapability(

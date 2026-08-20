@@ -34,7 +34,7 @@ export type DurableRunResolution =
   | { kind: 'failed'; code: DurableFailureCode; summary: string }
   | { kind: 'cancelled'; code: 'user_cancelled'; summary: string };
 
-declare const kernelOutcomeUnknownBrand: unique symbol;
+const kernelOutcomeUnknownBrand: unique symbol = Symbol('KernelOutcomeUnknownResolution');
 
 /**
  * 只有 Kernel reconciliation 路径能交给 RunStore 的未知结果。
@@ -47,10 +47,26 @@ export type KernelOutcomeUnknownResolution = Extract<
   { kind: 'outcome_unknown' }
 > & { readonly [kernelOutcomeUnknownBrand]: true };
 
-/** RunStore 接受的可信终态输入；未知结果额外要求 Kernel 品牌。 */
+/**
+ * 非 Completion 路径可提交的可信终态输入。
+ *
+ * @remarks `succeeded` 被故意排除；成功只能由 Completion Permit 的原子决议产生。
+ * 未知结果额外要求 Kernel 品牌。
+ */
 export type KernelTerminalResolution =
-  | Exclude<DurableRunResolution, { kind: 'outcome_unknown' }>
+  | Exclude<DurableRunResolution, { kind: 'outcome_unknown' | 'succeeded' }>
   | KernelOutcomeUnknownResolution;
+
+/** RunStore 用该检查拒绝未经过 Kernel reconciliation factory 的未知结果。 */
+export function isKernelOutcomeUnknownResolution(
+  value: unknown,
+): value is KernelOutcomeUnknownResolution {
+  return Boolean(
+    value
+    && typeof value === 'object'
+    && (value as { [kernelOutcomeUnknownBrand]?: unknown })[kernelOutcomeUnknownBrand] === true,
+  );
+}
 
 /**
  * 为无法对账的副作用签发 Kernel-only 终态输入。

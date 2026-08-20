@@ -1,5 +1,6 @@
 import type { Channel, ChannelResult } from '../channel/channel.js';
-import { resolveColumns } from './columnLabels.js';
+import { isTaskEvidenceBrowserCommand } from '../durable/completionState.js';
+import { annotateColumns, resolveColumns } from './columnLabels.js';
 
 /**
  * Perception 分两层返回页面真实事实：第一层是区域、交互元素与 ref 等结构，第二层按需
@@ -288,6 +289,34 @@ export class Perception {
       return text;
     } catch {
       return '';
+    }
+  }
+
+  /**
+   * 为 Completion Gate 重放一条已持久化的确定性读取。
+   *
+   * @remarks 命令白名单排除导航、滚动、等待与文件输出；Channel 仍会再次做读写分类。
+   */
+  async taskEvidenceRead(
+    command: readonly string[],
+    signal?: AbortSignal,
+  ): Promise<Observation> {
+    if (!isTaskEvidenceBrowserCommand(command)) {
+      return {
+        command,
+        text: 'The persisted task evidence command is not safe to replay.',
+        exitCode: null,
+      };
+    }
+    const observation = await this.observe(command, signal);
+    if (command[0] !== 'snapshot' || observation.exitCode !== 0) return observation;
+    try {
+      const cells = await resolveColumns(observation.text, this, signal);
+      return cells.length > 0
+        ? { ...observation, text: annotateColumns(observation.text, cells) }
+        : observation;
+    } catch {
+      return observation;
     }
   }
 

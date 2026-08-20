@@ -62,25 +62,6 @@ export function capabilityPurpose(input: unknown): string {
   return typeof purpose === 'string' && purpose.trim() ? purpose.trim() : '';
 }
 
-/**
- * 解析模型的回合终止声明。协议损坏时安全收敛为 done 与通用摘要，避免把解析故障误报成
- * 任务阻塞；该结果只结束当前 Agent 回合，不代表浏览器副作用已验证。
- */
-export function parseFinish(raw: string): { outcome: 'done' | 'blocked'; summary: string } {
-  try {
-    const args = JSON.parse(raw || '{}') as { outcome?: unknown; summary?: unknown };
-    return {
-      outcome: args.outcome === 'blocked' ? 'blocked' : 'done',
-      summary:
-        typeof args.summary === 'string' && args.summary.trim()
-          ? args.summary.trim()
-          : 'The turn finished without a summary.',
-    };
-  } catch {
-    return { outcome: 'done', summary: 'The turn finished without a summary.' };
-  }
-}
-
 export type ParsedBrowserBatchCall =
   | { ok: true; commands: ReadonlyArray<readonly string[]>; purpose?: string }
   | { ok: false; message: string };

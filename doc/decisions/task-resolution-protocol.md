@@ -8,3 +8,12 @@
 - `BLOCKED` names a known external obstacle, `FAILED` a Kernel failure, and `CANCELLED` a side-effect-free user cancellation.
 - Any possibly executed write overrides those outcomes with `OUTCOME_UNKNOWN` and a non-empty stable Action ID set.
 - The model can propose completion or an external blocker, but cannot express `OUTCOME_UNKNOWN`, `FAILED`, or `CANCELLED`.
+- New terminal proposals use exactly one `complete_task` or `report_blocked` control call; `finish` and implicit prose completion are retired.
+- `complete_task` cites stable Task Evidence IDs emitted only by real browser observations or verified audited Actions.
+- Synthetic, missing, cross-Run, pre-write, stale-page, and non-canonical evidence cannot authorize success.
+- Every terminal proposal checks the complete Action set and external audit classification; blocked proposals do not bypass that inspection.
+- Successful completion replays cited observations, revalidates the final effect frontier, and reads a fresh page witness.
+- Completion Gate alone issues a generation-bound permit covering Run, candidate, evidence, Actions, and witness.
+- Permit, witness, control-tool result, terminal resolution, and model checkpoint resolve in one SQLite transaction.
+- Non-Completion terminal APIs cannot express `succeeded`; rejected no-tool prose remains forensic Run data but is excluded from executable provider history.
+- Model prose is not user-visible before plan validation; terminal summaries are rendered only from the resolved task result.

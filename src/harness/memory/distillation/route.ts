@@ -8,7 +8,7 @@ import type { LlmClient } from '../../../runtime/llm/client.js';
 export interface RouteDistillInput {
   /** 用户原始请求，作为检索键。 */
   instruction: string;
-  /** Agent 在 finish 时给出的执行总结。 */
+  /** Agent 通过 Completion Gate 后给出的执行总结。 */
   summary: string;
   /** 已执行浏览器命令的语义目的，按顺序记录。 */
   steps: readonly string[];

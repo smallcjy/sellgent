@@ -87,7 +87,7 @@ export function durableProgressPrompt(progress: DurableProgressState): string {
     return '[Run progress] The last completed round discovered no new external fact. Change approach or obtain genuinely new evidence instead of repeating the same attempt.';
   }
   if (progress.consecutiveNoProgressRounds === 2) {
-    return '[Run progress] Two consecutive rounds discovered no new external fact. The next stagnant round will stop this run. Change strategy, or finish as blocked if external progress is impossible.';
+    return '[Run progress] Two consecutive rounds discovered no new external fact. The next stagnant round will stop this run. Change strategy, or call report_blocked if a known external obstacle makes progress impossible.';
   }
   return '';
 }
@@ -180,7 +180,15 @@ function toolFact(
   toolName: string,
   result: DurableToolResult,
 ): string | undefined {
-  if (result.synthetic || result.stop || toolName === 'finish' || toolName === 'request_input') {
+  if (
+    result.synthetic
+    || result.completion
+    || result.stop
+    || toolName === 'finish'
+    || toolName === 'complete_task'
+    || toolName === 'report_blocked'
+    || toolName === 'request_input'
+  ) {
     return undefined;
   }
   const builtIn = toolName === 'browser'
