@@ -1,0 +1,6 @@
+- Missing non-sensitive information is a durable suspension, not task completion or blocking.
+- The model requests input through one `request_input` control call, which must be the round's only call.
+- A user-input wait binds the Run, model round, tool call, and stable request identity.
+- The answer commits as that tool call's result before another model or browser step may begin.
+- Supplying an answer resumes the same Run; process restart preserves the pending question.
+- Approval and user input remain distinct wait variants and cannot consume each other's decisions.

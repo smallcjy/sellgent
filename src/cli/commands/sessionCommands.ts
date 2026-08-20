@@ -50,7 +50,11 @@ export async function resumeSession(
     for (const run of activeRuns) {
       console.log(
         `  ${cyan(String(option++))}  ${formatSessionTime(run.updatedAt)}  `
-        + `${run.wait?.kind === 'approval' ? 'waiting for approval' : `round ${run.round}`}  `
+        + `${run.wait?.kind === 'approval'
+          ? 'waiting for approval'
+          : run.wait?.kind === 'user_input'
+            ? 'waiting for input'
+            : `round ${run.round}`}  `
         + displayInstruction(run),
       );
     }

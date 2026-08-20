@@ -63,6 +63,7 @@ export class Cli {
     const ctrlC: CtrlCState = { running: false, lastCtrlCAt: null };
     let activeSession = session;
     let activeSessionId = sessionId;
+    let pendingInputRunId: string | undefined;
     // 模板跨后续回合持续生效，直到显式 clear 或替换，以支持分多轮补充模板数据。
     let templateContext: TemplateContext | undefined;
 
@@ -78,7 +79,7 @@ export class Cli {
 
     const executeTurn = async (
       operation: (signal: AbortSignal) => Promise<TurnResult>,
-    ): Promise<void> => {
+    ): Promise<TurnResult> => {
       ctrlC.running = true;
       this.controller = new AbortController();
       terminal.beginTurn(this.controller.signal);
@@ -86,6 +87,7 @@ export class Cli {
         const result = await operation(this.controller.signal);
         const streamed = terminal.finishTurn();
         this.report(result.stopReason, result.summary, streamed);
+        return result;
       } finally {
         terminal.endTurn();
         ctrlC.running = false;
@@ -146,9 +148,12 @@ export class Cli {
             activeSessionId = resumed.sessionId;
             templateContext = undefined;
             if (resumed.runId) {
-              await executeTurn((signal) => (
+              const result = await executeTurn((signal) => (
                 kernel.resumeRun(activeSession, resumed.runId!, signal)
               ));
+              pendingInputRunId = result.stopReason === 'needs_input'
+                ? result.runId
+                : undefined;
             }
           }
           continue;
@@ -161,6 +166,19 @@ export class Cli {
           } else {
             console.log(dim('\nNo template is in use.\n'));
           }
+          continue;
+        }
+
+        if (instruction === 'exit' || instruction === 'quit') break;
+
+        if (pendingInputRunId) {
+          terminal.recordInstruction(instruction);
+          const result = await executeTurn((signal) => (
+            kernel.provideRunInput(activeSession, pendingInputRunId!, instruction, signal)
+          ));
+          pendingInputRunId = result.stopReason === 'needs_input'
+            ? result.runId
+            : undefined;
           continue;
         }
 
@@ -177,9 +195,7 @@ export class Cli {
         }
 
         terminal.recordInstruction(actualInstruction);
-        if (actualInstruction === 'exit' || actualInstruction === 'quit') break;
-
-        await executeTurn((signal) => (
+        const result = await executeTurn((signal) => (
           kernel.runTurn(
             activeSession,
             activeSessionId,
@@ -188,6 +204,9 @@ export class Cli {
             templateContext,
           )
         ));
+        pendingInputRunId = result.stopReason === 'needs_input'
+          ? result.runId
+          : undefined;
       }
     } finally {
       await terminal.close();
@@ -198,6 +217,9 @@ export class Cli {
   private report(stopReason: string, summary: string | undefined, streamed: boolean): void {
     if (summary && !streamed) console.log('\n' + summary);
     switch (stopReason) {
+      case 'needs_input':
+        if (!summary) console.log(dim('\nThis task is waiting for your answer.'));
+        break;
       case 'awaiting_approval':
         if (!summary) console.log(dim('\nThis task is waiting for approval. Use /resume to continue.'));
         break;

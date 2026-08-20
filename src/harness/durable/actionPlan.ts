@@ -80,6 +80,14 @@ export type DurableActionPlan =
     }
   | {
       version: 1;
+      kind: 'input_request';
+      digest: string;
+      toolCallId: string;
+      question: string;
+      context?: string;
+    }
+  | {
+      version: 1;
       kind: 'actions';
       digest: string;
       actions: DurablePlannedAction[];
@@ -97,6 +105,7 @@ export type DurableActionPlan =
 /** 计算 digest 前的计划形状；显式展开联合，避免 `Omit` 丢失分支字段。 */
 export type UnsignedDurableActionPlan =
   | Omit<Extract<DurableActionPlan, { kind: 'terminal' }>, 'digest'>
+  | Omit<Extract<DurableActionPlan, { kind: 'input_request' }>, 'digest'>
   | Omit<Extract<DurableActionPlan, { kind: 'actions' }>, 'digest'>
   | Omit<Extract<DurableActionPlan, { kind: 'rejected' }>, 'digest'>;
 
@@ -147,6 +156,18 @@ export function durableActionPlanProblem(
       && calls[0]?.name === 'finish'
       ? undefined
       : 'an explicit terminal plan is not bound to one finish call';
+  }
+
+  if (plan.kind === 'input_request') {
+    if (!plan.question.trim()) return 'an input request has no question';
+    if (plan.context !== undefined && !plan.context.trim()) {
+      return 'an input request has an empty context';
+    }
+    return calls.length === 1
+      && calls[0]?.id === plan.toolCallId
+      && calls[0]?.name === 'request_input'
+      ? undefined
+      : 'an input request is not bound to one request_input call';
   }
 
   const plannedIds = plan.kind === 'actions'

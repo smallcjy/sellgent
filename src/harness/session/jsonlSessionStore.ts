@@ -18,6 +18,7 @@ import {
 } from '../durable/progressState.js';
 import {
   durableActionId,
+  durableUserInputRequestId,
   RunCheckpointError,
   type CommitToolResultInput,
   type CompletionWitnessInput,
@@ -550,7 +551,11 @@ export class SqliteRunStore implements RunStore {
   ): Promise<DurableRun> {
     return this.mutate(
       claim,
-      plan.kind === 'rejected' ? 'PLAN_REJECTED' : 'MODEL_COMPLETED',
+      plan.kind === 'rejected'
+        ? 'PLAN_REJECTED'
+        : plan.kind === 'input_request'
+          ? 'USER_INPUT_REQUESTED'
+          : 'MODEL_COMPLETED',
       (run, now) => {
         if (
           run.round !== round
@@ -583,6 +588,19 @@ export class SqliteRunStore implements RunStore {
             status: 'checking',
             requestedAt: now,
           };
+        } else if (plan.kind === 'input_request') {
+          if (run.wait) {
+            throw transitionError(run, `cannot request input while waiting for ${run.wait.kind}`);
+          }
+          run.wait = {
+            kind: 'user_input',
+            requestId: durableUserInputRequestId(run.id, round, plan.toolCallId),
+            round,
+            toolCallId: plan.toolCallId,
+            question: plan.question,
+            ...(plan.context ? { context: plan.context } : {}),
+            since: now,
+          };
         } else if (plan.kind === 'rejected') {
           const content = rejectedPlanToolResult(plan);
           for (const call of response.toolCalls) {
@@ -609,6 +627,46 @@ export class SqliteRunStore implements RunStore {
         };
       },
     );
+  }
+
+  async provideUserInput(
+    claim: RunClaim,
+    requestId: string,
+    answer: string,
+  ): Promise<DurableRun> {
+    return this.mutate(claim, 'USER_INPUT_RECEIVED', (run, now) => {
+      const wait = run.wait;
+      if (wait?.kind !== 'user_input' || wait.requestId !== requestId) {
+        throw transitionError(run, `user input ${requestId} is not the active wait`);
+      }
+      const checkpoint = dispatchModelRound(run, wait.round);
+      if (
+        checkpoint.plan?.kind !== 'input_request'
+        || checkpoint.plan.toolCallId !== wait.toolCallId
+      ) {
+        throw transitionError(run, `user input ${requestId} has no matching normalized plan`);
+      }
+      if (checkpoint.toolResults[wait.toolCallId]) {
+        throw transitionError(run, `user input ${requestId} was already supplied`);
+      }
+      const normalizedAnswer = answer.trim();
+      if (!normalizedAnswer) {
+        throw transitionError(run, `user input ${requestId} has an empty answer`);
+      }
+      checkpoint.toolResults[wait.toolCallId] = {
+        content: `The user answered the requested question:\n${normalizedAnswer}`,
+        completedAt: now,
+      };
+      delete run.wait;
+      run.phase = 'ready_for_model';
+      run.round = wait.round + 1;
+      return {
+        logicalStepId: `input:${wait.round}:${wait.toolCallId}`,
+        eventRound: wait.round,
+        requestId,
+        toolCallId: wait.toolCallId,
+      };
+    });
   }
 
   async markToolStarted(
@@ -675,7 +733,7 @@ export class SqliteRunStore implements RunStore {
         throw transitionError(run, `action ${id} is already prepared`);
       }
       if (run.wait) {
-        throw transitionError(run, `run already waits for action ${run.wait.actionId}`);
+        throw transitionError(run, `run already waits for ${run.wait.kind}`);
       }
       const intentDigest = durableIntentDigest({
         verb: input.verb,

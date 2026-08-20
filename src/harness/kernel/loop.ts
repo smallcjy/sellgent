@@ -71,9 +71,11 @@ import { compileActionPlan } from './actionPlan.js';
 export type StopReason = DurableRunStopReason;
 
 export interface TurnResult {
-  stopReason: StopReason | 'awaiting_approval' | 'approval_resolved';
+  stopReason: StopReason | 'awaiting_approval' | 'approval_resolved' | 'needs_input';
   /** 返回给用户的总结；回合被提前终止时可能缺失。 */
   summary?: string;
+  /** Active Run 等待后续对话输入时返回其稳定身份。 */
+  runId?: string;
   rounds: number;
 }
 
@@ -213,6 +215,7 @@ export class Kernel {
     }
 
     hydrateSessionFromRun(session, run);
+    if (run.wait?.kind === 'user_input') return userInputWaitResult(run);
     if (run.phase !== 'projecting_session') {
       const observation = await this.browserExecutor.recoveryObservation(signal);
       if (observation) {
@@ -250,12 +253,77 @@ export class Kernel {
     return this.executeRun(session, run, true, signal);
   }
 
+  /** 将用户回答提交为 pending `request_input` 的结果，并继续同一个 durable Run。 */
+  async provideRunInput(
+    session: Session,
+    runId: string,
+    answer: string,
+    signal?: AbortSignal,
+  ): Promise<TurnResult> {
+    let run: DurableRun | null;
+    try {
+      run = await this.deps.runStore.claim(runId);
+    } catch (error) {
+      this.deps.ui.onNotice(checkpointFailureMessage(error), 'error');
+      return { stopReason: 'error', rounds: 0 };
+    }
+    if (!run) {
+      const summary = 'This task is no longer available to receive an answer.';
+      this.deps.ui.onNotice(summary, 'warning');
+      return { stopReason: 'blocked', rounds: 0, summary };
+    }
+    const wait = run.wait?.kind === 'user_input' ? run.wait : undefined;
+    if (wait?.kind !== 'user_input') {
+      const summary = 'This task is not waiting for conversational input.';
+      this.deps.ui.onNotice(summary, 'warning');
+      return { stopReason: 'blocked', rounds: run.rounds.length, summary };
+    }
+
+    try {
+      run = await this.deps.runStore.provideUserInput(
+        claimFor(run),
+        wait.requestId,
+        answer,
+      );
+    } catch (error) {
+      this.deps.ui.onNotice(checkpointFailureMessage(error), 'error');
+      return { stopReason: 'error', rounds: run.rounds.length };
+    }
+    const checkpoint = modelRound(run, wait.round);
+    const result = checkpoint.toolResults[wait.toolCallId];
+    if (!result) {
+      this.deps.ui.onNotice('The user answer checkpoint has no tool result.', 'error');
+      return { stopReason: 'error', rounds: run.rounds.length };
+    }
+    session.addToolResult(wait.toolCallId, result.content);
+
+    const observation = await this.browserExecutor.recoveryObservation(signal);
+    if (observation) {
+      try {
+        run = await this.deps.runStore.recordRecoveryObservation(
+          claimFor(run),
+          observation,
+        );
+        session.setRecoveryObservation(observation);
+      } catch (error) {
+        this.deps.ui.onNotice(checkpointFailureMessage(error), 'error');
+        return { stopReason: 'error', rounds: run.rounds.length };
+      }
+    } else {
+      this.deps.ui.onNotice(
+        'The live page could not be observed after receiving the answer. Earlier browser references remain invalid.',
+        'warning',
+      );
+    }
+    return this.executeRun(session, run, true, signal);
+  }
+
   private async reviewPendingApproval(
     run: DurableRun,
     claim: RunClaim,
     signal?: AbortSignal,
   ): Promise<TurnResult> {
-    const wait = run.wait;
+    const wait = run.wait?.kind === 'approval' ? run.wait : undefined;
     const action = wait ? run.actions[wait.actionId] : undefined;
     const checkpoint = action
       ? run.rounds.find((candidate) => candidate.round === action.round)
@@ -439,6 +507,8 @@ export class Kernel {
         return this.projectTerminal(session, current, claim);
       }
 
+      if (current.wait?.kind === 'user_input') return userInputWaitResult(current);
+
       if (current.completion?.status === 'checking') {
         current = await this.resolvePendingCompletion(
           session,
@@ -467,6 +537,8 @@ export class Kernel {
       let disclosedCapabilities: ActiveCapabilitySet | undefined;
 
       while (current.status === 'active') {
+        if (current.wait?.kind === 'user_input') return userInputWaitResult(current);
+
         if (current.completion?.status === 'checking') {
           current = await this.resolvePendingCompletion(
             session,
@@ -1036,6 +1108,27 @@ function modelRound(run: DurableRun, round: number): DurableModelRound {
     throw new Error(`Run ${run.id} has no committed model result for round ${round}.`);
   }
   return checkpoint;
+}
+
+/**
+ * Projects a durable user-input suspension without closing or advancing its Run.
+ *
+ * @param run - Active Run whose wait has already been validated by the caller.
+ * @returns Turn boundary carrying the same Run identity and recoverable question.
+ *
+ * @internal
+ */
+function userInputWaitResult(run: DurableRun): TurnResult {
+  const wait = run.wait;
+  if (wait?.kind !== 'user_input') {
+    throw new RunCheckpointError(`Run ${run.id} has no pending user input request.`);
+  }
+  return {
+    stopReason: 'needs_input',
+    runId: run.id,
+    rounds: run.rounds.length,
+    summary: [wait.context, wait.question].filter(Boolean).join('\n\n'),
+  };
 }
 
 function hydrateSessionFromRun(session: Session, run: DurableRun): void {

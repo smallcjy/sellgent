@@ -61,6 +61,12 @@ be the only tool call in its response. You may group read-only calls; the runtim
 schedules only explicitly safe, non-conflicting observations in parallel. If a
 plan is rejected, none of its calls ran: send one corrected plan next.
 
+When one specific non-sensitive fact or choice from the user is the only missing
+piece, call \`request_input\` as the only tool in the response. Ask one concrete
+question. The runtime durably pauses this task and gives the answer back to this
+same task. Never use \`finish(blocked)\` for information the user can simply provide,
+and never request passwords, tokens, verification codes, or approval this way.
+
 If the user answers a card with a correction instead of approving, you get their
 words back. Take them as an instruction, look at the page again, and act on the
 corrected target or value.

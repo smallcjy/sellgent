@@ -180,7 +180,9 @@ function toolFact(
   toolName: string,
   result: DurableToolResult,
 ): string | undefined {
-  if (result.synthetic || result.stop || toolName === 'finish') return undefined;
+  if (result.synthetic || result.stop || toolName === 'finish' || toolName === 'request_input') {
+    return undefined;
+  }
   const builtIn = toolName === 'browser'
     || toolName === 'browser_batch'
     || toolName === 'browser_choose'

@@ -25,6 +25,8 @@ export const BROWSER_BATCH_TOOL_NAME = 'browser_batch';
  * 不使模型依赖失效的 ref。
  */
 export const BROWSER_CHOOSE_TOOL_NAME = 'browser_choose';
+/** 挂起当前任务并等待用户补充一个非敏感事实或选择。 */
+export const REQUEST_INPUT_TOOL_NAME = 'request_input';
 /** 结束当前回合并返回用户答案。 */
 export const FINISH_TOOL_NAME = 'finish';
 /** 按语义检索当前作用域内的 Memory 与知识，无需指定文档名。 */
@@ -195,11 +197,37 @@ const ALL_TOOLS: ChatCompletionTool[] = [
   {
     type: 'function',
     function: {
+      name: REQUEST_INPUT_TOOL_NAME,
+      description:
+        'Pause this task when one specific non-sensitive fact or choice from the user is required. ' +
+        'Ask one concrete question. The answer resumes this same task. Do not use this for passwords, ' +
+        'tokens, verification codes, approval, or a known external blocker.',
+      parameters: {
+        type: 'object',
+        properties: {
+          question: {
+            type: 'string',
+            description: 'The one concrete question the user can answer in this conversation.',
+          },
+          context: {
+            type: 'string',
+            description: 'Optional short explanation of why this answer is needed.',
+          },
+        },
+        required: ['question'],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: FINISH_TOOL_NAME,
       description:
-        'End the turn and tell the user the outcome. Use this when the task is done, when it ' +
-        'cannot be done, or when you need something only they can supply. State what you ' +
-        'observed on the page — not a status code.',
+        'End the task and tell the user the outcome. Use this only when the task is done or a ' +
+        'known external blocker leaves no available path. If the user can supply one missing ' +
+        'fact or choice in this conversation, use request_input instead. State what you observed ' +
+        'on the page — not a status code.',
       parameters: {
         type: 'object',
         properties: {

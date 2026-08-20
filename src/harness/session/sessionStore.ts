@@ -263,23 +263,52 @@ export type DurableAction = {
 };
 
 /**
- * Active Run 暂停推进时等待的外部事实。
+ * 等待 human approval 的 durable suspension。
  *
- * @property kind - 当前仅支持 human approval，未来等待类型不得复用其语义。
+ * @property kind - 与普通用户输入隔离的审批判别字段。
  * @property actionId - 唯一被阻塞的 Durable Action。
  * @property requestId - 与 Action authorization 交叉校验的稳定审批请求 ID。
- * @property since - 审批等待 durable commit 的时间。
- *
- * @remarks
- * phase 仍表示执行游标；wait 是正交 suspension。串行 ToolDispatcher 保证一个 Run
- * 同时最多存在一个 wait。
+ * @property since - 审批等待提交的时间。
  */
-export type DurableRunWait = {
+export type DurableApprovalWait = {
   kind: 'approval';
   actionId: string;
   requestId: string;
   since: string;
 };
+
+/**
+ * 等待用户补充非敏感事实或选择的 durable suspension。
+ *
+ * @property kind - 与 approval、recovery 隔离的输入判别字段。
+ * @property requestId - 由 Run、round 和 tool call 决定的稳定请求 ID。
+ * @property round - 产生问题的模型轮次。
+ * @property toolCallId - 等待回答的 `request_input` 调用。
+ * @property question - 恢复后必须原样展示的具体问题。
+ * @property context - 可选的非敏感问题背景。
+ * @property since - 问题与模型 checkpoint 原子提交的时间。
+ *
+ * @remarks
+ * 回答作为该 tool call 的结果提交；提交前不得推进模型或工具执行。
+ */
+export type DurableUserInputWait = {
+  kind: 'user_input';
+  requestId: string;
+  round: number;
+  toolCallId: string;
+  question: string;
+  context?: string;
+  since: string;
+};
+
+/**
+ * Active Run 暂停推进时等待的单一外部事实。
+ *
+ * @remarks
+ * phase 仍表示执行游标；wait 是正交 suspension。判别联合使 approval 与普通输入
+ * 无法消费彼此的决定，一个 Run 同时最多存在一个 wait。
+ */
+export type DurableRunWait = DurableApprovalWait | DurableUserInputWait;
 
 /** terminal 事实先于 Session 投影提交，投影成功后才关闭 Run。 */
 export type PendingRunTerminal = {
@@ -473,6 +502,11 @@ export type RunStore = {
     requestId: string,
     result: RejectActionInput,
   ): Promise<DurableRun>;
+  provideUserInput(
+    claim: RunClaim,
+    requestId: string,
+    answer: string,
+  ): Promise<DurableRun>;
   prepareCompletion(
     claim: RunClaim,
     input: PrepareCompletionInput,
@@ -522,4 +556,25 @@ export class RunCheckpointError extends Error {
  */
 export function durableActionId(runId: string, round: number, toolCallId: string): string {
   return `${runId}:${round}:${toolCallId}`;
+}
+
+/**
+ * 为一次模型输入请求生成跨进程稳定的身份。
+ *
+ * @param runId - 持久 Run ID。
+ * @param round - 产生请求的模型轮次。
+ * @param toolCallId - 唯一的 `request_input` tool call ID。
+ * @returns 不包含问题或回答正文的稳定请求 ID。
+ *
+ * @remarks
+ * 调用方仍须校验当前 wait；稳定 ID 只提供幂等关联，不单独构成恢复权限。
+ *
+ * @see {@link DurableUserInputWait} for the persisted suspension binding.
+ */
+export function durableUserInputRequestId(
+  runId: string,
+  round: number,
+  toolCallId: string,
+): string {
+  return `${runId}:${round}:${toolCallId}:user-input`;
 }

@@ -18,6 +18,7 @@ import {
   BROWSER_TOOL_NAME,
   FINISH_TOOL_NAME,
   KNOWLEDGE_TOOL_NAME,
+  REQUEST_INPUT_TOOL_NAME,
   RETRIEVE_EVIDENCE_TOOL_NAME,
 } from './tools.js';
 import { parseBrowserCall } from './toolProtocol.js';
@@ -75,6 +76,25 @@ export function compileActionPlan(
       source: 'model_response',
       outcome: 'done',
       summary: response.text?.trim() || 'The turn finished without a summary.',
+    });
+  }
+
+  const inputCalls = calls.filter((call) => call.name === REQUEST_INPUT_TOOL_NAME);
+  if (inputCalls.length > 0) {
+    if (calls.length !== 1 || inputCalls.length !== 1) {
+      return rejected(calls, {
+        code: 'input_request_mixed_with_actions',
+        message: 'request_input must be the only tool call in a model response.',
+      });
+    }
+    const request = parseInputRequest(inputCalls[0]!);
+    if (!request.ok) return rejected(calls, request.problem);
+    return signed({
+      version: 1,
+      kind: 'input_request',
+      toolCallId: inputCalls[0]!.id,
+      question: request.question,
+      ...(request.context ? { context: request.context } : {}),
     });
   }
 
@@ -340,6 +360,33 @@ function parseTerminal(call: ToolCall):
     };
   }
   return { ok: true, outcome, summary: summary.trim() };
+}
+
+function parseInputRequest(call: ToolCall):
+  | { ok: true; question: string; context?: string }
+  | { ok: false; problem: PlanProblem } {
+  const parsed = strictObject(call.rawArguments, new Set(['question', 'context']));
+  if (!parsed.ok) return parsed;
+  const question = parsed.value.question;
+  const context = parsed.value.context;
+  if (
+    typeof question !== 'string'
+    || !question.trim()
+    || (context !== undefined && (typeof context !== 'string' || !context.trim()))
+  ) {
+    return {
+      ok: false,
+      problem: {
+        code: 'invalid_input_request',
+        message: 'request_input requires a non-empty question and an optional non-empty context.',
+      },
+    };
+  }
+  return {
+    ok: true,
+    question: question.trim(),
+    ...(typeof context === 'string' ? { context: context.trim() } : {}),
+  };
 }
 
 function strictObject(
