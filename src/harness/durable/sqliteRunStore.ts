@@ -36,11 +36,23 @@ import {
 } from './progressState.js';
 import { isKernelOutcomeUnknownResolution } from './runResolution.js';
 import {
+  applyRunBudgetCharge,
+  assertRunBudgetAvailable,
+  cloneRunBudgetLimits,
+  durableRunBudgetProblem,
+  emptyRunBudgetUsage,
+} from './runBudget.js';
+import {
+  cloneDurableRunResolution,
+  cloneRunSnapshot,
+  isDurableFactDigest,
+  parseRunSnapshot,
+  sameOrderedStrings,
+} from './runSnapshot.js';
+import {
   durableActionId,
-  exhaustedRunBudget,
   pendingSideEffectActionIds,
   durableUserInputRequestId,
-  RunBudgetExceededError,
   RunCheckpointError,
   type CommitToolResultInput,
   type CreateRunInput,
@@ -49,10 +61,8 @@ import {
   type DurableActionStatus,
   type DurableModelRound,
   type DurableRun,
-  type DurableRunBudgetLimits,
   type DurableRunMeta,
   type DurableRunResolution,
-  type DurableToolResult,
   type FencedRunClaim,
   type KernelTerminalResolution,
   type PrepareActionInput,
@@ -133,8 +143,8 @@ export class SqliteRunStore implements RunStore {
       trajectory: { steps: [], writes: 0, knowledgeUsed: [] },
       progress: emptyDurableProgress(),
       budget: {
-        limits: cloneBudgetLimits(input.budget),
-        usage: emptyBudgetUsage(),
+        limits: cloneRunBudgetLimits(input.budget),
+        usage: emptyRunBudgetUsage(),
       },
       lastEventSeq: 1,
       createdAt: now,
@@ -171,13 +181,13 @@ export class SqliteRunStore implements RunStore {
       });
     });
     logCheckpoint(run, 'RUN_CREATED', {});
-    return cloneRun(run);
+    return cloneRunSnapshot(run);
   }
 
   async get(runId: string): Promise<DurableRun | null> {
     try {
       const row = this.db.prepare('SELECT state_json FROM runs WHERE run_id = ?').get(runId);
-      return row ? parseRun(row.state_json) : null;
+      return row ? parseRunSnapshot(row.state_json) : null;
     } catch (error) {
       if (error instanceof RunCheckpointError) throw error;
       throw new RunCheckpointError(
@@ -195,7 +205,7 @@ export class SqliteRunStore implements RunStore {
     const active: DurableRunMeta[] = [];
     for (const row of rows) {
       try {
-        const run = parseRun(row.state_json);
+        const run = parseRunSnapshot(row.state_json);
         active.push({
           id: run.id,
           sessionId: run.sessionId,
@@ -218,7 +228,7 @@ export class SqliteRunStore implements RunStore {
         `SELECT state_json FROM runs WHERE run_id = ? AND lifecycle = 'active'`,
       ).get(runId);
       if (!row) return;
-      const run = parseRun(row.state_json);
+      const run = parseRunSnapshot(row.state_json);
       run.generation++;
       const unknownActionIds: string[] = [];
       const now = new Date().toISOString();
@@ -244,7 +254,7 @@ export class SqliteRunStore implements RunStore {
         ...(unknownActionIds.length > 0 ? { unknownActionIds } : {}),
       });
     }
-    return committed ? cloneRun(committed) : null;
+    return committed ? cloneRunSnapshot(committed) : null;
   }
 
   /**
@@ -329,14 +339,14 @@ export class SqliteRunStore implements RunStore {
 
   async chargeBudget(claim: RunClaim, charge: RunBudgetCharge): Promise<DurableRun> {
     return this.mutate(claim, 'RUN_BUDGET_CHARGED', (run) => {
-      applyBudgetCharge(run, charge);
+      applyRunBudgetCharge(run, charge);
       return { charge, usage: run.budget.usage };
     });
   }
 
   async markModelStarted(claim: RunClaim, round: number): Promise<DurableRun> {
     return this.mutate(claim, 'MODEL_STARTED', (run) => {
-      assertBudgetAvailable(run);
+      assertRunBudgetAvailable(run);
       if (
         run.round !== round
         || (run.phase !== 'ready_for_model' && run.phase !== 'model_in_flight')
@@ -380,7 +390,7 @@ export class SqliteRunStore implements RunStore {
         if (planProblem) {
           throw transitionError(run, `cannot commit normalized plan: ${planProblem}`);
         }
-        applyBudgetCharge(run, budgetCharge);
+        applyRunBudgetCharge(run, budgetCharge);
         const checkpoint: DurableModelRound = {
           round,
           response,
@@ -505,7 +515,7 @@ export class SqliteRunStore implements RunStore {
     callId: string,
   ): Promise<DurableRun> {
     return this.mutate(claim, 'TOOL_STARTED', (run) => {
-      assertBudgetAvailable(run);
+      assertRunBudgetAvailable(run);
       const checkpoint = activeModelRound(run, round);
       const call = checkpoint.response.toolCalls.find((candidate) => candidate.id === callId);
       if (!call) {
@@ -948,7 +958,7 @@ export class SqliteRunStore implements RunStore {
         payload,
       );
     }
-    return cloneRun(committed);
+    return cloneRunSnapshot(committed);
   }
 
   async markActionDispatching(
@@ -956,7 +966,7 @@ export class SqliteRunStore implements RunStore {
     actionId: string,
   ): Promise<DurableRun> {
     return this.mutate(claim, 'ACTION_DISPATCH_STARTED', (run, now) => {
-      assertBudgetAvailable(run);
+      assertRunBudgetAvailable(run);
       const action = run.actions[actionId];
       if (!action || action.status !== 'authorized') {
         throw transitionError(run, `action ${actionId} cannot start dispatch`);
@@ -1027,7 +1037,7 @@ export class SqliteRunStore implements RunStore {
       if (checkpoint.toolResults[callId]) {
         throw transitionError(run, `tool call ${callId} is already completed`);
       }
-      applyBudgetCharge(run, result.budgetCharge ?? {});
+      applyRunBudgetCharge(run, result.budgetCharge ?? {});
       const action = actionForTool(run, round, callId);
       if (action && !result.action) {
         throw transitionError(run, `action ${action.id} requires an explicit result`);
@@ -1211,7 +1221,7 @@ export class SqliteRunStore implements RunStore {
         throw transitionError(run, 'cannot complete a session projection');
       }
       run.lifecycle = 'terminal';
-      run.resolution = cloneResolution(run.pendingTerminal.resolution);
+      run.resolution = cloneDurableRunResolution(run.pendingTerminal.resolution);
       return { terminal: run.pendingTerminal };
     });
   }
@@ -1233,7 +1243,7 @@ export class SqliteRunStore implements RunStore {
     });
     if (!committed) throw new RunCheckpointError(`Run ${claim.runId} checkpoint did not commit.`);
     logCheckpoint(committed, resolvedEvent, payload);
-    return cloneRun(committed);
+    return cloneRunSnapshot(committed);
   }
 
   /**
@@ -1248,7 +1258,7 @@ export class SqliteRunStore implements RunStore {
       `SELECT state_json FROM runs WHERE run_id = ? AND lifecycle = 'active'`,
     ).get(claim.runId);
     if (!row) throw new RunCheckpointError(`Active run ${claim.runId} was not found.`);
-    const run = parseRun(row.state_json);
+    const run = parseRunSnapshot(row.state_json);
     if (run.generation !== claim.generation) {
       throw new RunCheckpointError(`Run ${claim.runId} is owned by a newer recovery generation.`);
     }
@@ -1408,207 +1418,6 @@ export class SqliteRunStore implements RunStore {
   }
 }
 
-
-function emptyBudgetUsage(): DurableRun['budget']['usage'] {
-  return {
-    activeTimeMs: 0,
-    inputTokens: 0,
-    outputTokens: 0,
-    providerTokens: 0,
-    moneyMicrosUsd: 0,
-    unmeteredModelCalls: 0,
-  };
-}
-
-function cloneBudgetLimits(limits: DurableRunBudgetLimits): DurableRunBudgetLimits {
-  return JSON.parse(JSON.stringify(limits)) as DurableRunBudgetLimits;
-}
-
-function applyBudgetCharge(run: DurableRun, charge: RunBudgetCharge): void {
-  const activeTimeMs = charge.activeTimeMs ?? 0;
-  if (!Number.isSafeInteger(activeTimeMs) || activeTimeMs < 0) {
-    throw transitionError(run, 'budget charge has invalid active time');
-  }
-  const nextActiveTimeMs = run.budget.usage.activeTimeMs + activeTimeMs;
-  if (!Number.isSafeInteger(nextActiveTimeMs)) {
-    throw transitionError(run, 'active-time usage overflowed its durable counter');
-  }
-  run.budget.usage.activeTimeMs = nextActiveTimeMs;
-  if (charge.providerUsage === null) {
-    run.budget.usage.unmeteredModelCalls++;
-    return;
-  }
-  const usage = charge.providerUsage;
-  if (!usage) return;
-  if (
-    !Number.isSafeInteger(usage.inputTokens)
-    || usage.inputTokens < 0
-    || !Number.isSafeInteger(usage.outputTokens)
-    || usage.outputTokens < 0
-    || !Number.isSafeInteger(usage.totalTokens)
-    || usage.inputTokens > usage.totalTokens - usage.outputTokens
-  ) throw transitionError(run, 'provider returned invalid token usage');
-  const inputTokens = run.budget.usage.inputTokens + usage.inputTokens;
-  const outputTokens = run.budget.usage.outputTokens + usage.outputTokens;
-  const providerTokens = run.budget.usage.providerTokens + usage.totalTokens;
-  if (![inputTokens, outputTokens, providerTokens].every(Number.isSafeInteger)) {
-    throw transitionError(run, 'provider-token usage overflowed its durable counter');
-  }
-  run.budget.usage.inputTokens = inputTokens;
-  run.budget.usage.outputTokens = outputTokens;
-  run.budget.usage.providerTokens = providerTokens;
-  const pricing = run.budget.limits.pricing;
-  if (pricing) {
-    const moneyMicrosUsd = run.budget.usage.moneyMicrosUsd + (
-      usage.inputTokens * pricing.inputUsdPerMillionTokens
-      + usage.outputTokens * pricing.outputUsdPerMillionTokens
-    );
-    if (!Number.isFinite(moneyMicrosUsd)) {
-      throw transitionError(run, 'money usage overflowed its durable counter');
-    }
-    run.budget.usage.moneyMicrosUsd = moneyMicrosUsd;
-  }
-}
-
-function assertBudgetAvailable(run: DurableRun): void {
-  const exhausted = exhaustedRunBudget(run);
-  if (exhausted) throw new RunBudgetExceededError(exhausted.code, exhausted.summary);
-}
-
-function parseRun(value: unknown): DurableRun {
-  if (typeof value !== 'string') throw new RunCheckpointError('Run state row is missing JSON.');
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(value);
-  } catch {
-    throw new RunCheckpointError('Run state row contains invalid JSON.');
-  }
-  if (
-    !parsed
-    || typeof parsed !== 'object'
-    || !('schemaVersion' in parsed)
-    || parsed.schemaVersion !== 1
-    || !('id' in parsed)
-    || typeof parsed.id !== 'string'
-    || !('sessionId' in parsed)
-    || typeof parsed.sessionId !== 'string'
-    || (
-      (!('lifecycle' in parsed) || typeof parsed.lifecycle !== 'string')
-      && (!('status' in parsed) || typeof parsed.status !== 'string')
-    )
-    || !('phase' in parsed)
-    || typeof parsed.phase !== 'string'
-    || !('rounds' in parsed)
-    || !Array.isArray(parsed.rounds)
-  ) throw new RunCheckpointError('Run state row has an unsupported shape.');
-  const legacyStatus = 'status' in parsed && typeof parsed.status === 'string'
-    ? parsed.status
-    : undefined;
-  const hasExplicitLifecycle = 'lifecycle' in parsed;
-  const run = parsed as unknown as DurableRun;
-  // Phase 1 schema-1 rows predate explicit Action State. The additive field is
-  // normalized here so old active runs remain resumable without a migration.
-  if (!run.actions || typeof run.actions !== 'object' || Array.isArray(run.actions)) {
-    run.actions = {};
-  }
-  if (!run.progress || typeof run.progress !== 'object' || Array.isArray(run.progress)) {
-    run.progress = emptyDurableProgress();
-  }
-  if (!run.budget || typeof run.budget !== 'object' || Array.isArray(run.budget)) {
-    run.budget = {
-      limits: { activeTimeMs: 10 * 60 * 1000, providerTokens: 320_000 },
-      usage: emptyBudgetUsage(),
-    };
-    for (const checkpoint of run.rounds) {
-      applyBudgetCharge(run, { providerUsage: checkpoint.response.usage ?? null });
-    }
-  }
-  // Schema-1 Actions created before intentDigest derive the same non-sensitive
-  // binding on read, so active Runs remain resumable without rewriting history.
-  for (const action of Object.values(run.actions)) {
-    if (typeof action.intentDigest === 'string' && action.intentDigest.length > 0) continue;
-    action.intentDigest = durableIntentDigest({
-      verb: action.verb,
-      pageDigest: action.pageDigest,
-      ...(action.target ? { target: action.target } : {}),
-      effect: action.reconciliation,
-    });
-  }
-  const persistedTerminal = run.pendingTerminal as unknown as {
-    resolution?: DurableRunResolution;
-    stopReason?: string;
-    summary?: string;
-  } | undefined;
-  if (persistedTerminal?.stopReason && !persistedTerminal.resolution) {
-    run.pendingTerminal = {
-      resolution: legacyRunResolution(
-        legacyStatus,
-        persistedTerminal.stopReason,
-        persistedTerminal.summary,
-        run,
-      ),
-    };
-  }
-  if (run.lifecycle !== 'active' && run.lifecycle !== 'terminal') {
-    run.lifecycle = legacyStatus === 'active' ? 'active' : 'terminal';
-  }
-  if (run.lifecycle === 'terminal' && !run.resolution) {
-    run.resolution = run.pendingTerminal?.resolution
-      ?? legacyRunResolution(legacyStatus, undefined, undefined, run);
-  }
-  if (run.lifecycle === 'active' && run.resolution) {
-    if (hasExplicitLifecycle) {
-      throw new RunCheckpointError(`Run ${run.id} is active but already has a terminal resolution.`);
-    }
-    delete run.resolution;
-  }
-  if (run.completion && !Array.isArray(run.completion.evidenceIds)) {
-    run.completion.evidenceIds = [];
-  }
-  delete (run as unknown as { status?: string }).status;
-  const evidenceIds = new Set<string>();
-  for (const checkpoint of run.rounds) {
-    if (!checkpoint.plan) continue;
-    let problem: string | undefined;
-    try {
-      problem = durableActionPlanProblem(checkpoint.response, checkpoint.plan);
-    } catch {
-      problem = 'the normalized plan has an unsupported shape';
-    }
-    if (problem) {
-      throw new RunCheckpointError(
-        `Run ${run.id} round ${checkpoint.round} has an invalid normalized plan: ${problem}.`,
-      );
-    }
-    for (const [callId, result] of Object.entries(checkpoint.toolResults)) {
-      if (!result.taskEvidence) continue;
-      const evidenceProblem = durableTaskEvidenceProblem(run, checkpoint, callId, result);
-      if (evidenceProblem) {
-        throw new RunCheckpointError(
-          `Run ${run.id} round ${checkpoint.round} has invalid task evidence: ${evidenceProblem}.`,
-        );
-      }
-      if (evidenceIds.has(result.taskEvidence.id)) {
-        throw new RunCheckpointError(`Run ${run.id} repeats task evidence ${result.taskEvidence.id}.`);
-      }
-      evidenceIds.add(result.taskEvidence.id);
-    }
-  }
-  const stateProblem = durableRunStateProblem(run);
-  if (stateProblem) {
-    throw new RunCheckpointError(`Run ${run.id} has an invalid resolution state: ${stateProblem}.`);
-  }
-  return run;
-}
-
-function cloneRun(run: DurableRun): DurableRun {
-  return JSON.parse(JSON.stringify(run)) as DurableRun;
-}
-
-function cloneResolution(resolution: DurableRunResolution): DurableRunResolution {
-  return JSON.parse(JSON.stringify(resolution)) as DurableRunResolution;
-}
-
 function cloneTrajectory(
   trajectory: CommitToolResultInput['trajectory'],
 ): CommitToolResultInput['trajectory'] {
@@ -1727,14 +1536,6 @@ function applyProgressStop(run: DurableRun, detectedAt: string): void {
   };
 }
 
-function sameStrings(left: readonly string[], right: readonly string[]): boolean {
-  return left.length === right.length && left.every((value, index) => value === right[index]);
-}
-
-function isFactDigest(value: string): boolean {
-  return /^[a-f0-9]{64}$/.test(value);
-}
-
 function taskEvidenceInputProblem(
   run: DurableRun,
   round: number,
@@ -1748,8 +1549,8 @@ function taskEvidenceInputProblem(
   if (result.synthetic) return 'synthetic tool results cannot be evidence';
   if (!planned) return 'the tool call has no executable normalized action';
   if (
-    !isFactDigest(evidence.urlDigest)
-    || !isFactDigest(evidence.structureDigest)
+    !isDurableFactDigest(evidence.urlDigest)
+    || !isDurableFactDigest(evidence.structureDigest)
     || !normalizeProgressFact(result.content)
   ) return 'the evidence has no valid external observation digest';
 
@@ -1759,7 +1560,7 @@ function taskEvidenceInputProblem(
       || result.action
       || planned.invocation.kind !== 'browser'
       || !isTaskEvidenceBrowserCommand(evidence.command)
-      || !sameStrings(evidence.command, planned.invocation.command)
+      || !sameOrderedStrings(evidence.command, planned.invocation.command)
     ) return 'browser evidence is not bound to the persisted read invocation';
     return undefined;
   }
@@ -1777,58 +1578,6 @@ function taskEvidenceInputProblem(
   return undefined;
 }
 
-function durableTaskEvidenceProblem(
-  run: DurableRun,
-  checkpoint: DurableModelRound,
-  callId: string,
-  result: DurableToolResult,
-): string | undefined {
-  const evidence = result.taskEvidence;
-  if (!evidence) return undefined;
-  const expectedId = durableTaskEvidenceId(run.id, checkpoint.round, callId);
-  const marker = `\n\n${taskEvidenceMarker(expectedId)}`;
-  if (
-    result.synthetic
-    || evidence.id !== expectedId
-    || evidence.round !== checkpoint.round
-    || evidence.toolCallId !== callId
-    || typeof evidence.observedAt !== 'string'
-    || !isFactDigest(evidence.observationDigest)
-    || !isFactDigest(evidence.urlDigest)
-    || !isFactDigest(evidence.structureDigest)
-    || !result.content.endsWith(marker)
-  ) return `evidence ${evidence.id} has an invalid durable binding`;
-
-  const observation = result.content.slice(0, -marker.length);
-  if (durableFactDigest(normalizeProgressFact(observation)) !== evidence.observationDigest) {
-    return `evidence ${evidence.id} no longer matches its tool result`;
-  }
-  const planned = checkpoint.plan?.kind === 'actions'
-    ? checkpoint.plan.actions.find((candidate) => candidate.callId === callId)
-    : undefined;
-  if (!planned) return `evidence ${evidence.id} has no normalized action`;
-
-  if (evidence.kind === 'browser_observation') {
-    if (
-      planned.invocation.kind !== 'browser'
-      || !evidence.command
-      || evidence.actionId
-      || !isTaskEvidenceBrowserCommand(evidence.command)
-      || !sameStrings(evidence.command, planned.invocation.command)
-    ) return `evidence ${evidence.id} has an invalid browser-read contract`;
-    return undefined;
-  }
-
-  const action = evidence.actionId ? run.actions[evidence.actionId] : undefined;
-  if (
-    evidence.command
-    || !action
-    || action.id !== durableActionId(run.id, checkpoint.round, callId)
-    || action.status !== 'verified'
-    || action.auditRecorded !== true
-  ) return `evidence ${evidence.id} has no verified audited Action`;
-  return undefined;
-}
 
 function completionPermitProblem(
   run: DurableRun,
@@ -1845,8 +1594,8 @@ function completionPermitProblem(
     || permit.generation !== claim.generation
     || permit.candidateId !== candidate.id
     || permit.outcome !== candidate.outcome
-    || !sameStrings(permit.evidenceIds, candidate.evidenceIds)
-    || !sameStrings(permit.actionIds, actionIds)
+    || !sameOrderedStrings(permit.evidenceIds, candidate.evidenceIds)
+    || !sameOrderedStrings(permit.actionIds, actionIds)
   ) return 'its Run, owner, candidate, evidence, or Action binding does not match';
 
   const binding = {
@@ -1870,11 +1619,11 @@ function completionPermitProblem(
   const witness = permit.witness;
   if (!witness || !permit.witnessDigest) return 'a success candidate has no live witness';
   if (
-    !isFactDigest(witness.urlDigest)
-    || !isFactDigest(witness.structureDigest)
+    !isDurableFactDigest(witness.urlDigest)
+    || !isDurableFactDigest(witness.structureDigest)
     || completionWitnessDigest(witness) !== permit.witnessDigest
-    || !sameStrings(witness.evidenceIds, candidate.evidenceIds)
-    || !sameStrings(
+    || !sameOrderedStrings(witness.evidenceIds, candidate.evidenceIds)
+    || !sameOrderedStrings(
       witness.actionIds,
       completionEffectFrontier(run).map((action) => action.id),
     )
@@ -1892,7 +1641,7 @@ function assertTerminalResolution(
       throw transitionError(run, 'OUTCOME_UNKNOWN was not issued by Kernel reconciliation');
     }
     const supplied = [...new Set(resolution.actionIds)].sort();
-    if (!sameStrings(supplied, pendingActionIds)) {
+    if (!sameOrderedStrings(supplied, pendingActionIds)) {
       throw transitionError(
         run,
         'OUTCOME_UNKNOWN does not exactly bind every pending side-effect Action',
@@ -1909,286 +1658,7 @@ function assertTerminalResolution(
 }
 
 function durableResolution(resolution: KernelTerminalResolution): DurableRunResolution {
-  return cloneResolution(resolution);
-}
-
-function durableRunStateProblem(run: DurableRun): string | undefined {
-  const budgetProblem = durableRunBudgetProblem(run);
-  if (budgetProblem) return `budget ${budgetProblem}`;
-  const completionProblem = durableCompletionStateProblem(run);
-  if (completionProblem) return `completion ${completionProblem}`;
-  const pendingProblem = run.pendingTerminal
-    ? durableResolutionProblem(run.pendingTerminal.resolution)
-    : undefined;
-  if (pendingProblem) return `pending terminal ${pendingProblem}`;
-  const terminalProblem = run.resolution
-    ? durableResolutionProblem(run.resolution)
-    : undefined;
-  if (terminalProblem) return `terminal ${terminalProblem}`;
-
-  if (run.lifecycle === 'active') {
-    if (run.resolution) return 'an active Run cannot carry a terminal resolution';
-    if (run.pendingTerminal && run.phase !== 'projecting_session') {
-      return 'a pending terminal resolution requires the projecting_session phase';
-    }
-  } else {
-    if (!run.resolution) return 'a terminal Run requires exactly one resolution';
-    if (run.wait) return 'a terminal Run cannot remain suspended';
-    if (
-      run.pendingTerminal
-      && JSON.stringify(run.pendingTerminal.resolution) !== JSON.stringify(run.resolution)
-    ) {
-      return 'the terminal resolution differs from its pending projection fact';
-    }
-  }
-
-  const resolution = run.resolution ?? run.pendingTerminal?.resolution;
-  if (!resolution) return undefined;
-  const pendingActionIds = pendingSideEffectActionIds(run);
-  if (resolution.kind !== 'outcome_unknown') {
-    return pendingActionIds.length > 0
-      ? `${resolution.kind} hides pending side-effect Actions ${pendingActionIds.join(', ')}`
-      : undefined;
-  }
-
-  const knownActionIds = knownSideEffectActionIds(run);
-  const unknownIds = new Set(resolution.actionIds);
-  const unknownAction = resolution.actionIds.find((id) => !knownActionIds.has(id));
-  if (unknownAction) return `OUTCOME_UNKNOWN references an Action outside this Run: ${unknownAction}`;
-  const uncoveredAction = pendingActionIds.find((id) => !unknownIds.has(id));
-  return uncoveredAction
-    ? `OUTCOME_UNKNOWN omits pending side-effect Action ${uncoveredAction}`
-    : undefined;
-}
-
-function durableRunBudgetProblem(run: DurableRun): string | undefined {
-  const budget = run.budget;
-  if (!budget || typeof budget !== 'object') return 'is missing';
-  const { limits, usage } = budget;
-  if (
-    !Number.isSafeInteger(limits.activeTimeMs)
-    || limits.activeTimeMs <= 0
-    || !Number.isSafeInteger(limits.providerTokens)
-    || limits.providerTokens <= 0
-  ) return 'limits must be positive integers';
-  if ((limits.moneyMicrosUsd === undefined) !== (limits.pricing === undefined)) {
-    return 'money limit and explicit pricing must be configured together';
-  }
-  if (
-    limits.moneyMicrosUsd !== undefined
-    && (!Number.isFinite(limits.moneyMicrosUsd) || limits.moneyMicrosUsd <= 0)
-  ) return 'money limit must be positive';
-  if (
-    limits.pricing
-    && (
-      !Number.isFinite(limits.pricing.inputUsdPerMillionTokens)
-      || limits.pricing.inputUsdPerMillionTokens < 0
-      || !Number.isFinite(limits.pricing.outputUsdPerMillionTokens)
-      || limits.pricing.outputUsdPerMillionTokens < 0
-    )
-  ) return 'pricing must be explicit non-negative numbers';
-  for (const [name, value] of Object.entries(usage)) {
-    if (!Number.isFinite(value) || value < 0) return `usage ${name} must be non-negative`;
-    if (name !== 'moneyMicrosUsd' && !Number.isSafeInteger(value)) {
-      return `usage ${name} must be an integer`;
-    }
-  }
-  return undefined;
-}
-
-function durableCompletionStateProblem(run: DurableRun): string | undefined {
-  const candidate = run.completion;
-  if (!candidate || (candidate.source !== 'complete_task' && candidate.source !== 'report_blocked')) {
-    return undefined;
-  }
-  if (
-    candidate.id !== durableCompletionId(run.id, candidate.round, candidate.toolCallId)
-    || !candidate.toolCallId
-    || !candidate.summary.trim()
-    || !sameStrings(candidate.evidenceIds, [...new Set(candidate.evidenceIds)].sort())
-    || (candidate.source === 'complete_task') !== (candidate.outcome === 'done')
-    || (candidate.source === 'report_blocked') !== (candidate.outcome === 'blocked')
-    || (candidate.outcome === 'done' && candidate.evidenceIds.length === 0)
-    || (candidate.outcome === 'blocked' && candidate.evidenceIds.length > 0)
-  ) return 'candidate does not match the explicit control protocol';
-
-  if (candidate.status === 'checking') {
-    return candidate.witness || candidate.permit
-      ? 'a checking candidate already carries Gate authority'
-      : undefined;
-  }
-  if (candidate.status === 'rejected') {
-    return candidate.witness || candidate.permit || !candidate.reason?.trim()
-      ? 'a rejected candidate carries authority or lacks a reason'
-      : undefined;
-  }
-  if (candidate.status !== 'verified' || !candidate.permit) {
-    return 'candidate has an unsupported resolution state';
-  }
-
-  const permit = candidate.permit;
-  const actionIds = Object.values(run.actions)
-    .sort((left, right) => left.round - right.round || left.id.localeCompare(right.id))
-    .map((action) => action.id);
-  const binding = {
-    runId: permit.runId,
-    generation: permit.generation,
-    candidateId: permit.candidateId,
-    outcome: permit.outcome,
-    evidenceIds: [...permit.evidenceIds],
-    actionIds: [...permit.actionIds],
-    ...(permit.witnessDigest ? { witnessDigest: permit.witnessDigest } : {}),
-  };
-  if (
-    permit.runId !== run.id
-    || permit.candidateId !== candidate.id
-    || permit.outcome !== candidate.outcome
-    || !sameStrings(permit.evidenceIds, candidate.evidenceIds)
-    || !sameStrings(permit.actionIds, actionIds)
-    || completionPermitDigest(binding) !== permit.digest
-  ) return 'permit no longer matches its durable candidate';
-
-  if (candidate.outcome === 'blocked') {
-    return candidate.witness || permit.witnessDigest
-      ? 'a blocked candidate carries a success witness'
-      : undefined;
-  }
-  const witness = candidate.witness;
-  if (
-    !witness
-    || witness.generation !== permit.generation
-    || !isFactDigest(witness.urlDigest)
-    || !isFactDigest(witness.structureDigest)
-    || !sameStrings(witness.evidenceIds, candidate.evidenceIds)
-    || !sameStrings(
-      witness.actionIds,
-      completionEffectFrontier(run).map((action) => action.id),
-    )
-    || !permit.witnessDigest
-    || completionWitnessDigest({
-      urlDigest: witness.urlDigest,
-      structureDigest: witness.structureDigest,
-      actionIds: [...witness.actionIds],
-      evidenceIds: [...witness.evidenceIds],
-    }) !== permit.witnessDigest
-  ) return 'success witness no longer matches its permit';
-  return undefined;
-}
-
-function durableResolutionProblem(resolution: unknown): string | undefined {
-  if (!resolution || typeof resolution !== 'object' || !('kind' in resolution)) {
-    return 'has an unsupported shape';
-  }
-  const candidate = resolution as Record<string, unknown>;
-  if (
-    candidate.kind !== 'succeeded'
-    && (typeof candidate.summary !== 'string' || candidate.summary.trim().length === 0)
-  ) return 'requires a non-empty summary';
-
-  switch (candidate.kind) {
-    case 'responded':
-      return undefined;
-    case 'succeeded':
-      return candidate.summary === undefined || typeof candidate.summary === 'string'
-        ? undefined
-        : 'has a non-string success summary';
-    case 'blocked':
-      return isBlockedCode(candidate.code) ? undefined : 'has an unsupported blocked code';
-    case 'failed':
-      return isFailureCode(candidate.code) ? undefined : 'has an unsupported failure code';
-    case 'cancelled':
-      return candidate.code === 'user_cancelled' ? undefined : 'has an unsupported cancellation code';
-    case 'outcome_unknown': {
-      if (candidate.code !== 'unreconciled_side_effect') {
-        return 'has an unsupported unknown-outcome code';
-      }
-      if (!Array.isArray(candidate.actionIds) || candidate.actionIds.length === 0) {
-        return 'requires at least one Action ID';
-      }
-      if (candidate.actionIds.some((id) => typeof id !== 'string' || id.trim() !== id || !id)) {
-        return 'contains an invalid Action ID';
-      }
-      const normalized = [...new Set(candidate.actionIds)].sort();
-      return sameStrings(candidate.actionIds, normalized)
-        ? undefined
-        : 'Action IDs must be unique and sorted';
-    }
-    default:
-      return 'has an unsupported resolution kind';
-  }
-}
-
-function knownSideEffectActionIds(run: DurableRun): Set<string> {
-  const ids = new Set(Object.keys(run.actions));
-  for (const checkpoint of run.rounds) {
-    if (checkpoint.plan?.kind !== 'actions') continue;
-    for (const planned of checkpoint.plan.actions) {
-      if (planned.contract.risk === 'gated_write') {
-        ids.add(durableActionId(run.id, checkpoint.round, planned.callId));
-      }
-    }
-  }
-  return ids;
-}
-
-function isBlockedCode(value: unknown): boolean {
-  return value === 'model_reported_external_blocker'
-    || value === 'template_unavailable'
-    || value === 'run_unavailable'
-    || value === 'incompatible_recovery'
-    || value === 'recovery_policy';
-}
-
-function isFailureCode(value: unknown): boolean {
-  return value === 'max_rounds'
-    || value === 'context_budget'
-    || value === 'active_time_budget'
-    || value === 'provider_token_budget'
-    || value === 'provider_usage_unavailable'
-    || value === 'money_budget'
-    || value === 'browser_command_interrupted'
-    || value === 'no_progress'
-    || value === 'livelock'
-    || value === 'internal_error';
-}
-
-function legacyRunResolution(
-  legacyStatus: string | undefined,
-  stopReason: string | undefined,
-  summary: string | undefined,
-  run: DurableRun,
-): DurableRunResolution {
-  const actionIds = pendingSideEffectActionIds(run);
-  if (actionIds.length > 0) {
-    return {
-      kind: 'outcome_unknown',
-      code: 'unreconciled_side_effect',
-      summary: summary?.trim() || 'A legacy run contains a side effect that has not been reconciled.',
-      actionIds: actionIds as [string, ...string[]],
-    };
-  }
-  if (stopReason === 'done' || legacyStatus === 'completed') {
-    return { kind: 'succeeded', ...(summary ? { summary } : {}) };
-  }
-  if (stopReason === 'blocked' || legacyStatus === 'blocked') {
-    return {
-      kind: 'blocked',
-      code: 'model_reported_external_blocker',
-      summary: summary?.trim() || 'The legacy run recorded an external blocker.',
-    };
-  }
-  if (stopReason === 'aborted' || legacyStatus === 'aborted') {
-    return {
-      kind: 'cancelled',
-      code: 'user_cancelled',
-      summary: summary?.trim() || 'The legacy run was cancelled before an unresolved side effect existed.',
-    };
-  }
-  return {
-    kind: 'failed',
-    code: stopReason === 'max_rounds' ? 'max_rounds' : 'internal_error',
-    summary: summary?.trim() || 'The legacy run ended because the Kernel could not continue.',
-  };
+  return cloneDurableRunResolution(resolution);
 }
 
 /** 旧 status 列只服务兼容索引；任务结果以 lifecycle/resolution_kind/state_json 为准。 */
