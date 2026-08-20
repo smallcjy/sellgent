@@ -11,11 +11,14 @@ import {
 } from '../durable/effectContract.js';
 import {
   durableActionId,
+  pendingSideEffectActionIds,
   RunCheckpointError,
   type DurableAction,
   type DurableModelRound,
   type DurableRun,
-  type DurableRunStopReason,
+  type DurableFailureCode,
+  type DurableRunResolution,
+  type KernelTerminalResolution,
   type RunCapabilityBinding,
   type RunClaim,
   type RunStore,
@@ -59,6 +62,7 @@ import { CompletionGate } from '../durable/completionGate.js';
 import { BrowserCompletionRevalidator } from './completionRevalidation.js';
 import { durableProgressPrompt } from '../durable/progressState.js';
 import { compileActionPlan } from './actionPlan.js';
+import { outcomeUnknownResolution } from '../durable/runResolution.js';
 
 /**
  * Agent 主循环：观察 → 决策 → 执行 → 再观察 → 判断。
@@ -68,12 +72,19 @@ import { compileActionPlan } from './actionPlan.js';
  * 写入 authority，计划本身不能批准或执行页面变更。
  */
 
-export type StopReason = DurableRunStopReason;
+export type StopReason = DurableRunResolution['kind'];
 
 export interface TurnResult {
-  stopReason: StopReason | 'awaiting_approval' | 'approval_resolved' | 'needs_input';
+  stopReason:
+    | StopReason
+    | 'awaiting_approval'
+    | 'approval_resolved'
+    | 'needs_input'
+    | 'interrupted';
   /** 返回给用户的总结；回合被提前终止时可能缺失。 */
   summary?: string;
+  /** terminal Run 的完整结构化结论；active suspension 与 checkpoint 中断时缺失。 */
+  resolution?: DurableRunResolution;
   /** Active Run 等待后续对话输入时返回其稳定身份。 */
   runId?: string;
   rounds: number;
@@ -189,7 +200,7 @@ export class Kernel {
         checkpointFailureMessage(error),
         'error',
       );
-      return { stopReason: 'error', rounds: 0 };
+      return { stopReason: 'interrupted', rounds: 0 };
     }
     session.addUser(instruction);
     return this.executeRun(session, run, false, signal);
@@ -206,7 +217,7 @@ export class Kernel {
       run = await this.deps.runStore.claim(runId);
     } catch (error) {
       this.deps.ui.onNotice(checkpointFailureMessage(error), 'error');
-      return { stopReason: 'error', rounds: 0 };
+      return { stopReason: 'interrupted', rounds: 0 };
     }
     if (!run) {
       const summary = 'This interrupted task is no longer available to resume.';
@@ -227,7 +238,7 @@ export class Kernel {
           session.setRecoveryObservation(observation);
         } catch (error) {
           this.deps.ui.onNotice(checkpointFailureMessage(error), 'error');
-          return { stopReason: 'error', rounds: run.rounds.length };
+          return { stopReason: 'interrupted', rounds: run.rounds.length };
         }
       } else {
         this.deps.ui.onNotice(
@@ -265,7 +276,7 @@ export class Kernel {
       run = await this.deps.runStore.claim(runId);
     } catch (error) {
       this.deps.ui.onNotice(checkpointFailureMessage(error), 'error');
-      return { stopReason: 'error', rounds: 0 };
+      return { stopReason: 'interrupted', rounds: 0 };
     }
     if (!run) {
       const summary = 'This task is no longer available to receive an answer.';
@@ -287,13 +298,13 @@ export class Kernel {
       );
     } catch (error) {
       this.deps.ui.onNotice(checkpointFailureMessage(error), 'error');
-      return { stopReason: 'error', rounds: run.rounds.length };
+      return { stopReason: 'interrupted', rounds: run.rounds.length };
     }
     const checkpoint = modelRound(run, wait.round);
     const result = checkpoint.toolResults[wait.toolCallId];
     if (!result) {
       this.deps.ui.onNotice('The user answer checkpoint has no tool result.', 'error');
-      return { stopReason: 'error', rounds: run.rounds.length };
+      return { stopReason: 'interrupted', rounds: run.rounds.length };
     }
     session.addToolResult(wait.toolCallId, result.content);
 
@@ -307,7 +318,7 @@ export class Kernel {
         session.setRecoveryObservation(observation);
       } catch (error) {
         this.deps.ui.onNotice(checkpointFailureMessage(error), 'error');
-        return { stopReason: 'error', rounds: run.rounds.length };
+        return { stopReason: 'interrupted', rounds: run.rounds.length };
       }
     } else {
       this.deps.ui.onNotice(
@@ -380,7 +391,7 @@ export class Kernel {
         );
       } catch (error) {
         this.deps.ui.onNotice(checkpointFailureMessage(error), 'error');
-        return { stopReason: 'error', rounds: run.rounds.length };
+        return { stopReason: 'interrupted', rounds: run.rounds.length };
       }
       return {
         stopReason: 'approval_resolved',
@@ -392,7 +403,7 @@ export class Kernel {
       await this.deps.runStore.authorizeAction(claim, action.id, wait.requestId);
     } catch (error) {
       this.deps.ui.onNotice(checkpointFailureMessage(error), 'error');
-      return { stopReason: 'error', rounds: run.rounds.length };
+      return { stopReason: 'interrupted', rounds: run.rounds.length };
     }
     return {
       stopReason: 'approval_resolved',
@@ -529,14 +540,18 @@ export class Kernel {
           session,
           current,
           claim,
-          { stopReason: 'blocked', summary: template.reason },
+          {
+            kind: 'blocked',
+            code: 'template_unavailable',
+            summary: template.reason,
+          },
         );
       }
 
       let recoveringDispatch = recovered && current.phase === 'dispatching_tools';
       let disclosedCapabilities: ActiveCapabilitySet | undefined;
 
-      while (current.status === 'active') {
+      while (current.lifecycle === 'active') {
         if (current.wait?.kind === 'user_input') return userInputWaitResult(current);
 
         if (current.completion?.status === 'checking') {
@@ -551,12 +566,13 @@ export class Kernel {
         }
 
         if (signal?.aborted) {
+          const resolution = cancellationResolution(current);
           return this.prepareTerminal(
             session,
             current,
             claim,
-            { stopReason: 'aborted' },
-            'This tool call was cancelled. Its effect is unknown; inspect the current page before doing anything else.',
+            resolution,
+            resolution.summary,
           );
         }
 
@@ -570,7 +586,11 @@ export class Kernel {
               session,
               current,
               claim,
-              { stopReason: 'max_rounds' },
+              failureResolution(
+                current,
+                'max_rounds',
+                'The run reached its maximum model-round budget before the task was resolved.',
+              ),
             );
           }
 
@@ -592,7 +612,7 @@ export class Kernel {
               session,
               current,
               claim,
-              { stopReason: 'blocked', summary: prepared.message },
+              failureResolution(current, 'context_budget', prepared.message),
             );
           }
 
@@ -713,21 +733,22 @@ export class Kernel {
     } catch (error) {
       if (error instanceof RunCheckpointError) {
         this.deps.ui.onNotice(checkpointFailureMessage(error), 'error');
-        return { stopReason: 'error', rounds: current.rounds.length };
+        return { stopReason: 'interrupted', rounds: current.rounds.length };
       }
       if (error instanceof ActionRecoveryCheckpointError) {
         this.deps.ui.onNotice(error.message, 'error');
-        return { stopReason: 'error', rounds: current.rounds.length };
+        return { stopReason: 'interrupted', rounds: current.rounds.length };
       }
 
       current = await this.deps.runStore.get(current.id) ?? current;
       if (isAbortError(error)) {
+        const resolution = cancellationResolution(current);
         return this.prepareTerminal(
           session,
           current,
           claim,
-          { stopReason: 'aborted' },
-          'This tool call was cancelled. Its effect is unknown; inspect the current page before doing anything else.',
+          resolution,
+          resolution.summary,
         );
       }
       this.deps.ui.onNotice(
@@ -738,8 +759,12 @@ export class Kernel {
         session,
         current,
         claim,
-        { stopReason: 'error' },
-        'This tool call did not complete because this turn stopped unexpectedly. Inspect the current page before deciding what to do next.',
+        failureResolution(
+          current,
+          'internal_error',
+          'The Kernel stopped unexpectedly before the task could be resolved.',
+        ),
+        'This tool call did not complete because the Kernel stopped unexpectedly. Inspect the current page before deciding what to do next.',
       );
     }
   }
@@ -758,7 +783,7 @@ export class Kernel {
       this.deps.ui.onNotice(summary, 'warning');
       const blocked = await this.deps.runStore.prepareTerminal(
         claim,
-        { stopReason: 'blocked', summary },
+        blockedResolution(run, 'incompatible_recovery', summary),
         'This legacy tool call was not replayed after restart. Inspect the current page before starting a new instruction.',
       );
       return { run: blocked, blocked: true };
@@ -824,7 +849,7 @@ export class Kernel {
         this.deps.ui.onNotice(summary, 'warning');
         const blocked = await this.deps.runStore.prepareTerminal(
           claim,
-          { stopReason: 'blocked', summary },
+          blockedResolution(current, 'incompatible_recovery', summary),
           'This interrupted write could not be reconciled safely.',
         );
         return { run: blocked, blocked: true };
@@ -880,7 +905,7 @@ export class Kernel {
       this.deps.ui.onNotice(summary, 'warning');
       const blocked = await this.deps.runStore.prepareTerminal(
         claim,
-        { stopReason: 'blocked', summary },
+        blockedResolution(current, 'recovery_policy', summary),
         'This interrupted tool call was not replayed after restart. Inspect the current page before deciding what to do next.',
       );
       return { run: blocked, blocked: true };
@@ -906,7 +931,7 @@ export class Kernel {
     session: Session,
     run: DurableRun,
     claim: RunClaim,
-    terminal: { stopReason: StopReason; summary?: string },
+    resolution: KernelTerminalResolution,
     pendingToolContent?: string,
   ): Promise<TurnResult> {
     try {
@@ -914,7 +939,7 @@ export class Kernel {
         ? run
         : await this.deps.runStore.prepareTerminal(
           claim,
-          terminal,
+          resolution,
           pendingToolContent,
         );
       const checkpoint = prepared.rounds.find((candidate) => (
@@ -926,7 +951,7 @@ export class Kernel {
       return this.projectTerminal(session, prepared, claim);
     } catch (error) {
       this.deps.ui.onNotice(checkpointFailureMessage(error), 'error');
-      return { stopReason: 'error', rounds: run.rounds.length };
+      return { stopReason: 'interrupted', rounds: run.rounds.length };
     }
   }
 
@@ -983,7 +1008,7 @@ export class Kernel {
         'This run reached session projection without a terminal result.',
         'error',
       );
-      return { stopReason: 'error', rounds: run.rounds.length };
+      return { stopReason: 'interrupted', rounds: run.rounds.length };
     }
     try {
       await this.deps.sessionStore.appendRun(
@@ -1001,12 +1026,14 @@ export class Kernel {
           : 'This run finished, but its session projection could not be committed. Use /resume to finalize it.',
         'error',
       );
-      return { stopReason: 'error', rounds: run.rounds.length };
+      return { stopReason: 'interrupted', rounds: run.rounds.length };
     }
+    const resolution = terminal.resolution;
     return {
-      stopReason: terminal.stopReason,
+      stopReason: resolution.kind,
       rounds: run.rounds.length,
-      ...(terminal.summary ? { summary: terminal.summary } : {}),
+      resolution,
+      ...(resolution.summary ? { summary: resolution.summary } : {}),
     };
   }
 
@@ -1108,6 +1135,49 @@ function modelRound(run: DurableRun, round: number): DurableModelRound {
     throw new Error(`Run ${run.id} has no committed model result for round ${round}.`);
   }
   return checkpoint;
+}
+
+function cancellationResolution(run: DurableRun): KernelTerminalResolution {
+  const actionIds = pendingSideEffectActionIds(run);
+  if (actionIds.length > 0) {
+    return outcomeUnknownResolution(
+      actionIds,
+      'Cancellation arrived after a write entered a possible execution interval. Its external effect has not been reconciled.',
+    );
+  }
+  return {
+    kind: 'cancelled',
+    code: 'user_cancelled',
+    summary: 'The user cancelled the task before any unresolved side effect existed.',
+  };
+}
+
+function failureResolution(
+  run: DurableRun,
+  code: DurableFailureCode,
+  summary: string,
+): KernelTerminalResolution {
+  const actionIds = pendingSideEffectActionIds(run);
+  return actionIds.length > 0
+    ? outcomeUnknownResolution(
+        actionIds,
+        `${summary} At least one possible write has not been reconciled.`,
+      )
+    : { kind: 'failed', code, summary };
+}
+
+function blockedResolution(
+  run: DurableRun,
+  code: Extract<DurableRunResolution, { kind: 'blocked' }>['code'],
+  summary: string,
+): KernelTerminalResolution {
+  const actionIds = pendingSideEffectActionIds(run);
+  return actionIds.length > 0
+    ? outcomeUnknownResolution(
+        actionIds,
+        `${summary} At least one possible write has not been reconciled.`,
+      )
+    : { kind: 'blocked', code, summary };
 }
 
 /**

@@ -18,6 +18,7 @@ import {
 } from '../durable/progressState.js';
 import {
   durableActionId,
+  pendingSideEffectActionIds,
   durableUserInputRequestId,
   RunCheckpointError,
   type CommitToolResultInput,
@@ -28,9 +29,9 @@ import {
   type DurableModelRound,
   type DurableRun,
   type DurableRunMeta,
-  type DurableRunStatus,
+  type DurableRunResolution,
   type FencedRunClaim,
-  type PendingRunTerminal,
+  type KernelTerminalResolution,
   type PrepareActionInput,
   type PrepareCompletionInput,
   type RejectActionInput,
@@ -331,6 +332,8 @@ export class SqliteRunStore implements RunStore {
         run_id TEXT PRIMARY KEY,
         session_id TEXT NOT NULL,
         status TEXT NOT NULL CHECK (status IN ('active', 'completed', 'blocked', 'aborted', 'failed')),
+        lifecycle TEXT NOT NULL DEFAULT 'active' CHECK (lifecycle IN ('active', 'terminal')),
+        resolution_kind TEXT CHECK (resolution_kind IS NULL OR resolution_kind IN ('succeeded', 'blocked', 'outcome_unknown', 'failed', 'cancelled')),
         phase TEXT NOT NULL CHECK (phase IN ('ready_for_model', 'model_in_flight', 'dispatching_tools', 'projecting_session')),
         round INTEGER NOT NULL CHECK (round >= 1),
         generation INTEGER NOT NULL CHECK (generation >= 1),
@@ -353,6 +356,7 @@ export class SqliteRunStore implements RunStore {
         FOREIGN KEY(run_id) REFERENCES runs(run_id)
       );
     `);
+    this.ensureRunResolutionColumns();
   }
 
   async create(input: CreateRunInput): Promise<DurableRun> {
@@ -363,7 +367,7 @@ export class SqliteRunStore implements RunStore {
       sessionId: input.sessionId,
       instruction: input.instruction,
       ...(input.templateContext ? { templateContext: input.templateContext } : {}),
-      status: 'active',
+      lifecycle: 'active',
       phase: 'ready_for_model',
       round: 1,
       maxRounds: input.maxRounds,
@@ -383,13 +387,15 @@ export class SqliteRunStore implements RunStore {
     this.transaction(() => {
       this.db.prepare(
         `INSERT INTO runs(
-          run_id, session_id, status, phase, round, generation,
+          run_id, session_id, status, lifecycle, resolution_kind, phase, round, generation,
           state_json, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         run.id,
         run.sessionId,
-        run.status,
+        databaseRunStatus(run),
+        run.lifecycle,
+        null,
         run.phase,
         run.round,
         run.generation,
@@ -423,7 +429,7 @@ export class SqliteRunStore implements RunStore {
   async listActive(): Promise<DurableRunMeta[]> {
     const rows = this.db.prepare(
       `SELECT state_json FROM runs
-       WHERE status = 'active'
+       WHERE lifecycle = 'active'
        ORDER BY updated_at DESC, run_id ASC`,
     ).all();
     const active: DurableRunMeta[] = [];
@@ -449,7 +455,7 @@ export class SqliteRunStore implements RunStore {
     let claimed: DurableRun | null = null;
     this.transaction(() => {
       const row = this.db.prepare(
-        `SELECT state_json FROM runs WHERE run_id = ? AND status = 'active'`,
+        `SELECT state_json FROM runs WHERE run_id = ? AND lifecycle = 'active'`,
       ).get(runId);
       if (!row) return;
       const run = parseRun(row.state_json);
@@ -987,8 +993,13 @@ export class SqliteRunStore implements RunStore {
         if (decision.status === 'verified') {
           run.phase = 'projecting_session';
           run.pendingTerminal = {
-            stopReason: candidate.outcome,
-            summary: candidate.summary,
+            resolution: candidate.outcome === 'done'
+              ? { kind: 'succeeded', summary: candidate.summary }
+              : {
+                  kind: 'blocked',
+                  code: 'model_reported_external_blocker',
+                  summary: candidate.summary,
+                },
           };
         } else {
           run.phase = 'ready_for_model';
@@ -1217,10 +1228,18 @@ export class SqliteRunStore implements RunStore {
           now,
           'This tool call was not executed because an earlier write requires recovery.',
         );
+        const actionIds = pendingSideEffectActionIds(run);
+        if (actionIds.length === 0) {
+          throw transitionError(run, 'recovery-required result has no pending side-effect Action');
+        }
         run.phase = 'projecting_session';
         run.pendingTerminal = {
-          stopReason: 'blocked',
-          summary: result.action.summary,
+          resolution: {
+            kind: 'outcome_unknown',
+            code: 'unreconciled_side_effect',
+            summary: result.action.summary,
+            actionIds: actionIds as [string, ...string[]],
+          },
         };
         roundClosed = true;
       } else if (result.stop) {
@@ -1231,8 +1250,13 @@ export class SqliteRunStore implements RunStore {
         );
         run.phase = 'projecting_session';
         run.pendingTerminal = {
-          stopReason: result.stop.outcome,
-          summary: result.stop.summary,
+          resolution: result.stop.outcome === 'done'
+            ? { kind: 'succeeded', summary: result.stop.summary }
+            : {
+                kind: 'blocked',
+                code: 'model_reported_external_blocker',
+                summary: result.stop.summary,
+              },
         };
         roundClosed = true;
       } else if (calls.every((call) => checkpoint.toolResults[call.id])) {
@@ -1263,7 +1287,7 @@ export class SqliteRunStore implements RunStore {
 
   async prepareTerminal(
     claim: RunClaim,
-    terminal: PendingRunTerminal,
+    resolution: KernelTerminalResolution,
     pendingToolContent?: string,
   ): Promise<DurableRun> {
     return this.mutate(claim, 'RUN_TERMINAL_PREPARED', (run, now) => {
@@ -1273,6 +1297,7 @@ export class SqliteRunStore implements RunStore {
       if (run.wait) {
         throw transitionError(run, `cannot terminalize while waiting for ${run.wait.kind}`);
       }
+      assertTerminalResolution(run, resolution);
       const checkpoint = run.rounds.find((candidate) => candidate.round === run.round);
       if (checkpoint) {
         const missing = checkpoint.response.toolCalls.filter(
@@ -1284,7 +1309,11 @@ export class SqliteRunStore implements RunStore {
         for (const call of missing) {
           const action = actionForTool(run, checkpoint.round, call.id);
           if (action && !isResolvedAction(action.status)) {
-            action.status = action.status === 'intent_committed'
+            action.status = (
+              action.status === 'intent_committed'
+              || action.status === 'awaiting_approval'
+              || action.status === 'authorized'
+            )
               ? 'cancelled'
               : 'recovery_required';
             action.auditRecorded = false;
@@ -1299,9 +1328,9 @@ export class SqliteRunStore implements RunStore {
         }
       }
       run.phase = 'projecting_session';
-      run.pendingTerminal = terminal;
+      run.pendingTerminal = { resolution: durableResolution(resolution) };
       return {
-        terminal,
+        resolution: run.pendingTerminal.resolution,
         pendingToolContent: pendingToolContent ?? null,
       };
     });
@@ -1312,7 +1341,8 @@ export class SqliteRunStore implements RunStore {
       if (run.phase !== 'projecting_session' || !run.pendingTerminal) {
         throw transitionError(run, 'cannot complete a session projection');
       }
-      run.status = statusForStopReason(run.pendingTerminal.stopReason);
+      run.lifecycle = 'terminal';
+      run.resolution = cloneResolution(run.pendingTerminal.resolution);
       return { terminal: run.pendingTerminal };
     });
   }
@@ -1346,7 +1376,7 @@ export class SqliteRunStore implements RunStore {
    */
   private ownedActiveRun(claim: RunClaim): DurableRun {
     const row = this.db.prepare(
-      `SELECT state_json FROM runs WHERE run_id = ? AND status = 'active'`,
+      `SELECT state_json FROM runs WHERE run_id = ? AND lifecycle = 'active'`,
     ).get(claim.runId);
     if (!row) throw new RunCheckpointError(`Active run ${claim.runId} was not found.`);
     const run = parseRun(row.state_json);
@@ -1366,10 +1396,12 @@ export class SqliteRunStore implements RunStore {
     run.updatedAt = now;
     const updated = this.db.prepare(
       `UPDATE runs
-       SET status = ?, phase = ?, round = ?, generation = ?, state_json = ?, updated_at = ?
+       SET status = ?, lifecycle = ?, resolution_kind = ?, phase = ?, round = ?, generation = ?, state_json = ?, updated_at = ?
        WHERE run_id = ?`,
     ).run(
-      run.status,
+      databaseRunStatus(run),
+      run.lifecycle,
+      run.resolution?.kind ?? null,
       run.phase,
       run.round,
       run.generation,
@@ -1401,6 +1433,42 @@ export class SqliteRunStore implements RunStore {
       JSON.stringify(payload),
       now,
     );
+  }
+
+  /** 为旧 Run 数据库增加正交生命周期与结果索引；state_json 仍是完整事实源。 */
+  private ensureRunResolutionColumns(): void {
+    const columns = this.db.prepare('PRAGMA table_info(runs)').all() as Array<{ name: string }>;
+    const names = new Set(columns.map((column) => column.name));
+    if (!names.has('lifecycle')) {
+      this.db.exec(
+        "ALTER TABLE runs ADD COLUMN lifecycle TEXT NOT NULL DEFAULT 'active' "
+        + "CHECK (lifecycle IN ('active', 'terminal'))",
+      );
+      this.db.exec(
+        "UPDATE runs SET lifecycle = CASE WHEN status = 'active' THEN 'active' ELSE 'terminal' END",
+      );
+    }
+    if (!names.has('resolution_kind')) {
+      this.db.exec(
+        "ALTER TABLE runs ADD COLUMN resolution_kind TEXT "
+        + "CHECK (resolution_kind IS NULL OR resolution_kind IN "
+        + "('succeeded', 'blocked', 'outcome_unknown', 'failed', 'cancelled'))",
+      );
+      this.db.exec(`
+        UPDATE runs
+        SET resolution_kind = CASE status
+          WHEN 'completed' THEN 'succeeded'
+          WHEN 'blocked' THEN 'blocked'
+          WHEN 'aborted' THEN 'cancelled'
+          WHEN 'failed' THEN 'failed'
+          ELSE NULL
+        END
+      `);
+    }
+    this.db.exec(`
+      CREATE UNIQUE INDEX IF NOT EXISTS one_live_run_per_session
+        ON runs(session_id) WHERE lifecycle = 'active'
+    `);
   }
 
   private transaction<T>(operation: () => T): T {
@@ -1470,14 +1538,20 @@ function parseRun(value: unknown): DurableRun {
     || typeof parsed.id !== 'string'
     || !('sessionId' in parsed)
     || typeof parsed.sessionId !== 'string'
-    || !('status' in parsed)
-    || typeof parsed.status !== 'string'
+    || (
+      (!('lifecycle' in parsed) || typeof parsed.lifecycle !== 'string')
+      && (!('status' in parsed) || typeof parsed.status !== 'string')
+    )
     || !('phase' in parsed)
     || typeof parsed.phase !== 'string'
     || !('rounds' in parsed)
     || !Array.isArray(parsed.rounds)
   ) throw new RunCheckpointError('Run state row has an unsupported shape.');
-  const run = parsed as DurableRun;
+  const legacyStatus = 'status' in parsed && typeof parsed.status === 'string'
+    ? parsed.status
+    : undefined;
+  const hasExplicitLifecycle = 'lifecycle' in parsed;
+  const run = parsed as unknown as DurableRun;
   // Phase 1 schema-1 rows predate explicit Action State. The additive field is
   // normalized here so old active runs remain resumable without a migration.
   if (!run.actions || typeof run.actions !== 'object' || Array.isArray(run.actions)) {
@@ -1497,6 +1571,35 @@ function parseRun(value: unknown): DurableRun {
       effect: action.reconciliation,
     });
   }
+  const persistedTerminal = run.pendingTerminal as unknown as {
+    resolution?: DurableRunResolution;
+    stopReason?: string;
+    summary?: string;
+  } | undefined;
+  if (persistedTerminal?.stopReason && !persistedTerminal.resolution) {
+    run.pendingTerminal = {
+      resolution: legacyRunResolution(
+        legacyStatus,
+        persistedTerminal.stopReason,
+        persistedTerminal.summary,
+        run,
+      ),
+    };
+  }
+  if (run.lifecycle !== 'active' && run.lifecycle !== 'terminal') {
+    run.lifecycle = legacyStatus === 'active' ? 'active' : 'terminal';
+  }
+  if (run.lifecycle === 'terminal' && !run.resolution) {
+    run.resolution = run.pendingTerminal?.resolution
+      ?? legacyRunResolution(legacyStatus, undefined, undefined, run);
+  }
+  if (run.lifecycle === 'active' && run.resolution) {
+    if (hasExplicitLifecycle) {
+      throw new RunCheckpointError(`Run ${run.id} is active but already has a terminal resolution.`);
+    }
+    delete run.resolution;
+  }
+  delete (run as unknown as { status?: string }).status;
   for (const checkpoint of run.rounds) {
     if (!checkpoint.plan) continue;
     let problem: string | undefined;
@@ -1511,11 +1614,19 @@ function parseRun(value: unknown): DurableRun {
       );
     }
   }
+  const stateProblem = durableRunStateProblem(run);
+  if (stateProblem) {
+    throw new RunCheckpointError(`Run ${run.id} has an invalid resolution state: ${stateProblem}.`);
+  }
   return run;
 }
 
 function cloneRun(run: DurableRun): DurableRun {
   return JSON.parse(JSON.stringify(run)) as DurableRun;
+}
+
+function cloneResolution(resolution: DurableRunResolution): DurableRunResolution {
+  return JSON.parse(JSON.stringify(resolution)) as DurableRunResolution;
 }
 
 function cloneTrajectory(
@@ -1603,7 +1714,7 @@ function toolStepKey(round: number, callId: string): string {
 
 function transitionError(run: DurableRun, message: string): RunCheckpointError {
   return new RunCheckpointError(
-    `Run ${run.id} ${message} from ${run.status}/${run.phase} at round ${run.round}.`,
+    `Run ${run.id} ${message} from ${run.lifecycle}/${run.phase} at round ${run.round}.`,
   );
 }
 
@@ -1628,8 +1739,11 @@ function applyProgressStop(run: DurableRun, detectedAt: string): void {
   };
   run.phase = 'projecting_session';
   run.pendingTerminal = {
-    stopReason: 'blocked',
-    summary: stop.summary,
+    resolution: {
+      kind: 'failed',
+      code: stop.reason,
+      summary: stop.summary,
+    },
   };
 }
 
@@ -1641,30 +1755,217 @@ function isFactDigest(value: string): boolean {
   return /^[a-f0-9]{64}$/.test(value);
 }
 
-function statusForStopReason(reason: PendingRunTerminal['stopReason']): DurableRunStatus {
-  switch (reason) {
-    case 'done':
+function assertTerminalResolution(
+  run: DurableRun,
+  resolution: KernelTerminalResolution,
+): void {
+  const pendingActionIds = pendingSideEffectActionIds(run);
+  if (resolution.kind === 'outcome_unknown') {
+    const supplied = [...new Set(resolution.actionIds)].sort();
+    if (!sameStrings(supplied, pendingActionIds)) {
+      throw transitionError(
+        run,
+        'OUTCOME_UNKNOWN does not exactly bind every pending side-effect Action',
+      );
+    }
+    return;
+  }
+  if (pendingActionIds.length > 0) {
+    throw transitionError(
+      run,
+      `${resolution.kind} cannot hide pending side-effect Actions ${pendingActionIds.join(', ')}`,
+    );
+  }
+}
+
+function durableResolution(resolution: KernelTerminalResolution): DurableRunResolution {
+  return cloneResolution(resolution);
+}
+
+function durableRunStateProblem(run: DurableRun): string | undefined {
+  const pendingProblem = run.pendingTerminal
+    ? durableResolutionProblem(run.pendingTerminal.resolution)
+    : undefined;
+  if (pendingProblem) return `pending terminal ${pendingProblem}`;
+  const terminalProblem = run.resolution
+    ? durableResolutionProblem(run.resolution)
+    : undefined;
+  if (terminalProblem) return `terminal ${terminalProblem}`;
+
+  if (run.lifecycle === 'active') {
+    if (run.resolution) return 'an active Run cannot carry a terminal resolution';
+    if (run.pendingTerminal && run.phase !== 'projecting_session') {
+      return 'a pending terminal resolution requires the projecting_session phase';
+    }
+  } else {
+    if (!run.resolution) return 'a terminal Run requires exactly one resolution';
+    if (run.wait) return 'a terminal Run cannot remain suspended';
+    if (
+      run.pendingTerminal
+      && JSON.stringify(run.pendingTerminal.resolution) !== JSON.stringify(run.resolution)
+    ) {
+      return 'the terminal resolution differs from its pending projection fact';
+    }
+  }
+
+  const resolution = run.resolution ?? run.pendingTerminal?.resolution;
+  if (!resolution) return undefined;
+  const pendingActionIds = pendingSideEffectActionIds(run);
+  if (resolution.kind !== 'outcome_unknown') {
+    return pendingActionIds.length > 0
+      ? `${resolution.kind} hides pending side-effect Actions ${pendingActionIds.join(', ')}`
+      : undefined;
+  }
+
+  const knownActionIds = knownSideEffectActionIds(run);
+  const unknownIds = new Set(resolution.actionIds);
+  const unknownAction = resolution.actionIds.find((id) => !knownActionIds.has(id));
+  if (unknownAction) return `OUTCOME_UNKNOWN references an Action outside this Run: ${unknownAction}`;
+  const uncoveredAction = pendingActionIds.find((id) => !unknownIds.has(id));
+  return uncoveredAction
+    ? `OUTCOME_UNKNOWN omits pending side-effect Action ${uncoveredAction}`
+    : undefined;
+}
+
+function durableResolutionProblem(resolution: unknown): string | undefined {
+  if (!resolution || typeof resolution !== 'object' || !('kind' in resolution)) {
+    return 'has an unsupported shape';
+  }
+  const candidate = resolution as Record<string, unknown>;
+  if (
+    candidate.kind !== 'succeeded'
+    && (typeof candidate.summary !== 'string' || candidate.summary.trim().length === 0)
+  ) return 'requires a non-empty summary';
+
+  switch (candidate.kind) {
+    case 'succeeded':
+      return candidate.summary === undefined || typeof candidate.summary === 'string'
+        ? undefined
+        : 'has a non-string success summary';
+    case 'blocked':
+      return isBlockedCode(candidate.code) ? undefined : 'has an unsupported blocked code';
+    case 'failed':
+      return isFailureCode(candidate.code) ? undefined : 'has an unsupported failure code';
+    case 'cancelled':
+      return candidate.code === 'user_cancelled' ? undefined : 'has an unsupported cancellation code';
+    case 'outcome_unknown': {
+      if (candidate.code !== 'unreconciled_side_effect') {
+        return 'has an unsupported unknown-outcome code';
+      }
+      if (!Array.isArray(candidate.actionIds) || candidate.actionIds.length === 0) {
+        return 'requires at least one Action ID';
+      }
+      if (candidate.actionIds.some((id) => typeof id !== 'string' || id.trim() !== id || !id)) {
+        return 'contains an invalid Action ID';
+      }
+      const normalized = [...new Set(candidate.actionIds)].sort();
+      return sameStrings(candidate.actionIds, normalized)
+        ? undefined
+        : 'Action IDs must be unique and sorted';
+    }
+    default:
+      return 'has an unsupported resolution kind';
+  }
+}
+
+function knownSideEffectActionIds(run: DurableRun): Set<string> {
+  const ids = new Set(Object.keys(run.actions));
+  for (const checkpoint of run.rounds) {
+    if (checkpoint.plan?.kind !== 'actions') continue;
+    for (const planned of checkpoint.plan.actions) {
+      if (planned.contract.risk === 'gated_write') {
+        ids.add(durableActionId(run.id, checkpoint.round, planned.callId));
+      }
+    }
+  }
+  return ids;
+}
+
+function isBlockedCode(value: unknown): boolean {
+  return value === 'model_reported_external_blocker'
+    || value === 'template_unavailable'
+    || value === 'run_unavailable'
+    || value === 'incompatible_recovery'
+    || value === 'recovery_policy';
+}
+
+function isFailureCode(value: unknown): boolean {
+  return value === 'max_rounds'
+    || value === 'context_budget'
+    || value === 'no_progress'
+    || value === 'livelock'
+    || value === 'internal_error';
+}
+
+function legacyRunResolution(
+  legacyStatus: string | undefined,
+  stopReason: string | undefined,
+  summary: string | undefined,
+  run: DurableRun,
+): DurableRunResolution {
+  const actionIds = pendingSideEffectActionIds(run);
+  if (actionIds.length > 0) {
+    return {
+      kind: 'outcome_unknown',
+      code: 'unreconciled_side_effect',
+      summary: summary?.trim() || 'A legacy run contains a side effect that has not been reconciled.',
+      actionIds: actionIds as [string, ...string[]],
+    };
+  }
+  if (stopReason === 'done' || legacyStatus === 'completed') {
+    return { kind: 'succeeded', ...(summary ? { summary } : {}) };
+  }
+  if (stopReason === 'blocked' || legacyStatus === 'blocked') {
+    return {
+      kind: 'blocked',
+      code: 'model_reported_external_blocker',
+      summary: summary?.trim() || 'The legacy run recorded an external blocker.',
+    };
+  }
+  if (stopReason === 'aborted' || legacyStatus === 'aborted') {
+    return {
+      kind: 'cancelled',
+      code: 'user_cancelled',
+      summary: summary?.trim() || 'The legacy run was cancelled before an unresolved side effect existed.',
+    };
+  }
+  return {
+    kind: 'failed',
+    code: stopReason === 'max_rounds' ? 'max_rounds' : 'internal_error',
+    summary: summary?.trim() || 'The legacy run ended because the Kernel could not continue.',
+  };
+}
+
+/** 旧 status 列只服务兼容索引；任务结果以 lifecycle/resolution_kind/state_json 为准。 */
+function databaseRunStatus(
+  run: DurableRun,
+): 'active' | 'completed' | 'blocked' | 'aborted' | 'failed' {
+  if (run.lifecycle === 'active') return 'active';
+  switch (run.resolution?.kind) {
+    case 'succeeded':
       return 'completed';
     case 'blocked':
       return 'blocked';
-    case 'aborted':
+    case 'cancelled':
       return 'aborted';
-    case 'max_rounds':
-    case 'error':
+    case 'outcome_unknown':
+    case 'failed':
+    default:
       return 'failed';
   }
 }
 
 function terminalEventType(run: DurableRun): string {
-  switch (run.pendingTerminal?.stopReason) {
-    case 'done':
-      return 'RUN_COMPLETED';
+  switch (run.pendingTerminal?.resolution.kind) {
+    case 'succeeded':
+      return 'RUN_SUCCEEDED';
     case 'blocked':
       return 'RUN_BLOCKED';
-    case 'aborted':
-      return 'RUN_ABORTED';
-    case 'max_rounds':
-    case 'error':
+    case 'outcome_unknown':
+      return 'RUN_OUTCOME_UNKNOWN';
+    case 'cancelled':
+      return 'RUN_CANCELLED';
+    case 'failed':
     default:
       return 'RUN_FAILED';
   }
@@ -1687,6 +1988,7 @@ function logCheckpoint(
     ...('actionId' in payload ? { actionId: payload.actionId } : {}),
     ...('actionStatus' in payload ? { actionStatus: payload.actionStatus } : {}),
     ...('unknownActionIds' in payload ? { unknownActionIds: payload.unknownActionIds } : {}),
+    ...('resolution' in payload ? { resolution: payload.resolution } : {}),
   })}`);
 }
 

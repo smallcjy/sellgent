@@ -55,7 +55,7 @@ function completionCursorProblem(
   run: DurableRun,
   candidate: DurableCompletionState,
 ): string | undefined {
-  if (run.status !== 'active' || run.phase !== 'dispatching_tools') {
+  if (run.lifecycle !== 'active' || run.phase !== 'dispatching_tools') {
     return 'Completion was rejected because the durable execution cursor is not active.';
   }
   if (run.completion?.id !== candidate.id || candidate.status !== 'checking') {

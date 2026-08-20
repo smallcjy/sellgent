@@ -4,3 +4,7 @@
 - The answer commits as that tool call's result before another model or browser step may begin.
 - Supplying an answer resumes the same Run; process restart preserves the pending question.
 - Approval and user input remain distinct wait variants and cannot consume each other's decisions.
+- Run lifecycle is only `active` or `terminal`; task outcome is a separate discriminated resolution.
+- `BLOCKED` names a known external obstacle, `FAILED` a Kernel failure, and `CANCELLED` a side-effect-free user cancellation.
+- Any possibly executed write overrides those outcomes with `OUTCOME_UNKNOWN` and a non-empty stable Action ID set.
+- The model can propose completion or an external blocker, but cannot express `OUTCOME_UNKNOWN`, `FAILED`, or `CANCELLED`.

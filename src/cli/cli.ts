@@ -86,7 +86,7 @@ export class Cli {
       try {
         const result = await operation(this.controller.signal);
         const streamed = terminal.finishTurn();
-        this.report(result.stopReason, result.summary, streamed);
+        this.report(result, streamed);
         return result;
       } finally {
         terminal.endTurn();
@@ -214,7 +214,8 @@ export class Cli {
     }
   }
 
-  private report(stopReason: string, summary: string | undefined, streamed: boolean): void {
+  private report(result: TurnResult, streamed: boolean): void {
+    const { stopReason, summary } = result;
     if (summary && !streamed) console.log('\n' + summary);
     switch (stopReason) {
       case 'needs_input':
@@ -226,14 +227,26 @@ export class Cli {
       case 'blocked':
         if (!summary) console.log(dim('\nThis stopped before finishing.'));
         break;
-      case 'max_rounds':
-        console.log(dim('\nThis took more steps than allowed and stopped. Try narrowing the request.'));
+      case 'outcome_unknown':
+        console.log(dim(
+          '\nStopped with an unknown external outcome. Inspect the affected target before retrying.'
+          + (result.resolution?.kind === 'outcome_unknown'
+            ? ` Action IDs: ${result.resolution.actionIds.join(', ')}`
+            : ''),
+        ));
         break;
-      case 'aborted':
-        console.log(dim('\nInterrupted; stopped safely.'));
+      case 'failed':
+        console.log(dim(
+          result.resolution?.kind === 'failed' && result.resolution.code === 'max_rounds'
+            ? '\nThis took more steps than allowed and failed. Try narrowing the request.'
+            : '\nThe Kernel failed before resolving this task.',
+        ));
         break;
-      case 'error':
-        console.log(dim('\nThis turn ended on an error. Use /resume if an interrupted task is listed.'));
+      case 'cancelled':
+        console.log(dim('\nCancelled before any unresolved side effect existed.'));
+        break;
+      case 'interrupted':
+        console.log(dim('\nExecution was interrupted at a durable boundary. Use /resume if the task is listed.'));
         break;
     }
   }

@@ -14,6 +14,10 @@ import type {
   PrepareCompletionInput,
 } from '../durable/completionState.js';
 import type { DurableProgressState } from '../durable/progressState.js';
+import type {
+  DurableRunResolution,
+  KernelTerminalResolution,
+} from '../durable/runResolution.js';
 
 export type {
   CompletionWitnessInput,
@@ -25,6 +29,12 @@ export type {
   DurableProgressRound,
   DurableProgressState,
 } from '../durable/progressState.js';
+export type {
+  DurableBlockedCode,
+  DurableFailureCode,
+  DurableRunResolution,
+  KernelTerminalResolution,
+} from '../durable/runResolution.js';
 
 export { durableFactDigest } from '../durable/effectContract.js';
 
@@ -102,13 +112,8 @@ export interface SessionHandle {
   id: string;
 }
 
-/** Run 的持久生命周期；只有 `active` 能继续推进执行游标。 */
-export type DurableRunStatus =
-  | 'active'
-  | 'completed'
-  | 'blocked'
-  | 'aborted'
-  | 'failed';
+/** Run 的持久生命周期；任务结果由正交的 `resolution` 判别联合表示。 */
+export type DurableRunLifecycle = 'active' | 'terminal';
 
 /** active Run 的唯一下一步位置。 */
 export type DurableRunPhase =
@@ -116,14 +121,6 @@ export type DurableRunPhase =
   | 'model_in_flight'
   | 'dispatching_tools'
   | 'projecting_session';
-
-/** Kernel 对外已有停止原因在持久层中的稳定表示。 */
-export type DurableRunStopReason =
-  | 'done'
-  | 'blocked'
-  | 'max_rounds'
-  | 'aborted'
-  | 'error';
 
 /**
  * 一轮模型披露的动态 Capability 绑定。
@@ -312,8 +309,7 @@ export type DurableRunWait = DurableApprovalWait | DurableUserInputWait;
 
 /** terminal 事实先于 Session 投影提交，投影成功后才关闭 Run。 */
 export type PendingRunTerminal = {
-  stopReason: DurableRunStopReason;
-  summary?: string;
+  resolution: DurableRunResolution;
 };
 
 /**
@@ -323,7 +319,8 @@ export type PendingRunTerminal = {
  * @property sessionId - 完成后接收消息投影的 Session。
  * @property instruction - 创建 Run 时已经 durable commit 的用户输入。
  * @property templateContext - 模板调用的原始输入 envelope。
- * @property status - 生命周期状态。
+ * @property lifecycle - 与任务结果正交的 active/terminal 生命周期。
+ * @property resolution - terminal 后唯一、不可改写的任务结果。
  * @property phase - active Run 的执行游标。
  * @property round - 当前或下一次 1-based 模型轮次。
  * @property maxRounds - Run 创建时冻结的轮次上限。
@@ -348,7 +345,8 @@ export type DurableRun = {
   sessionId: string;
   instruction: string;
   templateContext?: { name: string; data: string };
-  status: DurableRunStatus;
+  lifecycle: DurableRunLifecycle;
+  resolution?: DurableRunResolution;
   phase: DurableRunPhase;
   round: number;
   maxRounds: number;
@@ -532,7 +530,7 @@ export type RunStore = {
   ): Promise<DurableRun>;
   prepareTerminal(
     claim: RunClaim,
-    terminal: PendingRunTerminal,
+    resolution: KernelTerminalResolution,
     pendingToolContent?: string,
   ): Promise<DurableRun>;
   completeProjection(claim: RunClaim): Promise<DurableRun>;
@@ -556,6 +554,38 @@ export class RunCheckpointError extends Error {
  */
 export function durableActionId(runId: string, round: number, toolCallId: string): string {
   return `${runId}:${round}:${toolCallId}`;
+}
+
+/**
+ * 返回当前 Run 中可能已经产生、但尚未得到确定结论的副作用身份。
+ *
+ * @remarks
+ * Durable Action 是首选事实源。旧的 composite capability 尚无逐动作 checkpoint，
+ * 因而只在 gated-write tool attempt 已提交且结果缺失时保守派生同一稳定 Action ID。
+ */
+export function pendingSideEffectActionIds(run: DurableRun): string[] {
+  const ids = new Set(
+    Object.values(run.actions)
+      .filter((action) => (
+        action.status === 'dispatching'
+        || action.status === 'unknown'
+        || action.status === 'recovery_required'
+      ))
+      .map((action) => action.id),
+  );
+  for (const checkpoint of run.rounds) {
+    if (checkpoint.plan?.kind !== 'actions') continue;
+    for (const planned of checkpoint.plan.actions) {
+      if (
+        planned.contract.risk !== 'gated_write'
+        || checkpoint.toolResults[planned.callId]
+        || !run.toolAttempts[`${checkpoint.round}:${planned.callId}`]
+      ) continue;
+      const id = durableActionId(run.id, checkpoint.round, planned.callId);
+      if (!run.actions[id]) ids.add(id);
+    }
+  }
+  return [...ids].sort();
 }
 
 /**
