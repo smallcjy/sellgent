@@ -5,6 +5,7 @@ import type {
 } from 'openai/resources/chat/completions';
 import type { LlmClient } from '../../runtime/llm/types.js';
 import type { Session } from '../session/session.js';
+import type { SessionStore } from '../session/sessionStore.js';
 import {
   durableEffectContract,
   durableFactDigest,
@@ -27,8 +28,7 @@ import {
   type RunCapabilityBinding,
   type RunClaim,
   type RunStore,
-  type SessionStore,
-} from '../session/sessionStore.js';
+} from '../durable/run.js';
 import {
   ChannelExecutionError,
   type Channel,

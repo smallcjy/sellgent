@@ -1,4 +1,4 @@
-import type { DurableAction, DurableRun } from '../session/sessionStore.js';
+import type { DurableAction, DurableRun } from './run.js';
 
 /**
  * 返回完成时仍应成立的最小外部效果集合。

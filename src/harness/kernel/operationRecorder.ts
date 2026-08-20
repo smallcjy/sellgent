@@ -1,7 +1,7 @@
 import type { OperationLog } from '../../runtime/logging/operationLog.js';
 import type { ChannelOutcome, VerifiedChannelOutcome } from '../channel/channel.js';
 import type { Gate } from '../gate/gate.js';
-import type { FencedRunClaim } from '../session/sessionStore.js';
+import type { FencedRunClaim } from '../durable/run.js';
 import { BROWSER_TOOL_NAME } from './tools.js';
 
 interface OperationRecorderUI {

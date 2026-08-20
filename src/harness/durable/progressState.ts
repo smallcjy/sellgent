@@ -6,7 +6,7 @@ import type {
   DurableModelRound,
   DurableRun,
   DurableToolResult,
-} from '../session/sessionStore.js';
+} from './run.js';
 
 export const DURABLE_PROGRESS_FACT_LIMIT = 64;
 export const DURABLE_PROGRESS_ROUND_LIMIT = 8;

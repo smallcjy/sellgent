@@ -13,7 +13,7 @@ import {
   durableActionId,
   type DurableAction,
   type DurableRun,
-} from '../session/sessionStore.js';
+} from './run.js';
 
 /** Completion Gate 调用的实时只读复核端口。 */
 export type CompletionLiveRevalidator = {

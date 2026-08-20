@@ -1,6 +1,7 @@
 import type { Kernel, TurnResult } from '../harness/kernel/loop.js';
 import { Session } from '../harness/session/session.js';
-import type { RunStore, SessionStore } from '../harness/session/sessionStore.js';
+import type { SessionStore } from '../harness/session/sessionStore.js';
+import type { RunStore } from '../harness/durable/run.js';
 import type { TemplateStore } from '../harness/memory/knowledge/templateStore.js';
 import type { MemoryStore } from '../harness/memory/storage/memoryStore.js';
 import type { LlmClient } from '../runtime/llm/types.js';

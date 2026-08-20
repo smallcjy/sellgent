@@ -17,10 +17,8 @@ import { Perception } from './harness/perception/perception.js';
 import { Kernel } from './harness/kernel/loop.js';
 import { systemPrompt } from './harness/kernel/prompt.js';
 import { Session } from './harness/session/session.js';
-import {
-  JsonlSessionStore,
-  SqliteRunStore,
-} from './harness/session/jsonlSessionStore.js';
+import { JsonlSessionStore } from './harness/session/jsonlSessionStore.js';
+import { SqliteRunStore } from './harness/durable/sqliteRunStore.js';
 import { migrateJsonlMemoryStore } from './harness/memory/storage/migration.js';
 import { SqliteMemoryStore } from './harness/memory/storage/sqliteMemoryStore.js';
 import { SqliteMemorySearchIndex } from './harness/memory/storage/sqliteMemorySearchIndex.js';

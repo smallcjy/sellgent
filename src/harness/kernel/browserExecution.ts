@@ -15,7 +15,7 @@ import {
 import { renderVerdict } from '../gate/judge.js';
 import { annotateColumns, resolveColumns } from '../perception/columnLabels.js';
 import type { Perception } from '../perception/perception.js';
-import type { DurableAction } from '../session/sessionStore.js';
+import type { DurableAction } from '../durable/run.js';
 import { isParallelBrowserObservation } from './actionPlan.js';
 import {
   compareAnchor,

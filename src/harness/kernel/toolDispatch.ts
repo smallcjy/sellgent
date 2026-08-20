@@ -23,7 +23,7 @@ import type {
   CommitActionResult,
   DurableAction,
   DurableTrajectory,
-} from '../session/sessionStore.js';
+} from '../durable/run.js';
 import {
   BrowserExecutor,
   renderResult,

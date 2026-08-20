@@ -4,7 +4,7 @@ import type {
   OperationLogRecord,
 } from '../../runtime/logging/operationLog.js';
 import { isReconcilableEffect } from './effectContract.js';
-import type { DurableAction, FencedRunClaim } from '../session/sessionStore.js';
+import type { DurableAction, FencedRunClaim } from './run.js';
 
 type ActionAuditLog = {
   append(entry: OperationLogRecord): Promise<void>;

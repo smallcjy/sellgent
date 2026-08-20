@@ -1,9 +1,9 @@
 import { Session } from '../../harness/session/session.js';
+import type { SessionStore } from '../../harness/session/sessionStore.js';
 import type {
   DurableRunMeta,
   RunStore,
-  SessionStore,
-} from '../../harness/session/sessionStore.js';
+} from '../../harness/durable/run.js';
 import { systemPrompt } from '../../harness/kernel/prompt.js';
 import { bold, cyan, dim } from '../style.js';
 

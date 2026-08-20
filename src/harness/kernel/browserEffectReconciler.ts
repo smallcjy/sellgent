@@ -8,7 +8,7 @@ import type { Perception } from '../perception/perception.js';
 import { SemanticTargetResolver } from '../perception/semanticTarget.js';
 import type {
   DurableAction,
-} from '../session/sessionStore.js';
+} from '../durable/run.js';
 
 /**
  * 将 Durable Effect Contract 与重启后的实时浏览器事实进行只读对账。

@@ -2,7 +2,7 @@ import type {
   DurableAction,
   RunClaim,
   RunStore,
-} from '../session/sessionStore.js';
+} from './run.js';
 import type { ActionAudit, ActionAuditEvidence } from './actionAudit.js';
 import type { ActionEffectReconciler, ActionEffectResult } from './actionEffect.js';
 

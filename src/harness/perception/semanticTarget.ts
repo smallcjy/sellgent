@@ -1,5 +1,5 @@
 import type { Perception, RefIdentity } from './perception.js';
-import type { DurableTargetIdentity } from '../session/sessionStore.js';
+import type { DurableTargetIdentity } from '../durable/run.js';
 
 /**
  * 实时页面中的唯一语义目标。

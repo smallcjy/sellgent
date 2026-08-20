@@ -8,7 +8,7 @@ import { durableFactDigest } from '../durable/effectContract.js';
 import { normalizeProgressFact } from '../durable/progressState.js';
 import type { Observation } from '../perception/perception.js';
 import type { Perception } from '../perception/perception.js';
-import type { DurableRun } from '../session/sessionStore.js';
+import type { DurableRun } from '../durable/run.js';
 
 /** 浏览器只读 revalidation 的结果；失败原因可直接反馈给下一模型轮次。 */
 export type CompletionRevalidationResult =

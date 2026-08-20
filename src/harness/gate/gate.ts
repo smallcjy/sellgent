@@ -6,7 +6,7 @@ import {
 import type { Perception } from '../perception/perception.js';
 import type { RiskLevel } from '../../runtime/logging/operationLog.js';
 import type { PermissionLevel } from '../../runtime/config/config.js';
-import type { DurableAction } from '../session/sessionStore.js';
+import type { DurableAction } from '../durable/run.js';
 import { SemanticTargetResolver } from '../perception/semanticTarget.js';
 import {
   createCredential,

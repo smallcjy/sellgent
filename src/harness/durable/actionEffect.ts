@@ -1,4 +1,4 @@
-import type { DurableAction } from '../session/sessionStore.js';
+import type { DurableAction } from './run.js';
 
 /** 对 UNKNOWN Action 进行只读页面探查后的确定性结果。 */
 export type ActionEffectResult =
