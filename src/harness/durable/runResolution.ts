@@ -20,14 +20,16 @@ export type DurableFailureCode =
   | 'internal_error';
 
 /**
- * Run 的任务级终态；与 active/terminal 生命周期正交。
+ * Run 的终止结论；与 active/terminal 生命周期正交。
  *
  * @remarks
+ * `responded` 只表示模型用语义文本结束当前用户回合，不声明任务成功。
  * `blocked` 只表示已知外部障碍；`failed` 只表示 Kernel 失败；`cancelled` 只表示
  * 没有未决副作用的用户取消。任何可能已经执行但尚未收敛的写入都必须使用
  * `outcome_unknown`，并绑定至少一个稳定 Action ID。
  */
 export type DurableRunResolution =
+  | { kind: 'responded'; summary: string }
   | { kind: 'succeeded'; summary?: string }
   | { kind: 'blocked'; code: DurableBlockedCode; summary: string }
   | {
@@ -55,11 +57,11 @@ export type KernelOutcomeUnknownResolution = Extract<
 /**
  * 非 Completion 路径可提交的可信终态输入。
  *
- * @remarks `succeeded` 被故意排除；成功只能由 Completion Permit 的原子决议产生。
- * 未知结果额外要求 Kernel 品牌。
+ * @remarks `responded` 与 `succeeded` 被故意排除；前者只能随零工具模型 checkpoint
+ * 原子形成，后者只能由 Completion Permit 的原子决议产生。未知结果额外要求 Kernel 品牌。
  */
 export type KernelTerminalResolution =
-  | Exclude<DurableRunResolution, { kind: 'outcome_unknown' | 'succeeded' }>
+  | Exclude<DurableRunResolution, { kind: 'outcome_unknown' | 'responded' | 'succeeded' }>
   | KernelOutcomeUnknownResolution;
 
 /** RunStore 用该检查拒绝未经过 Kernel reconciliation factory 的未知结果。 */

@@ -9,6 +9,7 @@
 - A newly discovered external fact starts a new epoch and resets read repetition allowances.
 - Further identical reads receive synthetic tool results in the RunStore transaction, with zero dispatch.
 - Stable Task evidence digests, not per-round evidence marker IDs, determine whether a fact is novel.
+- A non-empty zero-tool model response terminates as `responded`, never as progress or task success.
 - Three stagnant rounds terminate durably as `livelock` for one repeated attempt or `no_progress` otherwise.
 - Each new Run freezes a 10-minute active-time and 320,000 provider-token default budget.
 - Provider usage is requested from the streaming API and committed with the normalized model checkpoint.
@@ -16,5 +17,4 @@
 - Active time is accumulated only by the live owner and excludes approval waits and process downtime.
 - Model, tool, and authorized-write checkpoints refuse a new external call once a limit is exhausted.
 - Money enforcement exists only with an explicit limit plus explicit input and output prices.
-- Safety reconciliation ignores the original task budget and remains bounded by its dedicated recovery window.
-- Budget exhaustion is a durable failed resolution unless an unresolved side effect requires `OUTCOME_UNKNOWN`.
+- Safety reconciliation ignores the task budget; exhaustion fails unless a side effect requires `OUTCOME_UNKNOWN`.

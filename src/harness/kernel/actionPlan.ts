@@ -71,12 +71,17 @@ export function compileActionPlan(
   }
 
   if (calls.length === 0) {
-    return rejected(calls, {
-      code: 'missing_control_action',
-      message:
-        'A prose response cannot complete the task. Use complete_task with Task evidence IDs, '
-        + 'report_blocked for a known external obstacle, or request_input for a missing user fact.',
-    });
+    const semanticText = response.text ?? '';
+    return semanticText.trim()
+      ? signed({
+          version: 1,
+          kind: 'semantic_response',
+          summary: semanticText,
+        })
+      : rejected(calls, {
+          code: 'empty_model_response',
+          message: 'The model response contained neither text nor tool calls.',
+        });
   }
 
   const inputCalls = calls.filter((call) => call.name === REQUEST_INPUT_TOOL_NAME);

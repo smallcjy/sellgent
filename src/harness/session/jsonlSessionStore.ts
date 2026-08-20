@@ -358,7 +358,7 @@ export class SqliteRunStore implements RunStore {
         session_id TEXT NOT NULL,
         status TEXT NOT NULL CHECK (status IN ('active', 'completed', 'blocked', 'aborted', 'failed')),
         lifecycle TEXT NOT NULL DEFAULT 'active' CHECK (lifecycle IN ('active', 'terminal')),
-        resolution_kind TEXT CHECK (resolution_kind IS NULL OR resolution_kind IN ('succeeded', 'blocked', 'outcome_unknown', 'failed', 'cancelled')),
+        resolution_kind TEXT CHECK (resolution_kind IS NULL OR resolution_kind IN ('responded', 'succeeded', 'blocked', 'outcome_unknown', 'failed', 'cancelled')),
         phase TEXT NOT NULL CHECK (phase IN ('ready_for_model', 'model_in_flight', 'dispatching_tools', 'projecting_session')),
         round INTEGER NOT NULL CHECK (round >= 1),
         generation INTEGER NOT NULL CHECK (generation >= 1),
@@ -601,18 +601,20 @@ export class SqliteRunStore implements RunStore {
       claim,
       plan.kind === 'rejected'
         ? 'PLAN_REJECTED'
-        : plan.kind === 'input_request'
-          ? 'USER_INPUT_REQUESTED'
-          : plan.kind === 'completion_request' || plan.kind === 'terminal'
-            ? 'COMPLETION_CHECK_STARTED'
-          : 'MODEL_COMPLETED',
+        : plan.kind === 'semantic_response'
+          ? 'MODEL_RESPONDED'
+          : plan.kind === 'input_request'
+            ? 'USER_INPUT_REQUESTED'
+            : plan.kind === 'completion_request' || plan.kind === 'terminal'
+              ? 'COMPLETION_CHECK_STARTED'
+              : 'MODEL_COMPLETED',
       (run, now) => {
         if (
           run.round !== round
           || run.phase !== 'model_in_flight'
           || run.rounds.some((item) => item.round === round)
         ) throw transitionError(run, `cannot complete model round ${round}`);
-        const planProblem = durableActionPlanProblem(response.toolCalls, plan);
+        const planProblem = durableActionPlanProblem(response, plan);
         if (planProblem) {
           throw transitionError(run, `cannot commit normalized plan: ${planProblem}`);
         }
@@ -628,7 +630,19 @@ export class SqliteRunStore implements RunStore {
         run.rounds.push(checkpoint);
         run.phase = 'dispatching_tools';
         let progress: DurableProgressRound | undefined;
-        if (plan.kind === 'completion_request' || plan.kind === 'terminal') {
+        if (plan.kind === 'semantic_response') {
+          const pendingActionIds = pendingSideEffectActionIds(run);
+          if (pendingActionIds.length > 0) {
+            throw transitionError(
+              run,
+              `responded cannot hide pending side-effect Actions ${pendingActionIds.join(', ')}`,
+            );
+          }
+          run.phase = 'projecting_session';
+          run.pendingTerminal = {
+            resolution: { kind: 'responded', summary: plan.summary },
+          };
+        } else if (plan.kind === 'completion_request' || plan.kind === 'terminal') {
           run.completion = {
             id: durableCompletionId(run.id, round, plan.toolCallId),
             round,
@@ -1544,7 +1558,7 @@ export class SqliteRunStore implements RunStore {
       this.db.exec(
         "ALTER TABLE runs ADD COLUMN resolution_kind TEXT "
         + "CHECK (resolution_kind IS NULL OR resolution_kind IN "
-        + "('succeeded', 'blocked', 'outcome_unknown', 'failed', 'cancelled'))",
+        + "('responded', 'succeeded', 'blocked', 'outcome_unknown', 'failed', 'cancelled'))",
       );
       this.db.exec(`
         UPDATE runs
@@ -1557,10 +1571,54 @@ export class SqliteRunStore implements RunStore {
         END
       `);
     }
+    const schema = this.db.prepare(
+      "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'runs'",
+    ).get() as { sql?: string } | undefined;
+    if (names.has('resolution_kind') && !schema?.sql?.includes("'responded'")) {
+      this.rebuildRunsWithRespondedResolution();
+    }
     this.db.exec(`
       CREATE UNIQUE INDEX IF NOT EXISTS one_live_run_per_session
         ON runs(session_id) WHERE lifecycle = 'active'
     `);
+  }
+
+  /** 扩展旧 SQLite CHECK；显式列复制保留所有 Run 事实与外键目标名。 */
+  private rebuildRunsWithRespondedResolution(): void {
+    this.db.exec('PRAGMA foreign_keys = OFF');
+    try {
+      this.transaction(() => {
+        this.db.exec(`
+          CREATE TABLE runs_with_responded (
+            run_id TEXT PRIMARY KEY,
+            session_id TEXT NOT NULL,
+            status TEXT NOT NULL CHECK (status IN ('active', 'completed', 'blocked', 'aborted', 'failed')),
+            lifecycle TEXT NOT NULL DEFAULT 'active' CHECK (lifecycle IN ('active', 'terminal')),
+            resolution_kind TEXT CHECK (resolution_kind IS NULL OR resolution_kind IN ('responded', 'succeeded', 'blocked', 'outcome_unknown', 'failed', 'cancelled')),
+            phase TEXT NOT NULL CHECK (phase IN ('ready_for_model', 'model_in_flight', 'dispatching_tools', 'projecting_session')),
+            round INTEGER NOT NULL CHECK (round >= 1),
+            generation INTEGER NOT NULL CHECK (generation >= 1),
+            state_json TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          );
+          INSERT INTO runs_with_responded (
+            run_id, session_id, status, lifecycle, resolution_kind, phase, round, generation,
+            state_json, created_at, updated_at
+          )
+          SELECT
+            run_id, session_id, status, lifecycle, resolution_kind, phase, round, generation,
+            state_json, created_at, updated_at
+          FROM runs;
+          DROP TABLE runs;
+          ALTER TABLE runs_with_responded RENAME TO runs;
+          CREATE UNIQUE INDEX one_active_run_per_session
+            ON runs(session_id) WHERE status = 'active';
+        `);
+      });
+    } finally {
+      this.db.exec('PRAGMA foreign_keys = ON');
+    }
   }
 
   private transaction<T>(operation: () => T): T {
@@ -1775,7 +1833,7 @@ function parseRun(value: unknown): DurableRun {
     if (!checkpoint.plan) continue;
     let problem: string | undefined;
     try {
-      problem = durableActionPlanProblem(checkpoint.response.toolCalls, checkpoint.plan);
+      problem = durableActionPlanProblem(checkpoint.response, checkpoint.plan);
     } catch {
       problem = 'the normalized plan has an unsupported shape';
     }
@@ -2290,6 +2348,8 @@ function durableResolutionProblem(resolution: unknown): string | undefined {
   ) return 'requires a non-empty summary';
 
   switch (candidate.kind) {
+    case 'responded':
+      return undefined;
     case 'succeeded':
       return candidate.summary === undefined || typeof candidate.summary === 'string'
         ? undefined
@@ -2399,6 +2459,7 @@ function databaseRunStatus(
 ): 'active' | 'completed' | 'blocked' | 'aborted' | 'failed' {
   if (run.lifecycle === 'active') return 'active';
   switch (run.resolution?.kind) {
+    case 'responded':
     case 'succeeded':
       return 'completed';
     case 'blocked':
@@ -2414,6 +2475,8 @@ function databaseRunStatus(
 
 function terminalEventType(run: DurableRun): string {
   switch (run.pendingTerminal?.resolution.kind) {
+    case 'responded':
+      return 'RUN_RESPONDED';
     case 'succeeded':
       return 'RUN_SUCCEEDED';
     case 'blocked':

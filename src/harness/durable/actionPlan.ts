@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { ToolCall } from '../../runtime/llm/types.js';
+import type { LlmResponse } from '../../runtime/llm/types.js';
 import type { JsonValue } from '../memory/capability/types.js';
 
 /** 工具调用是否可以绕过 Gate、必须经 Gate，或因未知风险而拒绝。 */
@@ -71,6 +71,12 @@ export type DurablePlannedAction = {
 export type DurableActionPlan =
   | {
       version: 1;
+      kind: 'semantic_response';
+      digest: string;
+      summary: string;
+    }
+  | {
+      version: 1;
       kind: 'completion_request';
       digest: string;
       source: 'complete_task' | 'report_blocked';
@@ -115,6 +121,7 @@ export type DurableActionPlan =
 
 /** 计算 digest 前的计划形状；显式展开联合，避免 `Omit` 丢失分支字段。 */
 export type UnsignedDurableActionPlan =
+  | Omit<Extract<DurableActionPlan, { kind: 'semantic_response' }>, 'digest'>
   | Omit<Extract<DurableActionPlan, { kind: 'completion_request' }>, 'digest'>
   | Omit<Extract<DurableActionPlan, { kind: 'terminal' }>, 'digest'>
   | Omit<Extract<DurableActionPlan, { kind: 'input_request' }>, 'digest'>
@@ -129,16 +136,17 @@ export function durableActionPlanDigest(
 }
 
 /**
- * 在 RunStore 接收模型 checkpoint 时重新验证计划与原始 tool_calls 的结构绑定。
+ * 在 RunStore 接收模型 checkpoint 时重新验证计划与原始响应的结构绑定。
  *
- * @param calls - 同一模型响应中的原始工具调用。
+ * @param response - 同一模型响应中的文本与原始工具调用。
  * @param plan - Kernel 已编译的规范化计划。
  * @returns 不合法时的稳定原因；合法时返回 undefined。
  */
 export function durableActionPlanProblem(
-  calls: readonly ToolCall[],
+  response: Pick<LlmResponse, 'text' | 'toolCalls'>,
   plan: DurableActionPlan,
 ): string | undefined {
+  const calls = response.toolCalls;
   if (plan.version !== 1) return 'the normalized plan has an unsupported version';
   const { digest: _digest, ...unsigned } = plan;
   if (durableActionPlanDigest(unsigned) !== plan.digest) {
@@ -148,6 +156,14 @@ export function durableActionPlanProblem(
   const callIds = calls.map((call) => call.id);
   if (new Set(callIds).size !== callIds.length) {
     return 'the model response contains duplicate tool call IDs';
+  }
+
+  if (plan.kind === 'semantic_response') {
+    if (calls.length > 0) return 'a semantic response contains tool calls';
+    if (!plan.summary.trim()) return 'a semantic response has no text';
+    return plan.summary === response.text
+      ? undefined
+      : 'a semantic response does not match the model text';
   }
 
   if (plan.kind === 'terminal') {

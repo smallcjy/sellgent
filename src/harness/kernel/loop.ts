@@ -718,6 +718,9 @@ export class Kernel {
           if (!(plan.kind === 'rejected' && response.toolCalls.length === 0)) {
             session.addAssistant(response.raw);
           }
+          if (plan.kind === 'semantic_response') {
+            return this.projectTerminal(session, current, claim);
+          }
           if (plan.kind === 'rejected') {
             this.deps.ui.onNotice(
               `The model action plan was rejected before execution: ${plan.message}`,
