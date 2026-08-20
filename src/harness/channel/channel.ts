@@ -1,4 +1,9 @@
-import { execChannel, ChannelAbortError, type ChannelResult } from './exec.js';
+import {
+  execChannel,
+  ChannelAbortError,
+  ChannelExecutionError,
+  type ChannelResult,
+} from './exec.js';
 import { classify, unclassifiedMessage, type VerbClass } from './verbs.js';
 import {
   type ApprovalCredential,
@@ -394,7 +399,7 @@ export class Channel {
   }
 }
 
-export { ChannelAbortError };
+export { ChannelAbortError, ChannelExecutionError };
 export type { ChannelResult, VerbClass };
 
 /** 为 meta 命令构造纯文本读取结果。 */

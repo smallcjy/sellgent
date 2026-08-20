@@ -41,5 +41,7 @@ export function resolveCtrlCAction(
  */
 export function isAbortError(err: unknown): boolean {
   const name = (err as { name?: string } | null)?.name;
-  return name === 'AbortError' || name === 'APIUserAbortError';
+  return name === 'AbortError'
+    || name === 'APIUserAbortError'
+    || name === 'ChannelAbortError';
 }

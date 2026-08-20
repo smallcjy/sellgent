@@ -31,7 +31,7 @@ export function judge(
   readback?: { attempted: boolean; value?: unknown },
   stateChange?: StateChange,
 ): Verdict {
-  const failed = result.exitCode !== 0 && result.exitCode !== null;
+  const failed = result.exitCode !== 0;
   const text = `${result.stdout}\n${result.stderr}`;
 
   // 非零退出表示浏览器拒绝执行；保留其更具体的原始说明，只从中派生失败类别。

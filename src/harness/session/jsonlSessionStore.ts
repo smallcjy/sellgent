@@ -2109,6 +2109,7 @@ function isBlockedCode(value: unknown): boolean {
 function isFailureCode(value: unknown): boolean {
   return value === 'max_rounds'
     || value === 'context_budget'
+    || value === 'browser_command_interrupted'
     || value === 'no_progress'
     || value === 'livelock'
     || value === 'internal_error';

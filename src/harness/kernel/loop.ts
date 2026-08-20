@@ -24,8 +24,9 @@ import {
   type RunStore,
   type SessionStore,
 } from '../session/sessionStore.js';
-import type {
-  Channel,
+import {
+  ChannelExecutionError,
+  type Channel,
 } from '../channel/channel.js';
 import type { Perception } from '../perception/perception.js';
 import type { OperationLog } from '../../runtime/logging/operationLog.js';
@@ -750,6 +751,17 @@ export class Kernel {
           resolution.summary,
         );
       }
+      if (error instanceof ChannelExecutionError) {
+        const summary = channelInterruptionSummary(error);
+        this.deps.ui.onNotice(summary, 'error');
+        return this.prepareTerminal(
+          session,
+          current,
+          claim,
+          failureResolution(current, 'browser_command_interrupted', summary),
+          summary,
+        );
+      }
       this.deps.ui.onNotice(
         `This turn stopped on an error: ${error instanceof Error ? error.message : String(error)}`,
         'error',
@@ -1296,6 +1308,13 @@ function llmRetryCount(llm: LlmClient): number {
   return typeof llm.retryCount === 'number' && Number.isFinite(llm.retryCount)
     ? llm.retryCount
     : 0;
+}
+
+function channelInterruptionSummary(error: ChannelExecutionError): string {
+  const dispatch = error.sideEffectPossible
+    ? 'The browser process started, so a write may have reached the page.'
+    : 'The browser process did not start, so this command could not reach the page.';
+  return `${error.message} ${dispatch}`;
 }
 
 export type { ChatCompletionMessageParam };

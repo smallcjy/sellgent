@@ -45,17 +45,45 @@ export interface ChannelExecOptions {
 
 /** 浏览器原始输出，不解释其语义，也不映射成领域状态。 */
 export interface ChannelResult {
-  /** 进程退出码；被信号终止时为 null。 */
-  exitCode: number | null;
+  /** 浏览器进程的确定退出码；信号终止会抛出结构化中断而不会构造结果。 */
+  exitCode: number;
   /** 原样 stdout。 */
   stdout: string;
   /** 原样 stderr。 */
   stderr: string;
 }
 
-export class ChannelAbortError extends Error {
-  constructor() {
-    super('The browser command was cancelled.');
+export type ChannelExecutionErrorReason =
+  | 'cancelled'
+  | 'timeout'
+  | 'process_exit'
+  | 'start_failed';
+
+/**
+ * 浏览器子进程没有返回确定结果时的结构化中断。
+ *
+ * @property reason - 中断来源，供 Kernel 形成稳定 Run 事实。
+ * @property sideEffectPossible - 子进程是否可能已经把命令交给浏览器。
+ *
+ * @remarks
+ * `sideEffectPossible` 只描述 dispatch 边界，不能证明页面是否变化；写入调用方仍须通过
+ * Durable Action reconciliation 收敛。信号退出永远不会伪装成 `ChannelResult`。
+ */
+export class ChannelExecutionError extends Error {
+  constructor(
+    message: string,
+    readonly reason: ChannelExecutionErrorReason,
+    readonly sideEffectPossible: boolean,
+  ) {
+    super(message);
+    this.name = 'ChannelExecutionError';
+  }
+}
+
+/** 用户取消一个浏览器命令；是否可能有副作用由 dispatch 时点决定。 */
+export class ChannelAbortError extends ChannelExecutionError {
+  constructor(sideEffectPossible = false) {
+    super('The browser command was cancelled.', 'cancelled', sideEffectPossible);
     this.name = 'ChannelAbortError';
   }
 }
@@ -74,7 +102,7 @@ export function execChannel(
   if (argv.length === 0) {
     throw new Error('A browser command is required.');
   }
-  if (options.signal?.aborted) throw new ChannelAbortError();
+  if (options.signal?.aborted) throw new ChannelAbortError(false);
 
   const spawnFn = options.spawnFn ?? (spawn as SpawnFunction);
   const args = [...globalArgs(options), ...argv];
@@ -83,23 +111,35 @@ export function execChannel(
     let stdout = '';
     let stderr = '';
     let settled = false;
+    let spawned = false;
 
     const child = spawnFn(options.binaryPath, args, {
       shell: false,
-      timeout: options.timeoutMs,
     });
 
     const settle = (finish: () => void): void => {
       if (settled) return;
       settled = true;
+      clearTimeout(timeout);
       options.signal?.removeEventListener('abort', onAbort);
       finish();
     };
     const onAbort = (): void => {
       child.kill();
-      settle(() => reject(new ChannelAbortError()));
+      settle(() => reject(new ChannelAbortError(spawned)));
     };
+    const timeout = setTimeout(() => {
+      child.kill();
+      settle(() => reject(new ChannelExecutionError(
+        `The browser command timed out after ${options.timeoutMs} ms.`,
+        'timeout',
+        spawned,
+      )));
+    }, options.timeoutMs);
     options.signal?.addEventListener('abort', onAbort, { once: true });
+    child.on('spawn', () => {
+      spawned = true;
+    });
 
     child.stdout?.on('data', (chunk: Buffer) => {
       stdout += chunk.toString();
@@ -107,15 +147,22 @@ export function execChannel(
     child.stderr?.on('data', (chunk: Buffer) => {
       stderr += chunk.toString();
     });
-    // 非零退出码是浏览器事实，模型需要读取它后决定下一步；只有取消和进程启动失败 reject。
-    child.on('exit', (code: number | null) =>
-      settle(() => resolve({ exitCode: code, stdout, stderr })),
-    );
-    child.on('error', (error: Error) =>
-      settle(() =>
-        reject(new Error(`The browser command could not start: ${error.message}`)),
-      ),
-    );
+    child.on('exit', (code: number | null) => settle(() => {
+      if (code === null) {
+        reject(new ChannelExecutionError(
+          'The browser command process exited without a result.',
+          'process_exit',
+          spawned,
+        ));
+        return;
+      }
+      resolve({ exitCode: code, stdout, stderr });
+    }));
+    child.on('error', (error: Error) => settle(() => reject(new ChannelExecutionError(
+      `The browser command could not start: ${error.message}`,
+      'start_failed',
+      spawned,
+    ))));
   });
 }
 
