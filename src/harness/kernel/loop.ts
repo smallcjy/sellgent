@@ -58,13 +58,14 @@ import {
 import { CompletionGate } from '../durable/completionGate.js';
 import { BrowserCompletionRevalidator } from './completionRevalidation.js';
 import { durableProgressPrompt } from '../durable/progressState.js';
+import { compileActionPlan } from './actionPlan.js';
 
 /**
  * Agent 主循环：观察 → 决策 → 执行 → 再观察 → 判断。
  *
  * Kernel 只负责编排多轮交互、传播中断、持久化回合，并在同一入口控制上下文预算。
- * 它不判断浏览器命令能否执行；分类和准入必须只有 Channel/Gate 这一处决策源，
- * 否则两套规则会随演进产生漂移。
+ * 计划编译冻结 Channel 的共享分类结果，实际执行仍由 Channel 复核；只有 Gate 能签发
+ * 写入 authority，计划本身不能批准或执行页面变更。
  */
 
 export type StopReason = DurableRunStopReason;
@@ -262,7 +263,18 @@ export class Kernel {
     const call = action
       ? checkpoint?.response.toolCalls.find((candidate) => candidate.id === action.toolCallId)
       : undefined;
-    const parsed = call ? parseBrowserCall(call.rawArguments) : undefined;
+    const planned = checkpoint?.plan?.kind === 'actions'
+      ? checkpoint.plan.actions.find((candidate) => candidate.callId === action?.toolCallId)
+      : undefined;
+    const parsed = planned?.invocation.kind === 'browser'
+      ? {
+          ok: true as const,
+          command: planned.invocation.command,
+          purpose: planned.invocation.purpose,
+        }
+      : call
+        ? parseBrowserCall(call.rawArguments)
+        : undefined;
     if (!wait || !action || !parsed?.ok) {
       const summary = 'The pending approval could not be reconstructed safely.';
       this.deps.ui.onNotice(summary, 'warning');
@@ -364,13 +376,13 @@ export class Kernel {
         )
       ),
       lifecycle: {
-        started: async (call, round) => {
-          await this.deps.runStore.markToolStarted(claim, round, call);
+        started: async (action, round) => {
+          await this.deps.runStore.markToolStarted(claim, round, action.callId);
         },
-        actionPrepared: async (call, round, intent) => {
+        actionPrepared: async (planned, round, intent) => {
           const prepared = await this.deps.runStore.prepareAction(claim, {
             round,
-            toolCallId: call.id,
+            toolCallId: planned.callId,
             verb: intent.verb,
             purpose: durableActionPurpose(intent),
             pageDigest: durableFactDigest(intent.pageDigest),
@@ -378,7 +390,7 @@ export class Kernel {
             reconciliation: durableEffectContract(intent.effect, Boolean(intent.target)),
             authorization: intent.authorization,
           });
-          const actionId = durableActionId(claim.runId, round, call.id);
+          const actionId = durableActionId(claim.runId, round, planned.callId);
           const action = prepared.actions[actionId];
           if (!action) {
             throw new RunCheckpointError(`Prepared action ${actionId} is missing.`);
@@ -411,20 +423,11 @@ export class Kernel {
         actionDispatching: async (actionId) => {
           await this.deps.runStore.markActionDispatching(claim, actionId);
         },
-        completionPrepared: async (call, round, terminal) => {
-          await this.deps.runStore.prepareCompletion(claim, {
-            round,
-            source: 'finish_tool',
-            toolCallId: call.id,
-            outcome: terminal.outcome,
-            summary: terminal.summary,
-          });
-        },
-        completed: async (call, round, result) => {
+        completed: async (action, round, result) => {
           await this.deps.runStore.commitToolResult(
             claim,
             round,
-            call.id,
+            action.callId,
             checkpointToolResult(result, trajectory),
           );
         },
@@ -541,19 +544,18 @@ export class Kernel {
             providerRetries: llmRetryCount(this.deps.llm) - agentRetriesBefore,
           });
 
-          const summary = response.text ?? undefined;
+          const plan = compileActionPlan(
+            response,
+            prepared.disclosure.active,
+            this.capabilityRuntime,
+          );
           current = await this.deps.runStore.commitModel(
             claim,
             round,
             response,
             toolsetDigest(prepared.packed.tools),
             capabilityBindings(prepared.disclosure.active),
-            response.toolCalls.length === 0
-              ? {
-                  outcome: 'done',
-                  summary: summary ?? 'The turn finished without a summary.',
-                }
-              : undefined,
+            plan,
           );
           session.consumeRecoveryBoundary();
           evidence.recordUsed(
@@ -561,7 +563,18 @@ export class Kernel {
             response.toolCalls.map((call) => call.rawArguments),
           );
           session.addAssistant(response.raw);
-          disclosedCapabilities = prepared.disclosure.active;
+          if (plan.kind === 'rejected') {
+            this.deps.ui.onNotice(
+              `The model action plan was rejected before execution: ${plan.message}`,
+              'warning',
+            );
+            appendRoundToolResults(session, current, round);
+            disclosedCapabilities = undefined;
+          } else {
+            disclosedCapabilities = plan.kind === 'actions'
+              ? prepared.disclosure.active
+              : undefined;
+          }
 
           continue;
         }
@@ -589,16 +602,19 @@ export class Kernel {
           checkpoint = modelRound(current, round);
         }
 
-        const pending = checkpoint.response.toolCalls.filter(
-          (call) => !checkpoint.toolResults[call.id],
-        );
-        if (pending.length === 0) {
+        const plan = checkpoint.plan;
+        if (!plan || plan.kind !== 'actions') {
+          throw new Error(`Run ${current.id} has no executable normalized plan at its dispatch cursor.`);
+        }
+        const completedCallIds = new Set(Object.keys(checkpoint.toolResults));
+        if (plan.actions.every((action) => completedCallIds.has(action.callId))) {
           throw new Error(`Run ${current.id} has no pending tool call at its dispatch cursor.`);
         }
         const capabilities = disclosedCapabilities
           ?? (await this.capabilityManager.resolve(signal)).active;
         const dispatched = await dispatcher.dispatch(
-          pending,
+          plan,
+          completedCallIds,
           capabilities,
           trajectory,
           current.instruction,
@@ -607,9 +623,6 @@ export class Kernel {
           signal,
         );
         current = await requiredRun(this.deps.runStore, current.id);
-        if (dispatched.kind === 'completion_pending') {
-          continue;
-        }
         restoreEvidence(current, evidence);
         appendRoundToolResults(session, current, round);
         disclosedCapabilities = undefined;
@@ -668,6 +681,19 @@ export class Kernel {
     dispatcher: ToolDispatcher,
     signal?: AbortSignal,
   ): Promise<{ run: DurableRun; blocked: boolean }> {
+    if (!checkpoint.plan || checkpoint.plan.kind !== 'actions') {
+      const summary = 'This interrupted run predates atomic normalized plans and cannot resume tool dispatch safely.';
+      this.deps.ui.onNotice(summary, 'warning');
+      const blocked = await this.deps.runStore.prepareTerminal(
+        claim,
+        { stopReason: 'blocked', summary },
+        'This legacy tool call was not replayed after restart. Inspect the current page before starting a new instruction.',
+      );
+      return { run: blocked, blocked: true };
+    }
+    const plannedActions = new Map(
+      checkpoint.plan.actions.map((action) => [action.callId, action]),
+    );
     const pending = checkpoint.response.toolCalls.filter(
       (call) => !checkpoint.toolResults[call.id],
     );
@@ -699,8 +725,14 @@ export class Kernel {
       }
 
       if (action.status === 'authorized') {
+        const planned = plannedActions.get(call.id);
+        if (!planned) {
+          throw new ActionRecoveryCheckpointError(
+            `Authorized action ${action.id} is missing from its normalized plan.`,
+          );
+        }
         const dispatched = await dispatcher.resumeAuthorizedBrowserAction(
-          call,
+          planned,
           action,
           trajectory,
           current.instruction,
@@ -754,16 +786,16 @@ export class Kernel {
     }
 
     const refreshed = modelRound(current, checkpoint.round);
-    const stillPending = refreshed.response.toolCalls.filter(
-      (call) => !refreshed.toolResults[call.id],
+    const stillPending = checkpoint.plan.actions.filter(
+      (action) => !refreshed.toolResults[action.callId],
     );
     if (stillPending.length === 0) return { run: current, blocked: false };
 
-    const decisions = stillPending.map((call) => ({
-      call,
+    const decisions = stillPending.map((action) => ({
+      action,
       decision: decideToolRecovery(
-        call,
-        checkpoint.capabilityBindings.find((binding) => binding.toolName === call.name),
+        action,
+        Boolean(current.toolAttempts[`${checkpoint.round}:${action.callId}`]),
         currentCapabilities,
       ),
     }));
@@ -782,13 +814,12 @@ export class Kernel {
       return { run: blocked, blocked: true };
     }
 
-    for (const { call, decision } of decisions) {
+    for (const { action, decision } of decisions) {
       if (decision.kind !== 'complete') continue;
-      await this.deps.runStore.markToolStarted(claim, checkpoint.round, call);
       current = await this.deps.runStore.commitToolResult(
         claim,
         checkpoint.round,
-        call.id,
+        action.callId,
         {
           content: decision.content,
           synthetic: true,

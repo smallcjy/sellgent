@@ -1,10 +1,10 @@
-import type { ToolCall } from '../../runtime/llm/types.js';
 import type {
   Channel,
   ChannelOutcome,
   VerifiedChannelOutcome,
 } from '../channel/channel.js';
 import { classify } from '../channel/verbs.js';
+import type { DurablePlannedAction } from '../durable/actionPlan.js';
 import {
   type ChooseSpec,
   type Gate,
@@ -14,6 +14,7 @@ import { renderVerdict } from '../gate/judge.js';
 import { annotateColumns, resolveColumns } from '../perception/columnLabels.js';
 import type { Perception } from '../perception/perception.js';
 import type { DurableAction } from '../session/sessionStore.js';
+import { isParallelBrowserObservation } from './actionPlan.js';
 import {
   compareAnchor,
   isScroll,
@@ -21,8 +22,6 @@ import {
   scrollAnchor,
   type ScrollEffect,
 } from '../perception/scrollEffect.js';
-import { BROWSER_TOOL_NAME } from './tools.js';
-import { parseBrowserCall } from './toolProtocol.js';
 
 interface BrowserExecutionUI {
   onProgress(purpose: string, command: readonly string[]): void;
@@ -48,14 +47,14 @@ interface BrowserExecutionDeps {
 }
 
 export interface BrowserReadResult {
-  call: ToolCall;
+  action: DurablePlannedAction;
   command: string[];
   purpose: string;
   outcome: ChannelOutcome;
 }
 
 type ParallelReadLifecycle = {
-  started(call: ToolCall): Promise<void>;
+  started(action: DurablePlannedAction): Promise<void>;
   completed(result: BrowserReadResult): Promise<void>;
 };
 
@@ -98,30 +97,40 @@ export class BrowserExecutor {
   constructor(private readonly deps: BrowserExecutionDeps) {}
 
   /**
-   * 并发资格沿用 Channel 的 read 分类并额外排除 scroll；该分类仍包含会移动页面或
-   * Session 状态的导航命令，调用方不得据此推断操作无副作用。写入及混合工具保持串行。
+   * 只执行计划编译器明确放入同一 parallel-safe 波次的浏览器观察；导航与视口命令的
+   * contract 是 serial，因此无法进入该入口。Channel 仍在实际执行时复核 read 分类。
    */
   async executeParallelReads(
-    calls: readonly ToolCall[],
+    actions: readonly DurablePlannedAction[],
     turnRunId: string,
     round: number,
     lifecycle: ParallelReadLifecycle,
     signal?: AbortSignal,
-  ): Promise<BrowserReadResult[] | undefined> {
-    if (calls.length <= 1) return undefined;
-
-    const reads: Omit<BrowserReadResult, 'outcome'>[] = [];
-    for (const call of calls) {
-      if (call.name !== BROWSER_TOOL_NAME) return undefined;
-      const parsed = parseBrowserCall(call.rawArguments);
-      if (!parsed.ok || classify(parsed.command) !== 'read' || isScroll(parsed.command)) {
-        return undefined;
-      }
-      reads.push({ call, command: parsed.command, purpose: parsed.purpose });
+  ): Promise<BrowserReadResult[]> {
+    if (actions.length <= 1) {
+      throw new Error('A parallel browser wave requires at least two actions.');
     }
 
-    return Promise.all(reads.map(async ({ call, command, purpose }) => {
-      await lifecycle.started(call);
+    const reads: Omit<BrowserReadResult, 'outcome'>[] = [];
+    for (const action of actions) {
+      if (
+        action.invocation.kind !== 'browser'
+        || action.contract.risk !== 'pass_through'
+        || action.contract.concurrency !== 'parallel_safe'
+        || classify(action.invocation.command) !== 'read'
+        || !isParallelBrowserObservation(action.invocation.command)
+      ) {
+        throw new Error(`Action ${action.callId} is not a parallel browser observation.`);
+      }
+      reads.push({
+        action,
+        command: action.invocation.command,
+        purpose: action.invocation.purpose,
+      });
+    }
+
+    return Promise.all(reads.map(async ({ action, command, purpose }) => {
+      await lifecycle.started(action);
       const browserStarted = Date.now();
       this.deps.ui.onProgress(purpose, command);
       const outcome = await this.deps.channel.read(command, signal);
@@ -136,7 +145,7 @@ export class BrowserExecutor {
         status: ok ? 'ok' : 'error',
         parallel: true,
       });
-      const result = { call, command, purpose, outcome };
+      const result = { action, command, purpose, outcome };
       await lifecycle.completed(result);
       return result;
     }));

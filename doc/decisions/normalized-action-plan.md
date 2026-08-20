@@ -1,0 +1,16 @@
+- A complete model response is compiled before any tool, Gate, Action, approval, or audit side effect.
+- Every checkpoint carries exactly one terminal, actions, or rejected normalized plan.
+- Tool risk is `pass_through`, `gated_write`, or `deny`; unknown risk fails closed.
+- Concurrency eligibility is independent of risk and is either `parallel_safe` or `serial`.
+- Resource claims use stable logical keys and read/write access; write conflicts split execution waves.
+- Idempotency is independent of scheduling and is `idempotent`, `non_idempotent`, or `unknown`.
+- Channel classification remains the source for browser read/write risk; Gate remains the only write authority.
+- A model response may contain at most one gated write, and that write must be its only tool call.
+- `finish` is terminal control, must be the only tool call, and never enters the dispatcher.
+- Any invalid call rejects the complete batch and creates no Durable Action or partial result.
+- The raw model response, normalized plan, digest, and rejection results commit in one RunStore transaction.
+- The dispatcher consumes persisted invocations and execution waves, never reparsing model arguments.
+- Navigation, viewport mutation, file output, Capability, and Memory operations start serially.
+- Only explicitly pure browser observations may share a parallel wave; navigation never may.
+- Recovery uses the persisted contract and input; attempted non-idempotent or unknown calls are not replayed.
+- Pre-plan active runs fail closed at interrupted dispatch instead of synthesizing a new recovery plan.

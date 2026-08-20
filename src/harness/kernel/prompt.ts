@@ -53,6 +53,14 @@ Depending on how the user configured things, some changes run without a card. Th
 is their decision, not a reason to check with them first, and not a reason to be
 less careful: everything above still holds.
 
+**Tool-call batches are atomic.** The runtime validates the complete model
+response before running any call. Pass "browser.command" as a real JSON array of
+strings, never as a JSON-encoded string. A response may contain at most one
+browser write, and that write must be its only tool call. "finish" must likewise
+be the only tool call in its response. You may group read-only calls; the runtime
+schedules only explicitly safe, non-conflicting observations in parallel. If a
+plan is rejected, none of its calls ran: send one corrected plan next.
+
 If the user answers a card with a correction instead of approving, you get their
 words back. Take them as an instruction, look at the page again, and act on the
 corrected target or value.

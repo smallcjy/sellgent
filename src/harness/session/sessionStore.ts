@@ -1,6 +1,7 @@
 import type { ChatCompletionMessageParam } from 'openai/resources/chat/completions';
-import type { LlmResponse, ToolCall } from '../../runtime/llm/types.js';
+import type { LlmResponse } from '../../runtime/llm/types.js';
 import type { DurableEffectContract } from '../durable/effectContract.js';
+import type { DurableActionPlan } from '../durable/actionPlan.js';
 import type { EvidencePack } from '../memory/retrieval/evidencePack.js';
 import type {
   ActionAuthorizationPlan,
@@ -163,6 +164,7 @@ export type DurableToolResult = {
  * @property response - 已完整收流的原始模型协议结果。
  * @property toolsetDigest - 该模型请求实际工具 schema 的摘要。
  * @property capabilityBindings - 动态工具在该轮绑定的 artifact 身份。
+ * @property plan - 与原始响应原子提交、供分发与恢复唯一消费的规范化计划；缺失仅表示旧 Run。
  * @property toolResults - 按 call id 索引的已提交结果。
  */
 export type DurableModelRound = {
@@ -170,6 +172,7 @@ export type DurableModelRound = {
   response: LlmResponse;
   toolsetDigest: string;
   capabilityBindings: RunCapabilityBinding[];
+  plan?: DurableActionPlan;
   toolResults: Record<string, DurableToolResult>;
 };
 
@@ -451,12 +454,12 @@ export type RunStore = {
     response: LlmResponse,
     toolsetDigest: string,
     capabilityBindings: RunCapabilityBinding[],
-    completion?: Omit<PrepareCompletionInput, 'round' | 'source' | 'toolCallId'>,
+    plan: DurableActionPlan,
   ): Promise<DurableRun>;
   markToolStarted(
     claim: RunClaim,
     round: number,
-    call: ToolCall,
+    callId: string,
   ): Promise<DurableRun>;
   prepareAction(claim: RunClaim, input: PrepareActionInput): Promise<DurableRun>;
   authorizeAction(

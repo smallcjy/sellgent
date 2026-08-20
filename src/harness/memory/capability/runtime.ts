@@ -61,15 +61,23 @@ export class CapabilityRuntime {
     toolName: string,
     rawArguments: string,
   ): CapabilityInvocationResult {
-    const operation = capability.operations.find((candidate) => candidate.tool.name === toolName);
-    if (!operation) return { ok: false, message: `Capability ${capability.id} does not provide ${toolName}.` };
-
     let input: JsonValue;
     try {
       input = jsonValue(JSON.parse(rawArguments || '{}'));
     } catch {
       return { ok: false, message: 'Those capability arguments were not valid JSON. Send them again.' };
     }
+    return this.bind(capability, toolName, input);
+  }
+
+  /** 将已规范化并持久化的 JSON 输入重新绑定到当前可信 artifact，不再解析模型原文。 */
+  bind(
+    capability: InstalledPageCapability,
+    toolName: string,
+    input: JsonValue,
+  ): CapabilityInvocationResult {
+    const operation = capability.operations.find((candidate) => candidate.tool.name === toolName);
+    if (!operation) return { ok: false, message: `Capability ${capability.id} does not provide ${toolName}.` };
     const validation = validateJsonSchema(input, operation.tool.parameters, 'arguments');
     if (validation) return { ok: false, message: validation };
     return {

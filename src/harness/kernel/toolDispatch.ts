@@ -1,6 +1,8 @@
-import type { ToolCall } from '../../runtime/llm/types.js';
 import type { ChannelOutcome, VerifiedChannelOutcome } from '../channel/channel.js';
-import { classify } from '../channel/verbs.js';
+import type {
+  DurableActionPlan,
+  DurablePlannedAction,
+} from '../durable/actionPlan.js';
 import { renderVerdict } from '../gate/judge.js';
 import type {
   PreparedWriteAction,
@@ -17,7 +19,6 @@ import type {
   CommitActionResult,
   DurableAction,
   DurableTrajectory,
-  RunCapabilityBinding,
 } from '../session/sessionStore.js';
 import {
   BrowserExecutor,
@@ -27,20 +28,6 @@ import {
 import type { CapabilityExecutor } from './capabilityExecution.js';
 import type { EvidenceLifecycle } from './evidenceLifecycle.js';
 import type { KnowledgeToolExecutor } from './knowledgeExecution.js';
-import {
-  BROWSER_BATCH_TOOL_NAME,
-  BROWSER_CHOOSE_TOOL_NAME,
-  BROWSER_TOOL_NAME,
-  FINISH_TOOL_NAME,
-  KNOWLEDGE_TOOL_NAME,
-  RETRIEVE_EVIDENCE_TOOL_NAME,
-} from './tools.js';
-import {
-  parseBrowserCall,
-  parseFinish,
-  parseKnowledgeCall,
-  parseRetrieveEvidenceCall,
-} from './toolProtocol.js';
 import { renderScrollEffect } from '../perception/scrollEffect.js';
 
 export type Trajectory = DurableTrajectory;
@@ -54,20 +41,19 @@ export type ToolCheckpointResult = {
 };
 
 type ToolLifecycle = {
-  started(call: ToolCall, round: number): Promise<void>;
+  started(action: DurablePlannedAction, round: number): Promise<void>;
   actionPrepared(
-    call: ToolCall,
+    action: DurablePlannedAction,
     round: number,
     intent: WriteRecoveryIntent,
   ): Promise<PreparedWriteAction>;
   actionAuthorized(actionId: string, requestId: string): Promise<ApprovalReference>;
   actionDispatching(actionId: string): Promise<void>;
-  completionPrepared(
-    call: ToolCall,
+  completed(
+    action: DurablePlannedAction,
     round: number,
-    terminal: { outcome: 'done' | 'blocked'; summary: string },
+    result: ToolCheckpointResult,
   ): Promise<void>;
-  completed(call: ToolCall, round: number, result: ToolCheckpointResult): Promise<void>;
 };
 
 type RecordOperation = (
@@ -96,23 +82,21 @@ interface ToolDispatcherDeps {
 
 export type DispatchResult =
   | { kind: 'continue' }
-  | { kind: 'completion_pending' }
   | { kind: 'stop'; outcome: 'done' | 'blocked'; summary: string };
 
 /**
- * 按 assistant message 中的顺序分发 tool_calls，并在结果进入 Session 前提交 durable checkpoint。
- * 只有整组均为非 scroll 读取时才并发；写入、Capability、Memory 和 finish 保持顺序执行，
- * 以维持页面状态、审计记录和 OpenAI tool call/result 配对协议的一致性。
+ * 只消费已经原子持久化的规范化计划，并在结果进入 Session 前提交 durable checkpoint。
+ * 波次与工具参数均由计划冻结；本层不会重新解析或保留模型原始参数中的局部合法调用。
  */
 export class ToolDispatcher {
   constructor(private readonly deps: ToolDispatcherDeps) {}
 
   /**
-   * 分发一轮 tool_calls，并累计可用于 route 学习的语义轨迹。
- * 参数错误和未知工具也写成 tool result 交回模型；finish 会立即终止其后的分发。
+   * 分发一个 actions 计划中尚未完成的调用，并累计可用于 route 学习的语义轨迹。
    */
   async dispatch(
-    calls: readonly ToolCall[],
+    plan: Extract<DurableActionPlan, { kind: 'actions' }>,
+    completedCallIds: ReadonlySet<string>,
     capabilities: ActiveCapabilitySet,
     trajectory: Trajectory,
     instruction: string,
@@ -120,184 +104,182 @@ export class ToolDispatcher {
     round: number,
     signal?: AbortSignal,
   ): Promise<DispatchResult> {
-    const parallelReads = await this.deps.browser.executeParallelReads(
-      calls,
-      runId,
-      round,
-      {
-        started: (call) => this.deps.lifecycle.started(call, round),
-        completed: async ({ call, command, purpose, outcome }) => {
-          this.deps.capabilityManager.observe(command, outcome);
-          await this.deps.record(
-            { command, purpose },
-            outcome,
-            instruction,
-            trajectory.knowledgeUsed,
-          );
-          await this.deps.lifecycle.completed(call, round, {
-            content: outcome.kind === 'refused'
-              ? outcome.message
-              : renderResult(outcome.result),
-          });
-        },
-      },
-      signal,
-    );
-    if (parallelReads) {
-      return { kind: 'continue' };
-    }
-
-    for (const call of calls) {
-      await this.deps.lifecycle.started(call, round);
-      const unsupportedWrite = durableUnsupportedWrite(call, capabilities);
-      if (unsupportedWrite) {
-        await this.complete(call, round, {
-          content: unsupportedWrite,
-          synthetic: true,
-          stop: { outcome: 'blocked', summary: unsupportedWrite },
-        });
-        return { kind: 'stop', outcome: 'blocked', summary: unsupportedWrite };
-      }
-      const capability = await this.deps.capabilityExecutor.execute(call, capabilities, signal);
-      if (capability.kind === 'rejected') {
-        await this.complete(call, round, { content: capability.content, synthetic: true });
-        continue;
-      }
-      if (capability.kind === 'executed') {
-        trajectory.steps.push(capability.purpose);
-        trajectory.writes += capability.writes;
-        await this.deps.record(
-          { command: capability.command, purpose: capability.purpose },
-          capability.outcome,
-          instruction,
-          trajectory.knowledgeUsed,
-        );
-        await this.complete(call, round, { content: capability.content });
-        continue;
-      }
-
-      if (call.name === FINISH_TOOL_NAME) {
-        const { outcome, summary } = parseFinish(call.rawArguments);
-        await this.deps.lifecycle.completionPrepared(call, round, { outcome, summary });
-        return { kind: 'completion_pending' };
-      }
-
-      if (call.name === KNOWLEDGE_TOOL_NAME) {
-        const name = parseKnowledgeCall(call.rawArguments);
-        if (!name) {
-          await this.complete(call, round, {
-            content: 'Pass the exact document name supplied by the user or template as {"name": "..."}.',
-          });
-          continue;
+    const actions = new Map(plan.actions.map((action) => [action.callId, action]));
+    for (const wave of plan.waves) {
+      const pending = wave
+        .filter((callId) => !completedCallIds.has(callId))
+        .map((callId) => actions.get(callId)!);
+      if (pending.length === 0) continue;
+      if (pending.length > 1) {
+        for (const action of pending) {
+          if (action.invocation.kind !== 'browser') {
+            throw new Error(`Parallel plan action ${action.callId} is not a browser observation.`);
+          }
+          trajectory.steps.push(action.invocation.purpose);
         }
-        const result = await this.deps.knowledge.load(name);
-        addKnowledgeUsed(trajectory, result.knowledgeNames);
-        await this.complete(call, round, { content: result.content });
-        continue;
-      }
-
-      if (call.name === RETRIEVE_EVIDENCE_TOOL_NAME) {
-        const query = parseRetrieveEvidenceCall(call.rawArguments);
-        if (!query) {
-          await this.complete(call, round, {
-            content: 'Pass the evidence need as {"query": "..."}.',
-          });
-          continue;
-        }
-        const result = await this.deps.knowledge.retrieve(
-          query,
-          instruction,
+        await this.deps.browser.executeParallelReads(
+          pending,
           runId,
           round,
+          {
+            started: (action) => this.deps.lifecycle.started(action, round),
+            completed: async ({ action, command, purpose, outcome }) => {
+              this.deps.capabilityManager.observe(command, outcome);
+              await this.deps.record(
+                { command, purpose },
+                outcome,
+                instruction,
+                trajectory.knowledgeUsed,
+              );
+              await this.complete(action, round, {
+                content: outcome.kind === 'refused'
+                  ? outcome.message
+                  : renderResult(outcome.result),
+              });
+            },
+          },
           signal,
         );
-        addKnowledgeUsed(trajectory, result.knowledgeNames);
-        if (result.pack) this.deps.evidence.register(call.id, result.pack);
-        await this.complete(call, round, {
-          content: result.content,
-          ...(result.pack ? { evidencePack: result.pack } : {}),
-        });
         continue;
       }
 
-      if (call.name !== BROWSER_TOOL_NAME) {
-        await this.complete(call, round, {
-          content: `There is no tool named "${call.name}". Use "${BROWSER_TOOL_NAME}", `
-            + `"${KNOWLEDGE_TOOL_NAME}", "${RETRIEVE_EVIDENCE_TOOL_NAME}", `
-            + `or "${FINISH_TOOL_NAME}".`,
-        });
-        continue;
-      }
-
-      const parsed = parseBrowserCall(call.rawArguments);
-      if (!parsed.ok) {
-        await this.complete(call, round, { content: parsed.message });
-        continue;
-      }
-      trajectory.steps.push(parsed.purpose);
-      let preparedAction: PreparedWriteAction | undefined;
-      const executed = await this.deps.browser.execute(
-        parsed.command,
-        parsed.purpose,
-        this.deps.captureRouteArrival,
-        runId,
-        round,
-        signal,
-        {
-          intentPrepared: async (intent) => {
-            preparedAction = await this.deps.lifecycle.actionPrepared(call, round, intent);
-            return preparedAction;
-          },
-          approvalGranted: async () => {
-            if (!preparedAction?.requestId) {
-              throw new Error('A human-approved browser write has no durable approval request.');
-            }
-            return this.deps.lifecycle.actionAuthorized(
-              preparedAction.actionId,
-              preparedAction.requestId,
-            );
-          },
-          dispatchStarted: async () => {
-            if (!preparedAction) {
-              throw new Error('A browser write entered dispatch without a durable action.');
-            }
-            await this.deps.lifecycle.actionDispatching(preparedAction.actionId);
-          },
-        },
-      );
-      const stop = await this.completeBrowserCommand({
-        call,
-        round,
-        command: parsed.command,
-        purpose: parsed.purpose,
-        executed,
+      const stop = await this.executeOne(
+        pending[0]!,
+        capabilities,
         trajectory,
         instruction,
         runId,
-        ...(preparedAction ? { actionId: preparedAction.actionId } : {}),
-      });
+        round,
+        signal,
+      );
       if (stop) return stop;
     }
     return { kind: 'continue' };
   }
 
+  private async executeOne(
+    action: DurablePlannedAction,
+    capabilities: ActiveCapabilitySet,
+    trajectory: Trajectory,
+    instruction: string,
+    runId: string,
+    round: number,
+    signal?: AbortSignal,
+  ): Promise<Extract<DispatchResult, { kind: 'stop' }> | undefined> {
+    await this.deps.lifecycle.started(action, round);
+    const invocation = action.invocation;
+
+    if (invocation.kind === 'capability') {
+      const capability = await this.deps.capabilityExecutor.execute(
+        invocation,
+        capabilities,
+        signal,
+      );
+      if (capability.kind === 'rejected' || capability.kind === 'not_capability') {
+        await this.complete(action, round, {
+          content: capability.kind === 'rejected'
+            ? capability.content
+            : 'The persisted page capability is no longer disclosed.',
+          synthetic: true,
+        });
+        return undefined;
+      }
+      trajectory.steps.push(capability.purpose);
+      trajectory.writes += capability.writes;
+      await this.deps.record(
+        { command: capability.command, purpose: capability.purpose },
+        capability.outcome,
+        instruction,
+        trajectory.knowledgeUsed,
+      );
+      await this.complete(action, round, { content: capability.content });
+      return undefined;
+    }
+
+    if (invocation.kind === 'knowledge') {
+      const result = await this.deps.knowledge.load(invocation.name);
+      addKnowledgeUsed(trajectory, result.knowledgeNames);
+      await this.complete(action, round, { content: result.content });
+      return undefined;
+    }
+
+    if (invocation.kind === 'retrieve_evidence') {
+      const result = await this.deps.knowledge.retrieve(
+        invocation.query,
+        instruction,
+        runId,
+        round,
+        signal,
+      );
+      addKnowledgeUsed(trajectory, result.knowledgeNames);
+      if (result.pack) this.deps.evidence.register(action.callId, result.pack);
+      await this.complete(action, round, {
+        content: result.content,
+        ...(result.pack ? { evidencePack: result.pack } : {}),
+      });
+      return undefined;
+    }
+
+    trajectory.steps.push(invocation.purpose);
+    let preparedAction: PreparedWriteAction | undefined;
+    const executed = await this.deps.browser.execute(
+      invocation.command,
+      invocation.purpose,
+      this.deps.captureRouteArrival,
+      runId,
+      round,
+      signal,
+      {
+        intentPrepared: async (intent) => {
+          preparedAction = await this.deps.lifecycle.actionPrepared(action, round, intent);
+          return preparedAction;
+        },
+        approvalGranted: async () => {
+          if (!preparedAction?.requestId) {
+            throw new Error('A human-approved browser write has no durable approval request.');
+          }
+          return this.deps.lifecycle.actionAuthorized(
+            preparedAction.actionId,
+            preparedAction.requestId,
+          );
+        },
+        dispatchStarted: async () => {
+          if (!preparedAction) {
+            throw new Error('A browser write entered dispatch without a durable action.');
+          }
+          await this.deps.lifecycle.actionDispatching(preparedAction.actionId);
+        },
+      },
+    );
+    return this.completeBrowserCommand({
+      action,
+      round,
+      command: invocation.command,
+      purpose: invocation.purpose,
+      executed,
+      trajectory,
+      instruction,
+      runId,
+      ...(preparedAction ? { actionId: preparedAction.actionId } : {}),
+    });
+  }
+
   /** 恢复已授权、未 dispatch 的浏览器 Action；不会增加逻辑 tool attempt。 */
   async resumeAuthorizedBrowserAction(
-    call: ToolCall,
-    action: DurableAction,
+    planned: DurablePlannedAction,
+    durableAction: DurableAction,
     trajectory: Trajectory,
     instruction: string,
     runId: string,
     round: number,
     signal?: AbortSignal,
   ): Promise<DispatchResult> {
-    const parsed = parseBrowserCall(call.rawArguments);
-    if (!parsed.ok) {
-      await this.complete(call, round, {
-        content: parsed.message,
+    if (planned.invocation.kind !== 'browser') {
+      await this.complete(planned, round, {
+        content: 'The authorized write is not bound to a browser invocation.',
         synthetic: true,
         action: {
-          actionId: action.id,
+          actionId: durableAction.id,
           status: 'cancelled',
           auditRecorded: false,
           summary: 'The authorized write payload could not be reconstructed.',
@@ -306,36 +288,36 @@ export class ToolDispatcher {
       return { kind: 'continue' };
     }
 
-    trajectory.steps.push(parsed.purpose);
+    trajectory.steps.push(planned.invocation.purpose);
     const executed = await this.deps.browser.executeAuthorized(
-      action,
-      parsed.command,
-      parsed.purpose,
+      durableAction,
+      planned.invocation.command,
+      planned.invocation.purpose,
       this.deps.captureRouteArrival,
       runId,
       round,
       signal,
       {
-        dispatchStarted: () => this.deps.lifecycle.actionDispatching(action.id),
+        dispatchStarted: () => this.deps.lifecycle.actionDispatching(durableAction.id),
       },
     );
     const stop = await this.completeBrowserCommand({
-      call,
+      action: planned,
       round,
       command: executed.command,
-      purpose: parsed.purpose,
+      purpose: planned.invocation.purpose,
       executed,
       trajectory,
       instruction,
       runId,
-      actionId: action.id,
+      actionId: durableAction.id,
     });
     return stop ?? { kind: 'continue' };
   }
 
   /** 统一普通执行和 authorized 恢复的审计、Action 收敛与工具结果提交。 */
   private async completeBrowserCommand(input: {
-    call: ToolCall;
+    action: DurablePlannedAction;
     round: number;
     command: string[];
     purpose: string;
@@ -359,7 +341,7 @@ export class ToolDispatcher {
     const action = input.actionId
       ? actionResult(input.actionId, input.executed.outcome, verdict, auditRecorded)
       : undefined;
-    await this.complete(input.call, input.round, {
+    await this.complete(input.action, input.round, {
       content: action?.status === 'recovery_required'
         ? action.summary
         : input.executed.outcome.kind === 'refused'
@@ -387,11 +369,11 @@ export class ToolDispatcher {
   }
 
   private async complete(
-    call: ToolCall,
+    action: DurablePlannedAction,
     round: number,
     result: ToolCheckpointResult,
   ): Promise<void> {
-    await this.deps.lifecycle.completed(call, round, result);
+    await this.deps.lifecycle.completed(action, round, result);
   }
 }
 
@@ -400,84 +382,54 @@ export type ToolRecoveryDecision =
   | { kind: 'complete'; content: string }
   | { kind: 'block'; message: string };
 
-/** 在任何 Gate 或页面程序运行前识别尚无 Action contract 的复合写入。 */
-function durableUnsupportedWrite(
-  call: ToolCall,
-  current: ActiveCapabilitySet,
-): string | undefined {
-  if (call.name === BROWSER_BATCH_TOOL_NAME || call.name === BROWSER_CHOOSE_TOOL_NAME) {
-    return `${call.name} cannot execute durably yet. No page change was dispatched. `
-      + 'Use one supported browser write at a time in a new task.';
-  }
-  const capability = capabilityForTool(call.name, current.capabilities);
-  if (!capability) return undefined;
-  const operation = capability.operations.find(
-    (candidate) => candidate.tool.name === call.name,
-  );
-  if (operation?.effect !== 'composite-write') return undefined;
-  return `The ${capability.id} capability operation ${operation.name} is a composite write `
-    + 'and cannot execute durably yet. No page change was dispatched.';
-}
-
-/** 根据持久模型绑定和当前页面能力决定 pending call 是否允许在新进程中执行。 */
+/** 根据持久化四轴契约决定 pending Action 是否允许在新进程中执行。 */
 export function decideToolRecovery(
-  call: ToolCall,
-  binding: RunCapabilityBinding | undefined,
+  action: DurablePlannedAction,
+  attempted: boolean,
   current: ActiveCapabilitySet,
 ): ToolRecoveryDecision {
-  if (call.name === BROWSER_TOOL_NAME) {
-    const parsed = parseBrowserCall(call.rawArguments);
-    if (!parsed.ok) return { kind: 'complete', content: parsed.message };
-    if (classify(parsed.command) !== 'read') {
-      return {
-        kind: 'block',
-        message: 'An interrupted browser change was not replayed after restart.',
-      };
-    }
-    if (parsed.command.some((part) => /^@?e\d+$/.test(part.trim()))) {
+  if (action.contract.risk === 'deny') {
+    return { kind: 'block', message: 'A denied tool appeared in a persisted executable plan.' };
+  }
+  if (action.contract.risk === 'gated_write') {
+    return {
+      kind: 'complete',
+      content: 'This interrupted write had no Durable Action and therefore did not enter dispatch. Its old page reference was discarded; inspect the live page and replan.',
+    };
+  }
+
+  if (action.invocation.kind === 'browser') {
+    if (action.invocation.command.some((part) => /^@?e\d+$/.test(part.trim()))) {
       return {
         kind: 'complete',
         content: 'This read was not replayed because its browser element reference expired during restart. Use the current live snapshot and replan.',
       };
     }
-    return { kind: 'retry' };
   }
 
-  if (
-    call.name === KNOWLEDGE_TOOL_NAME
-    || call.name === RETRIEVE_EVIDENCE_TOOL_NAME
-    || call.name === FINISH_TOOL_NAME
-  ) return { kind: 'retry' };
-
-  if (call.name === BROWSER_BATCH_TOOL_NAME || call.name === BROWSER_CHOOSE_TOOL_NAME) {
-    return {
-      kind: 'block',
-      message: 'An interrupted browser change was not replayed after restart.',
-    };
-  }
-
-  if (binding) {
-    if (binding.effect !== 'read') {
-      return {
-        kind: 'block',
-        message: 'An interrupted page capability change was not replayed after restart.',
-      };
-    }
-    const capability = capabilityForTool(call.name, current.capabilities);
+  if (action.invocation.kind === 'capability') {
+    const capability = capabilityForTool(action.toolName, current.capabilities);
     if (
       capability
-      && capability.id === binding.capabilityId
-      && capability.fingerprint === binding.fingerprint
-    ) return { kind: 'retry' };
+      && capability.id === action.invocation.capabilityId
+      && capability.fingerprint === action.invocation.fingerprint
+    ) {
+      return { kind: 'retry' };
+    }
     return {
       kind: 'complete',
-      content: 'This read-only page capability was not replayed because its page activation or artifact fingerprint changed after restart. Inspect the current page and replan.',
+      content:
+        'This read-only page capability was not replayed because its page activation or '
+        + 'artifact fingerprint changed after restart. Inspect the current page and replan.',
     };
   }
 
+  if (!attempted || action.contract.idempotency === 'idempotent') return { kind: 'retry' };
   return {
-    kind: 'block',
-    message: `The interrupted tool "${call.name}" is not safe to replay after restart.`,
+    kind: 'complete',
+    content:
+      `The interrupted ${action.toolName} action was not replayed because its idempotency is `
+      + `${action.contract.idempotency}. Inspect the recovered external state and replan.`,
   };
 }
 

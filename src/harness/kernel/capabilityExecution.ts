@@ -1,8 +1,8 @@
-import type { ToolCall } from '../../runtime/llm/types.js';
 import type {
   ChannelOutcome,
   VerifiedChannelOutcome,
 } from '../channel/channel.js';
+import type { DurableToolInvocation } from '../durable/actionPlan.js';
 import type { Gate } from '../gate/gate.js';
 import { renderVerdict } from '../gate/judge.js';
 import {
@@ -14,6 +14,8 @@ import {
 import { CapabilityRuntime } from '../memory/capability/runtime.js';
 import { renderResult } from './browserExecution.js';
 import { capabilityPurpose } from './toolProtocol.js';
+
+type PlannedCapabilityInvocation = Extract<DurableToolInvocation, { kind: 'capability' }>;
 
 interface CapabilityExecutionUI {
   onProgress(purpose: string, command: readonly string[]): void;
@@ -48,21 +50,30 @@ export class CapabilityExecutor {
 
   /** 未命中 Capability 时不消费调用；命中后所有拒绝都转换为可配对回填的工具结果。 */
   async execute(
-    call: ToolCall,
+    planned: PlannedCapabilityInvocation,
     disclosed: ActiveCapabilitySet,
     signal?: AbortSignal,
   ): Promise<CapabilityExecutionResult> {
-    const capability = capabilityForTool(call.name, disclosed.capabilities);
+    const capability = capabilityForTool(planned.toolName, disclosed.capabilities);
     if (!capability) return { kind: 'not_capability' };
+    if (
+      capability.id !== planned.capabilityId
+      || capability.fingerprint !== planned.fingerprint
+    ) {
+      return {
+        kind: 'rejected',
+        content: 'The persisted capability binding does not match the disclosed artifact.',
+      };
+    }
 
-    if (!(await this.deps.manager.allows(disclosed, call.name, signal))) {
+    if (!(await this.deps.manager.allows(disclosed, planned.toolName, signal))) {
       return {
         kind: 'rejected',
         content: `The ${capability.id} page capability is not active on the current page. Navigate to a page where it is supported, then inspect it before trying again.`,
       };
     }
 
-    const resolved = this.deps.runtime.resolve(capability, call.name, call.rawArguments);
+    const resolved = this.deps.runtime.bind(capability, planned.toolName, planned.input);
     if (!resolved.ok) return { kind: 'rejected', content: resolved.message };
 
     const { invocation } = resolved;
@@ -74,7 +85,7 @@ export class CapabilityExecutor {
       const outcome = await this.deps.runtime.executeRead(invocation, signal);
       const ok = outcome.kind === 'ran' && outcome.result.exitCode === 0;
       this.deps.ui.onProgressDone?.(ok);
-      await this.deps.manager.recordVerifiedOperation(capability, call.name, outcome);
+      await this.deps.manager.recordVerifiedOperation(capability, planned.toolName, outcome);
       return this.result(capability, command, purpose, outcome, 0);
     }
 

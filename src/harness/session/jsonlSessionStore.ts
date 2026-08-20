@@ -9,6 +9,7 @@ import { durableApprovalRequestId } from '../approval/contract.js';
 import { completionEffectFrontier } from '../durable/completionFrontier.js';
 import { durableCompletionId } from '../durable/completionState.js';
 import { durableIntentDigest } from '../durable/effectContract.js';
+import { durableActionPlanProblem, type DurableActionPlan } from '../durable/actionPlan.js';
 import {
   durableProgressStop,
   emptyDurableProgress,
@@ -545,69 +546,99 @@ export class SqliteRunStore implements RunStore {
     response: import('../../runtime/llm/types.js').LlmResponse,
     toolsetDigest: string,
     capabilityBindings: RunCapabilityBinding[],
-    completion?: Omit<PrepareCompletionInput, 'round' | 'source' | 'toolCallId'>,
+    plan: DurableActionPlan,
   ): Promise<DurableRun> {
-    return this.mutate(claim, 'MODEL_COMPLETED', (run, now) => {
-      if (
-        run.round !== round
-        || run.phase !== 'model_in_flight'
-        || run.rounds.some((item) => item.round === round)
-      ) throw transitionError(run, `cannot complete model round ${round}`);
-      if (completion && response.toolCalls.length > 0) {
-        throw transitionError(run, 'an implicit completion candidate cannot contain tool calls');
-      }
-      if (!completion && response.toolCalls.length === 0) {
-        throw transitionError(run, 'a model result without tool calls requires a completion candidate');
-      }
-      const checkpoint: DurableModelRound = {
-        round,
-        response,
-        toolsetDigest,
-        capabilityBindings,
-        toolResults: {},
-      };
-      run.rounds.push(checkpoint);
-      run.phase = 'dispatching_tools';
-      if (completion) {
-        run.completion = {
-          id: durableCompletionId(run.id, round),
+    return this.mutate(
+      claim,
+      plan.kind === 'rejected' ? 'PLAN_REJECTED' : 'MODEL_COMPLETED',
+      (run, now) => {
+        if (
+          run.round !== round
+          || run.phase !== 'model_in_flight'
+          || run.rounds.some((item) => item.round === round)
+        ) throw transitionError(run, `cannot complete model round ${round}`);
+        const planProblem = durableActionPlanProblem(response.toolCalls, plan);
+        if (planProblem) {
+          throw transitionError(run, `cannot commit normalized plan: ${planProblem}`);
+        }
+        const checkpoint: DurableModelRound = {
           round,
-          source: 'model_response',
-          outcome: completion.outcome,
-          summary: completion.summary,
-          status: 'checking',
-          requestedAt: now,
+          response,
+          toolsetDigest,
+          capabilityBindings,
+          plan,
+          toolResults: {},
         };
-      }
-      return {
-        logicalStepId: `model:${round}`,
-        eventRound: round,
-        response,
-        toolsetDigest,
-        capabilityBindings,
-        completion: run.completion ?? null,
-      };
-    });
+        run.rounds.push(checkpoint);
+        run.phase = 'dispatching_tools';
+        let progress: DurableProgressRound | undefined;
+        if (plan.kind === 'terminal') {
+          run.completion = {
+            id: durableCompletionId(run.id, round, plan.toolCallId),
+            round,
+            source: plan.source,
+            ...(plan.toolCallId ? { toolCallId: plan.toolCallId } : {}),
+            outcome: plan.outcome,
+            summary: plan.summary,
+            status: 'checking',
+            requestedAt: now,
+          };
+        } else if (plan.kind === 'rejected') {
+          const content = rejectedPlanToolResult(plan);
+          for (const call of response.toolCalls) {
+            checkpoint.toolResults[call.id] = {
+              content,
+              completedAt: now,
+              synthetic: true,
+            };
+          }
+          run.phase = 'ready_for_model';
+          run.round = round + 1;
+          progress = recordDurableRoundProgress(run, checkpoint, now);
+          applyProgressStop(run, now);
+        }
+        return {
+          logicalStepId: `model:${round}`,
+          eventRound: round,
+          response,
+          toolsetDigest,
+          capabilityBindings,
+          plan,
+          completion: run.completion ?? null,
+          ...(progress ? { progress: progressPayload(run, progress) } : {}),
+        };
+      },
+    );
   }
 
   async markToolStarted(
     claim: RunClaim,
     round: number,
-    call: import('../../runtime/llm/types.js').ToolCall,
+    callId: string,
   ): Promise<DurableRun> {
     return this.mutate(claim, 'TOOL_STARTED', (run) => {
       const checkpoint = activeModelRound(run, round);
-      if (!checkpoint.response.toolCalls.some((candidate) => candidate.id === call.id)) {
-        throw transitionError(run, `tool call ${call.id} does not belong to round ${round}`);
+      const call = checkpoint.response.toolCalls.find((candidate) => candidate.id === callId);
+      if (!call) {
+        throw transitionError(run, `tool call ${callId} does not belong to round ${round}`);
       }
-      if (checkpoint.toolResults[call.id]) {
-        throw transitionError(run, `tool call ${call.id} is already completed`);
+      if (
+        checkpoint.plan
+        && (
+          checkpoint.plan.kind !== 'actions'
+          || !checkpoint.plan.actions.some((action) => action.callId === callId)
+        )
+      ) {
+        throw transitionError(run, `tool call ${callId} is not executable in its normalized plan`);
       }
-      const key = toolStepKey(round, call.id);
+      if (checkpoint.toolResults[callId]) {
+        throw transitionError(run, `tool call ${callId} is already completed`);
+      }
+      const key = toolStepKey(round, callId);
       const attempt = (run.toolAttempts[key] ?? 0) + 1;
       run.toolAttempts[key] = attempt;
       return {
-        logicalStepId: `tool:${round}:${call.id}`,
+        logicalStepId: `tool:${round}:${callId}`,
         eventRound: round,
         attempt,
         call,
@@ -625,6 +656,19 @@ export class SqliteRunStore implements RunStore {
       const checkpoint = activeModelRound(run, input.round);
       if (!checkpoint.response.toolCalls.some((call) => call.id === input.toolCallId)) {
         throw transitionError(run, `action tool call ${input.toolCallId} is not in round ${input.round}`);
+      }
+      if (
+        checkpoint.plan
+        && (
+          checkpoint.plan.kind !== 'actions'
+          || checkpoint.plan.actions.find((action) => action.callId === input.toolCallId)
+            ?.contract.risk !== 'gated_write'
+        )
+      ) {
+        throw transitionError(
+          run,
+          `tool call ${input.toolCallId} is not the gated write in its normalized plan`,
+        );
       }
       const id = durableActionId(run.id, input.round, input.toolCallId);
       if (run.actions[id] || actionForTool(run, input.round, input.toolCallId)) {
@@ -742,6 +786,12 @@ export class SqliteRunStore implements RunStore {
         throw transitionError(run, 'an explicit completion candidate requires a finish tool call');
       }
       const checkpoint = activeModelRound(run, input.round);
+      if (checkpoint.plan) {
+        throw transitionError(
+          run,
+          'a normalized terminal plan must create its completion candidate with the model checkpoint',
+        );
+      }
       if (!checkpoint.response.toolCalls.some((call) => call.id === input.toolCallId)) {
         throw transitionError(
           run,
@@ -1044,6 +1094,15 @@ export class SqliteRunStore implements RunStore {
       const calls = checkpoint.response.toolCalls;
       if (!calls.some((call) => call.id === callId)) {
         throw transitionError(run, `tool call ${callId} does not belong to round ${round}`);
+      }
+      if (
+        checkpoint.plan
+        && (
+          checkpoint.plan.kind !== 'actions'
+          || !checkpoint.plan.actions.some((action) => action.callId === callId)
+        )
+      ) {
+        throw transitionError(run, `tool call ${callId} cannot complete outside an action plan`);
       }
       if (checkpoint.toolResults[callId]) {
         throw transitionError(run, `tool call ${callId} is already completed`);
@@ -1380,6 +1439,20 @@ function parseRun(value: unknown): DurableRun {
       effect: action.reconciliation,
     });
   }
+  for (const checkpoint of run.rounds) {
+    if (!checkpoint.plan) continue;
+    let problem: string | undefined;
+    try {
+      problem = durableActionPlanProblem(checkpoint.response.toolCalls, checkpoint.plan);
+    } catch {
+      problem = 'the normalized plan has an unsupported shape';
+    }
+    if (problem) {
+      throw new RunCheckpointError(
+        `Run ${run.id} round ${checkpoint.round} has an invalid normalized plan: ${problem}.`,
+      );
+    }
+  }
   return run;
 }
 
@@ -1457,6 +1530,13 @@ function completeSiblingCalls(
       synthetic: true,
     };
   }
+}
+
+function rejectedPlanToolResult(
+  plan: Extract<DurableActionPlan, { kind: 'rejected' }>,
+): string {
+  return `PLAN_REJECTED (${plan.code}): ${plan.message} `
+    + 'No tool call in this model response was executed. Submit one corrected plan.';
 }
 
 function toolStepKey(round: number, callId: string): string {
