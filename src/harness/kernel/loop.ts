@@ -14,6 +14,7 @@ import {
   pendingSideEffectActionIds,
   RunCheckpointError,
   type DurableAction,
+  type DurableActionInterruptionReason,
   type DurableModelRound,
   type DurableRun,
   type DurableFailureCode,
@@ -58,6 +59,7 @@ import { parseBrowserCall } from './toolProtocol.js';
 import {
   ActionRecovery,
   ActionRecoveryCheckpointError,
+  type ActionRecoveryResult,
 } from '../durable/actionRecovery.js';
 import { CompletionGate } from '../durable/completionGate.js';
 import { BrowserCompletionRevalidator } from './completionRevalidation.js';
@@ -446,13 +448,24 @@ export class Kernel {
       captureRouteArrival: Boolean(this.deps.memory?.offerRoute),
       ui: this.deps.ui,
       record: (parsed, outcome, rawInstruction, knowledgeUsed, action) => (
-        this.operationRecorder.record(
-          parsed,
-          outcome,
-          rawInstruction,
-          knowledgeUsed,
-          action,
-        )
+        action
+          ? this.deps.runStore.withClaimFence(
+              claim,
+              (fencedClaim) => this.operationRecorder.record(
+                parsed,
+                outcome,
+                rawInstruction,
+                knowledgeUsed,
+                action,
+                fencedClaim,
+              ),
+            )
+          : this.operationRecorder.record(
+              parsed,
+              outcome,
+              rawInstruction,
+              knowledgeUsed,
+            )
       ),
       lifecycle: {
         started: async (action, round) => {
@@ -741,6 +754,15 @@ export class Kernel {
       }
 
       current = await this.deps.runStore.get(current.id) ?? current;
+      if (error instanceof ChannelExecutionError) {
+        return this.handleChannelInterruption(
+          session,
+          current,
+          claim,
+          error,
+          signal,
+        );
+      }
       if (isAbortError(error)) {
         const resolution = cancellationResolution(current);
         return this.prepareTerminal(
@@ -749,17 +771,6 @@ export class Kernel {
           claim,
           resolution,
           resolution.summary,
-        );
-      }
-      if (error instanceof ChannelExecutionError) {
-        const summary = channelInterruptionSummary(error);
-        this.deps.ui.onNotice(summary, 'error');
-        return this.prepareTerminal(
-          session,
-          current,
-          claim,
-          failureResolution(current, 'browser_command_interrupted', summary),
-          summary,
         );
       }
       this.deps.ui.onNotice(
@@ -777,6 +788,141 @@ export class Kernel {
         ),
         'This tool call did not complete because the Kernel stopped unexpectedly. Inspect the current page before deciding what to do next.',
       );
+    }
+  }
+
+  /** 把活进程中的浏览器中断收敛到与崩溃恢复相同的 UNKNOWN Action 路径。 */
+  private async handleChannelInterruption(
+    session: Session,
+    run: DurableRun,
+    claim: RunClaim,
+    error: ChannelExecutionError,
+    signal?: AbortSignal,
+  ): Promise<TurnResult> {
+    const summary = channelInterruptionSummary(error);
+    const dispatching = Object.values(run.actions).filter((action) => (
+      action.status === 'dispatching'
+      && !modelRound(run, action.round).toolResults[action.toolCallId]
+    ));
+    if (dispatching.length === 0) {
+      this.deps.ui.onNotice(summary, error.reason === 'cancelled' ? 'warning' : 'error');
+      const resolution = error.reason === 'cancelled'
+        ? cancellationResolution(run)
+        : failureResolution(run, 'browser_command_interrupted', summary);
+      return this.prepareTerminal(session, run, claim, resolution, summary);
+    }
+
+    let current = run;
+    const trajectory = cloneTrajectory(run.trajectory);
+    try {
+      if (!error.sideEffectPossible) {
+        for (const action of dispatching) {
+          current = await this.deps.runStore.commitToolResult(
+            claim,
+            action.round,
+            action.toolCallId,
+            {
+              content: `${summary} No browser write was dispatched.`,
+              synthetic: true,
+              trajectory: cloneTrajectory(trajectory),
+              action: {
+                actionId: action.id,
+                status: 'cancelled',
+                auditRecorded: false,
+                summary: 'The browser process did not start, so the write was not dispatched.',
+              },
+            },
+          );
+        }
+      } else {
+        for (const action of dispatching) {
+          current = await this.deps.runStore.markActionUnknown(
+            claim,
+            action.id,
+            interruptionReason(error),
+          );
+          const unknown = current.actions[action.id]!;
+          const reconciliation = await this.reconcileWithinSafetyWindow(claim, unknown);
+          if (reconciliation.status === 'verified') {
+            trajectory.steps.push(action.purpose);
+            trajectory.writes++;
+          }
+          current = await this.deps.runStore.commitToolResult(
+            claim,
+            action.round,
+            action.toolCallId,
+            {
+              content: reconciliation.content,
+              synthetic: true,
+              trajectory: cloneTrajectory(trajectory),
+              action: {
+                actionId: action.id,
+                status: reconciliation.status,
+                auditRecorded: reconciliation.auditRecorded,
+                summary: reconciliation.content,
+              },
+            },
+          );
+        }
+      }
+    } catch (recoveryError) {
+      const message = recoveryError instanceof ActionRecoveryCheckpointError
+        ? recoveryError.message
+        : 'The interrupted browser write could not be reconciled at this durable boundary. Use /resume without replaying it.';
+      this.deps.ui.onNotice(message, 'error');
+      return { stopReason: 'interrupted', rounds: current.rounds.length };
+    }
+
+    const completedRound = dispatching[0]!.round;
+    appendRoundToolResults(session, current, completedRound);
+    if (current.phase === 'projecting_session') {
+      return this.projectTerminal(session, current, claim);
+    }
+    if (error.reason === 'cancelled') {
+      const resolution = cancellationResolution(current);
+      return this.prepareTerminal(session, current, claim, resolution, resolution.summary);
+    }
+    if (!error.sideEffectPossible) {
+      return this.prepareTerminal(
+        session,
+        current,
+        claim,
+        failureResolution(current, 'browser_command_interrupted', summary),
+        summary,
+      );
+    }
+    return this.executeRun(session, current, false, signal);
+  }
+
+  /** 对账读取允许短暂重试，但永远不会取得 Channel 写能力或复用原取消信号。 */
+  private async reconcileWithinSafetyWindow(
+    claim: RunClaim,
+    action: DurableAction,
+  ): Promise<ActionRecoveryResult> {
+    const controller = new AbortController();
+    const deadline = Date.now() + SAFETY_RECONCILIATION_TIMEOUT_MS;
+    const timeout = setTimeout(() => controller.abort(), SAFETY_RECONCILIATION_TIMEOUT_MS);
+    try {
+      for (;;) {
+        try {
+          return await this.actionRecovery.reconcile(claim, action, controller.signal);
+        } catch (error) {
+          if (!(error instanceof ChannelExecutionError)) throw error;
+          if (Date.now() >= deadline || controller.signal.aborted) {
+            return {
+              status: 'recovery_required',
+              auditRecorded: false,
+              content:
+                'The live page could not be read within the safety reconciliation window. '
+                + 'The interrupted write remains OUTCOME_UNKNOWN and was not replayed.',
+            };
+          }
+          await delay(SAFETY_RECONCILIATION_RETRY_MS);
+        }
+      }
+    } finally {
+      clearTimeout(timeout);
+      controller.abort();
     }
   }
 
@@ -866,7 +1012,7 @@ export class Kernel {
         return { run: blocked, blocked: true };
       }
 
-      const reconciliation = await this.actionRecovery.reconcile(claim, action, signal);
+      const reconciliation = await this.reconcileWithinSafetyWindow(claim, action);
       if (reconciliation.status === 'verified') {
         trajectory.steps.push(action.purpose);
         trajectory.writes++;
@@ -1163,7 +1309,9 @@ function cancellationResolution(run: DurableRun): KernelTerminalResolution {
   return {
     kind: 'cancelled',
     code: 'user_cancelled',
-    summary: 'The user cancelled the task before any unresolved side effect existed.',
+    summary: Object.values(run.actions).some((action) => action.interruption?.reason === 'cancelled')
+      ? 'The user cancelled the task after every possible browser effect was reconciled.'
+      : 'The user cancelled the task before any unresolved side effect existed.',
   };
 }
 
@@ -1312,9 +1460,21 @@ function llmRetryCount(llm: LlmClient): number {
 
 function channelInterruptionSummary(error: ChannelExecutionError): string {
   const dispatch = error.sideEffectPossible
-    ? 'The browser process started, so a write may have reached the page.'
+    ? 'The browser process started, so the command may have reached the page.'
     : 'The browser process did not start, so this command could not reach the page.';
   return `${error.message} ${dispatch}`;
 }
+
+function interruptionReason(error: ChannelExecutionError): DurableActionInterruptionReason {
+  if (error.reason === 'start_failed') return 'process_exit';
+  return error.reason;
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+const SAFETY_RECONCILIATION_TIMEOUT_MS = 15_000;
+const SAFETY_RECONCILIATION_RETRY_MS = 250;
 
 export type { ChatCompletionMessageParam };

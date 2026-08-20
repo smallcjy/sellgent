@@ -44,6 +44,7 @@ import {
   type CommitToolResultInput,
   type CreateRunInput,
   type DurableAction,
+  type DurableActionInterruptionReason,
   type DurableActionStatus,
   type DurableModelRound,
   type DurableRun,
@@ -484,6 +485,7 @@ export class SqliteRunStore implements RunStore {
       for (const action of Object.values(run.actions)) {
         if (action.status !== 'dispatching' || hasToolResult(run, action)) continue;
         action.status = 'unknown';
+        action.interruption = { reason: 'process_crash', detectedAt: now };
         action.updatedAt = now;
         unknownActionIds.push(action.id);
       }
@@ -1096,6 +1098,30 @@ export class SqliteRunStore implements RunStore {
         logicalStepId: `action:${action.round}:${action.toolCallId}`,
         actionId,
         actionStatus: 'dispatching',
+        eventRound: action.round,
+      };
+    });
+  }
+
+  async markActionUnknown(
+    claim: RunClaim,
+    actionId: string,
+    reason: DurableActionInterruptionReason,
+  ): Promise<DurableRun> {
+    return this.mutate(claim, 'ACTION_OUTCOME_UNKNOWN', (run, now) => {
+      const action = run.actions[actionId];
+      if (!action || action.status !== 'dispatching') {
+        throw transitionError(run, `action ${actionId} cannot become unknown`);
+      }
+      activeModelRound(run, action.round);
+      action.status = 'unknown';
+      action.interruption = { reason, detectedAt: now };
+      action.updatedAt = now;
+      return {
+        logicalStepId: `action:${action.round}:${action.toolCallId}`,
+        actionId,
+        actionStatus: 'unknown',
+        interruptionReason: reason,
         eventRound: action.round,
       };
     });

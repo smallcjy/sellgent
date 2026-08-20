@@ -76,7 +76,11 @@ export class ActionRecovery {
     if (audit.kind === 'missing') {
       const committed = await this.deps.fence.withClaimFence(
         claim,
-        (fencedClaim) => this.deps.audit.commitEffectVerification(fencedClaim, action),
+        (fencedClaim) => this.deps.audit.commitEffectResolution(
+          fencedClaim,
+          action,
+          effect.status,
+        ),
       );
       if (!committed.ok) {
         if (committed.kind === 'conflict') {
@@ -89,6 +93,21 @@ export class ActionRecovery {
       evidence = committed.evidence;
     }
 
+    if (!evidenceMatchesEffect(evidence, effect.status)) {
+      return recoveryRequired(
+        'The terminal audit disagrees with the live side-effect reconciliation.',
+        hasVerifiedAudit(evidence),
+      );
+    }
+    if (effect.status === 'failed') {
+      return {
+        status: 'failed',
+        auditRecorded: true,
+        content:
+          'The live target still matches its pre-write state. The interrupted action had '
+          + 'no verified effect and was not replayed.',
+      };
+    }
     return evidence.kind === 'verified_execution'
       ? {
           status: 'verified',
@@ -109,7 +128,17 @@ export class ActionRecovery {
 
 function hasVerifiedAudit(evidence: ActionAuditEvidence): boolean {
   return evidence.kind === 'verified_execution'
+    || evidence.kind === 'verified_failure'
     || evidence.kind === 'verified_reconciliation';
+}
+
+function evidenceMatchesEffect(
+  evidence: ActionAuditEvidence,
+  status: 'verified' | 'failed',
+): boolean {
+  return status === 'verified'
+    ? evidence.kind === 'verified_execution' || evidence.kind === 'verified_reconciliation'
+    : evidence.kind === 'verified_failure';
 }
 
 function recoveryRequired(reason: string, auditRecorded: boolean): ActionRecoveryResult {

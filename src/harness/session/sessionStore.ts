@@ -211,6 +211,13 @@ export type DurableActionStatus =
   | 'cancelled'
   | 'recovery_required';
 
+/** 写入进入 dispatch 后失去同步结果的稳定原因。 */
+export type DurableActionInterruptionReason =
+  | 'timeout'
+  | 'cancelled'
+  | 'process_exit'
+  | 'process_crash';
+
 /**
  * 不依赖浏览器 ref 的目标身份。
  *
@@ -245,6 +252,7 @@ export type DurableReconciliationContract = DurableEffectContract;
  * @property target - 模型选择目标时的语义身份；缺失时不得自动对账。
  * @property reconciliation - 可执行的恢复对账契约。
  * @property intentDigest - 绑定动词、页面、目标和效果契约的稳定摘要。
+ * @property interruption - Action 进入 UNKNOWN 时的非敏感中断事实。
  * @property auditRecorded - terminal action 是否已有唯一审计记录。
  * @property resolutionSummary - 状态收敛时的非敏感说明。
  * @property preparedAt - intent commit 时间。
@@ -261,6 +269,10 @@ export type DurableAction = {
   target?: DurableTargetIdentity;
   reconciliation: DurableReconciliationContract;
   intentDigest: string;
+  interruption?: {
+    reason: DurableActionInterruptionReason;
+    detectedAt: string;
+  };
   authorization?: DurableActionAuthorization;
   auditRecorded?: boolean;
   resolutionSummary?: string;
@@ -522,6 +534,11 @@ export type RunStore = {
       | { status: 'rejected'; reason: string },
   ): Promise<DurableRun>;
   markActionDispatching(claim: RunClaim, actionId: string): Promise<DurableRun>;
+  markActionUnknown(
+    claim: RunClaim,
+    actionId: string,
+    reason: DurableActionInterruptionReason,
+  ): Promise<DurableRun>;
   commitToolResult(
     claim: RunClaim,
     round: number,

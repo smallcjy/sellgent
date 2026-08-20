@@ -1,6 +1,7 @@
 import type { OperationLog } from '../../runtime/logging/operationLog.js';
 import type { ChannelOutcome, VerifiedChannelOutcome } from '../channel/channel.js';
 import type { Gate } from '../gate/gate.js';
+import type { FencedRunClaim } from '../session/sessionStore.js';
 import { BROWSER_TOOL_NAME } from './tools.js';
 
 interface OperationRecorderUI {
@@ -30,15 +31,23 @@ export class OperationRecorder {
     instruction: string,
     knowledgeUsed: readonly string[] = [],
     action?: ActionAuditContext,
+    fence?: FencedRunClaim,
   ): Promise<boolean> {
     try {
+      if (action && (!fence || fence.runId !== action.runId)) return false;
       const isWrite = outcome.kind === 'ran' && outcome.verbClass === 'write';
       const audit = outcome.kind === 'ran' ? outcome.audit : undefined;
       const verdict = verificationOf(outcome);
 
       await this.deps.log.append({
         recordType: 'write_operation',
-        ...(action ? action : {}),
+        ...(action
+          ? {
+              ...action,
+              eventId: `action-execution:${action.actionId}`,
+              fence: { kind: 'run_generation' as const, generation: fence!.generation },
+            }
+          : {}),
         timestamp: new Date().toISOString(),
         rawInstruction: instruction,
         toolCall: { name: BROWSER_TOOL_NAME, args: parsed.command },

@@ -3,6 +3,7 @@ import type { DurableAction } from '../session/sessionStore.js';
 /** 对 UNKNOWN Action 进行只读页面探查后的确定性结果。 */
 export type ActionEffectResult =
   | { status: 'verified'; content: string }
+  | { status: 'failed'; content: string }
   | { status: 'recovery_required'; content: string };
 
 /**

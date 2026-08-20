@@ -15,6 +15,7 @@ type ActionAuditLog = {
 export type ActionAuditEvidence =
   | { kind: 'missing' }
   | { kind: 'verified_execution' }
+  | { kind: 'verified_failure' }
   | { kind: 'verified_reconciliation' }
   | { kind: 'conflict'; reason: string }
   | { kind: 'unavailable'; reason: string };
@@ -34,7 +35,7 @@ export type ReconciliationAuditCommit =
   | {
       ok: true;
       evidence: Extract<ActionAuditEvidence, {
-        kind: 'verified_execution' | 'verified_reconciliation';
+        kind: 'verified_execution' | 'verified_failure' | 'verified_reconciliation';
       }>;
       appended: boolean;
     }
@@ -83,19 +84,17 @@ export class ActionAudit {
       return conflict('Execution and reconciliation audits both claim the interrupted write.');
     }
     if (execution.length === 1) {
-      return validExecutionAudit(execution[0]!)
-        ? { kind: 'verified_execution' }
-        : conflict('The execution audit does not prove a successfully verified write.');
+      return executionEvidence(execution[0]!, action)
+        ?? conflict('The execution audit does not prove a terminal verified outcome.');
     }
     if (reconciliation.length === 1) {
-      return validReconciliationAudit(
+      return reconciliationEvidence(
         reconciliation[0]!,
         expectedEventId,
         runId,
         action,
       )
-        ? { kind: 'verified_reconciliation' }
-        : conflict('The reconciliation audit is not valid for this interrupted write.');
+        ?? conflict('The reconciliation audit is not valid for this interrupted write.');
     }
     return { kind: 'missing' };
   }
@@ -130,20 +129,36 @@ export class ActionAudit {
   }
 
   /**
-   * 为已由实时页面验证的 expected-after 效果追加或复用一条审计。
+   * 为已由实时页面验证的 expected-after 或 expected-before 效果追加或复用一条审计。
    *
    * @param claim - RunStore 在 generation 冻结窗口内签发的 claim。
    * @param action - 已通过实时页面效果对账的 UNKNOWN Action。
    * @returns 已存在或新追加的审计证据；冲突与持久化失败保持可区分。
    * @remarks 调用方必须先完成页面对账；本方法不读取页面，也不推断原执行归因。
    */
-  async commitEffectVerification(
+  async commitEffectResolution(
     claim: FencedRunClaim,
     action: DurableAction,
+    status: 'verified' | 'failed',
   ): Promise<ReconciliationAuditCommit> {
     const existing = await this.inspect(claim.runId, action);
-    if (existing.kind === 'verified_execution' || existing.kind === 'verified_reconciliation') {
+    if (
+      (status === 'verified'
+        && (existing.kind === 'verified_execution' || existing.kind === 'verified_reconciliation'))
+      || (status === 'failed' && existing.kind === 'verified_failure')
+    ) {
       return { ok: true, evidence: existing, appended: false };
+    }
+    if (
+      existing.kind === 'verified_execution'
+      || existing.kind === 'verified_failure'
+      || existing.kind === 'verified_reconciliation'
+    ) {
+      return {
+        ok: false,
+        kind: 'conflict',
+        reason: 'The existing terminal audit disagrees with the live reconciliation result.',
+      };
     }
     if (existing.kind === 'conflict') {
       return { ok: false, kind: 'conflict', reason: existing.reason };
@@ -172,13 +187,13 @@ export class ActionAudit {
         reconciliationKind: action.reconciliation.kind,
         intentDigest: action.intentDigest,
         pageDigest: action.pageDigest,
-        result: 'effect_verified',
+        result: status === 'verified' ? 'effect_verified' : 'effect_absent',
         executionAttribution: 'unknown',
         verification: {
           checked: true,
-          ok: true,
+          ok: status === 'verified',
           source: 'live_page',
-          basis: 'expected_after',
+          basis: status === 'verified' ? 'expected_after' : 'expected_before',
         },
       });
     } catch {
@@ -190,7 +205,11 @@ export class ActionAudit {
     }
 
     const committed = await this.inspect(claim.runId, action);
-    if (committed.kind === 'verified_reconciliation') {
+    if (
+      (status === 'verified'
+        && (committed.kind === 'verified_execution' || committed.kind === 'verified_reconciliation'))
+      || (status === 'failed' && committed.kind === 'verified_failure')
+    ) {
       return { ok: true, evidence: committed, appended: true };
     }
     if (committed.kind === 'conflict') {
@@ -211,6 +230,20 @@ function validExecutionAudit(entry: OperationLogEntry): boolean {
   return entry.status === 'executed'
     && entry.verification?.checked === true
     && entry.verification.ok === true;
+}
+
+function executionEvidence(
+  entry: OperationLogEntry,
+  action: DurableAction,
+): ActionAuditEvidence | undefined {
+  if (!validExecutionBinding(entry, action)) return undefined;
+  if (validExecutionAudit(entry)) return { kind: 'verified_execution' };
+  if (
+    entry.status === 'failed'
+    && entry.verification?.checked === true
+    && entry.verification.ok === false
+  ) return { kind: 'verified_failure' };
+  return undefined;
 }
 
 function completionEvidence(
@@ -239,13 +272,15 @@ function completionEvidence(
     return conflict('Execution and reconciliation audits both claim this write.');
   }
   if (reconciliation.length === 1) {
-    return validReconciliationAudit(reconciliation[0]!, expectedEventId, runId, action)
-      ? { kind: 'verified_reconciliation' }
-      : conflict('The reconciliation audit is not valid for this write.');
+    return reconciliationEvidence(reconciliation[0]!, expectedEventId, runId, action)
+      ?? conflict('The reconciliation audit is not valid for this write.');
   }
   if (execution.length === 0) return { kind: 'missing' };
 
   const entry = execution[0]!;
+  if (!validExecutionBinding(entry, action)) {
+    return conflict('The execution audit is not bound to this Action and Run generation.');
+  }
   if (validExecutionAudit(entry)) return { kind: 'verified_execution' };
   if (
     entry.status === 'failed'
@@ -258,13 +293,21 @@ function completionEvidence(
   return conflict('The execution audit does not agree with a terminal Action outcome.');
 }
 
-function validReconciliationAudit(
+function validExecutionBinding(entry: OperationLogEntry, action: DurableAction): boolean {
+  if (entry.eventId === undefined && entry.fence === undefined) return true;
+  return entry.eventId === `action-execution:${action.id}`
+    && entry.fence?.kind === 'run_generation'
+    && Number.isInteger(entry.fence.generation)
+    && entry.fence.generation >= 1;
+}
+
+function reconciliationEvidence(
   entry: ActionReconciliationLogEntry,
   eventId: string,
   runId: string,
   action: DurableAction,
-): boolean {
-  return entry.eventId === eventId
+): ActionAuditEvidence | undefined {
+  const bindingMatches = entry.eventId === eventId
     && entry.runId === runId
     && entry.actionId === action.id
     && entry.fence?.kind === 'run_generation'
@@ -277,12 +320,21 @@ function validReconciliationAudit(
       || (entry.intentDigest === undefined && action.reconciliation.kind === 'fill_value')
     )
     && entry.pageDigest === action.pageDigest
-    && entry.result === 'effect_verified'
     && entry.executionAttribution === 'unknown'
     && entry.verification.checked === true
+    && entry.verification.source === 'live_page';
+  if (!bindingMatches) return undefined;
+  if (
+    entry.result === 'effect_verified'
     && entry.verification.ok === true
-    && entry.verification.source === 'live_page'
-    && entry.verification.basis === 'expected_after';
+    && entry.verification.basis === 'expected_after'
+  ) return { kind: 'verified_reconciliation' };
+  if (
+    entry.result === 'effect_absent'
+    && entry.verification.ok === false
+    && entry.verification.basis === 'expected_before'
+  ) return { kind: 'verified_failure' };
+  return undefined;
 }
 
 function reconciliationEventId(actionId: string): string {

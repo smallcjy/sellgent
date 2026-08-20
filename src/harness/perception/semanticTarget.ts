@@ -32,15 +32,17 @@ export class SemanticTargetResolver {
    *
    * @param expected - Action 持久化的 role、name 与可选列身份。
    * @param signal - 实时页面读取的取消信号。
+   * @param strict - 是否把 Channel 中断交给上层独立安全窗口重试。
    * @returns 唯一新 ref，或不执行任何写入的失败原因。
    */
   async resolve(
     expected: DurableTargetIdentity,
     signal?: AbortSignal,
+    strict = false,
   ): Promise<SemanticTargetResolution> {
     const refs = expected.column === undefined
-      ? await this.perception.refMap(signal)
-      : await this.perception.refMapWithColumns(signal);
+      ? await this.perception.refMap(signal, strict)
+      : await this.perception.refMapWithColumns(signal, strict);
     const matches = [...refs.entries()].filter(([, observed]) => (
       sameSemanticIdentity(expected, observed)
     ));

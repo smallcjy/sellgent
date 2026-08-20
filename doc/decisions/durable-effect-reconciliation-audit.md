@@ -1,20 +1,20 @@
-- Phase 3 closes the crash window after a browser write but before its execution audit append.
-- This supersedes Phase 2's original-audit requirement only when the original action audit is absent.
-- Recovery still starts only from a durable UNKNOWN Action and never replays its browser write.
-- Expected-after proof uses a same-page unique target for controls, or the exact URL for navigation.
-- A live effect match cannot attribute that effect to the interrupted Sellgent process.
-- Missing execution evidence therefore produces a distinct `action_reconciliation` audit record.
-- The record states `effect_verified` and `executionAttribution: unknown` explicitly.
-- The record contains stable IDs and digests, never browser refs, approval credentials, or raw values.
-- Its event ID is derived from the Action ID and is reused after a later Run checkpoint crash.
-- One execution audit and one reconciliation audit for the same Action are a conflict, not additive proof.
-- Duplicate, malformed, or action-mismatched terminal audit records stop automatic recovery.
-- An audit persistence failure leaves the Action UNKNOWN and makes a later `/resume` retryable.
-- The RunStore remains the execution cursor; OperationLog remains evidence, not scheduling authority.
-- Kernel delegates evidence classification and recovery policy to the durable Action boundary.
-- Automatic effect reconciliation covers deterministic value, checked, expanded, and URL contracts.
-- Phase 3.2 requires a branded fenced claim before ActionAudit can append reconciliation evidence.
-- RunStore holds a SQLite write transaction across audit recheck, append, and readback.
+- A browser write interrupted by timeout, cancellation, process exit, or crash first becomes durable `UNKNOWN`.
+- Recovery starts only from that `UNKNOWN` Action and never replays its browser write.
+- Reconciliation has read-only browser authority and cannot acquire or reuse an approval credential.
+- Its safety window is independent of the original task abort signal and normal task budget.
+- A live expected-after match resolves the Action as `verified`.
+- A live expected-before match resolves the Action as `failed/no_effect`.
+- A third state, an unreadable target, or an unsupported contract remains `OUTCOME_UNKNOWN`.
+- Controls require the original page plus a unique semantic target; navigation requires an exact URL side.
+- A live match never attributes the observed state to the interrupted Sellgent process.
+- Missing execution evidence produces one `action_reconciliation` terminal audit record.
+- That record states either `effect_verified` or `effect_absent` with `executionAttribution: unknown`.
+- Normal execution audits and reconciliation audits use stable event IDs derived from the Action ID.
+- Every new Action terminal audit also records the Run generation fenced at append time.
+- RunStore freezes that generation across audit recheck, append, and readback.
 - A newer recovery claim therefore cannot cross an in-progress audit projection boundary.
-- Each new reconciliation audit records the generation that was fenced at append time.
-- A crash after audit append still converges by stable event ID; the next owner reuses that record.
+- One execution audit and one reconciliation audit for the same Action are a conflict, not additive proof.
+- Duplicate, malformed, mismatched, or contradictory terminal audits stop automatic recovery.
+- Audit persistence failure leaves the Action retryably unresolved and never reports success.
+- Stable event IDs let the next owner reuse an audit appended before a Run checkpoint crash.
+- RunStore remains the execution cursor; OperationLog remains evidence, not scheduling authority.

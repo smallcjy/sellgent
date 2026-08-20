@@ -45,7 +45,7 @@ export class BrowserEffectReconciler implements
       return recoveryRequired('This write has no automatic expected-after verification contract.');
     }
 
-    const url = await this.perception.currentUrl(signal);
+    const url = await this.perception.currentUrl(signal, true);
     if (!url) {
       return recoveryRequired('The live page URL could not be read.');
     }
@@ -62,7 +62,7 @@ export class BrowserEffectReconciler implements
       return recoveryRequired('The live page no longer matches the page where the write was dispatched.');
     }
 
-    const resolved = await this.targets.resolve(action.target, signal);
+    const resolved = await this.targets.resolve(action.target, signal, true);
     if (!resolved.ok) return recoveryRequired(resolved.reason);
     const ref = resolved.target.ref;
 
@@ -119,7 +119,7 @@ export class BrowserEffectReconciler implements
       return recoveryRequired('The live value does not match the effect expected from the interrupted write.');
     }
     if (observedDigest === contract.expectedBeforeDigest) {
-      return recoveryRequired(
+      return effectAbsent(
         'The live target still matches its pre-write value; the interrupted write was not replayed.',
       );
     }
@@ -137,13 +137,13 @@ export class BrowserEffectReconciler implements
     if (ariaChecked.text.trim().toLowerCase() === 'mixed') {
       return recoveryRequired('The live checkbox has an indeterminate state and cannot be reconciled automatically.');
     }
-    const observed = await this.perception.state(ref, role, signal);
+    const observed = await this.perception.state(ref, role, signal, true);
     if (typeof observed?.checked !== 'boolean') {
       return recoveryRequired('The live checked state of the write target could not be read.');
     }
     if (observed.checked === expectedAfter) return effectVerified();
     if (observed.checked === expectedBefore) {
-      return recoveryRequired(
+      return effectAbsent(
         'The live target still matches its pre-write checked state; the interrupted write was not replayed.',
       );
     }
@@ -157,13 +157,13 @@ export class BrowserEffectReconciler implements
     expectedAfter: boolean,
     signal?: AbortSignal,
   ): Promise<ActionEffectResult> {
-    const observed = await this.perception.state(ref, role, signal);
+    const observed = await this.perception.state(ref, role, signal, true);
     if (typeof observed?.expanded !== 'boolean') {
       return recoveryRequired('The live expanded state of the click target could not be read.');
     }
     if (observed.expanded === expectedAfter) return effectVerified();
     if (observed.expanded === expectedBefore) {
-      return recoveryRequired(
+      return effectAbsent(
         'The live target still matches its pre-click expanded state; the interrupted click was not replayed.',
       );
     }
@@ -181,7 +181,7 @@ export class BrowserEffectReconciler implements
     }
     if (livePageDigest === expectedAfterDigest) return effectVerified();
     if (livePageDigest === expectedBeforeDigest) {
-      return recoveryRequired(
+      return effectAbsent(
         'The browser is still on the pre-navigation page; the interrupted click was not replayed.',
       );
     }
@@ -194,6 +194,10 @@ function effectVerified(): ActionEffectResult {
     status: 'verified',
     content: 'The expected post-write state matches the live page.',
   };
+}
+
+function effectAbsent(content: string): ActionEffectResult {
+  return { status: 'failed', content };
 }
 
 function recoveryRequired(content: string): ActionEffectResult {

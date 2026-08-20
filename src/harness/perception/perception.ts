@@ -163,11 +163,13 @@ export class Perception {
   /**
    * 不创建 snapshot 地读取单个元素状态，避免核查过程重新绑定模型仍持有的 ref。按角色选择
    * checked 或 expanded 探测；无状态或不可读时返回 undefined，语义是未核实而非失败。
+   * `strict` 仅供有独立重试窗口的恢复路径使用，使 Channel 中断可向上传播。
    */
   async state(
     target: string,
     role: string | undefined,
     signal?: AbortSignal,
+    strict = false,
   ): Promise<ElementState | undefined> {
     if (!/^@?e\d+$/.test(target.trim())) return undefined;
 
@@ -192,7 +194,8 @@ export class Perception {
       const expanded = extractValue(outcome.result.stdout);
       if (expanded !== 'true' && expanded !== 'false') return undefined;
       return { expanded: expanded === 'true' };
-    } catch {
+    } catch (error) {
+      if (strict) throw error;
       return undefined;
     }
   }
@@ -234,24 +237,31 @@ export class Perception {
 
   /**
    * 读取当前完整 ref→身份映射，供新鲜度检查发现“同一 ref 已指向其他元素”。页面不可读时
-   * 返回空映射，其含义是未知而非页面没有元素。
+   * 默认返回空映射，其含义是未知而非页面没有元素；`strict` 时传播 Channel 中断。
    */
-  async refMap(signal?: AbortSignal): Promise<Map<string, RefIdentity>> {
+  async refMap(
+    signal?: AbortSignal,
+    strict = false,
+  ): Promise<Map<string, RefIdentity>> {
     try {
       const outcome = await this.channel.probe(['snapshot', '-i'], signal);
       if (outcome.kind === 'refused') return new Map();
       return parseRefMap(outcome.result.stdout);
-    } catch {
+    } catch (error) {
+      if (strict) throw error;
       return new Map();
     }
   }
 
   /**
    * 在身份映射上按需补充表格列。几何探测成本较高，只有需要区分同 role/name 单元格的
-   * Gate 路径应调用；无法解析列时仍保留基础身份。
+   * Gate 路径应调用；默认在无法解析列时仍保留基础身份，`strict` 时传播 Channel 中断。
    */
-  async refMapWithColumns(signal?: AbortSignal): Promise<Map<string, RefIdentity>> {
-    const identities = await this.refMap(signal);
+  async refMapWithColumns(
+    signal?: AbortSignal,
+    strict = false,
+  ): Promise<Map<string, RefIdentity>> {
+    const identities = await this.refMap(signal, strict);
     if (identities.size === 0) return identities;
 
     try {
@@ -264,7 +274,8 @@ export class Perception {
         const identity = identities.get(ref);
         if (identity) identities.set(ref, { ...identity, column });
       }
-    } catch {
+    } catch (error) {
+      if (strict) throw error;
       // 列探测失败时保留 role/name，不猜测列身份。
     }
     return identities;
@@ -272,9 +283,9 @@ export class Perception {
 
   /**
    * 读取浏览器当前 URL，供 credential 与审计摘要绑定页面。不可读时返回空串；URL 摘要是
-   * 辅助元数据，探测故障本身不否定用户批准。
+   * 辅助元数据，探测故障本身不否定用户批准。`strict` 仅让 Channel 中断向恢复重试传播。
    */
-  async currentUrl(signal?: AbortSignal): Promise<string> {
+  async currentUrl(signal?: AbortSignal, strict = false): Promise<string> {
     try {
       const outcome = await this.channel.probe(['get', 'url'], signal);
       if (outcome.kind === 'refused') return '';
@@ -287,7 +298,8 @@ export class Perception {
         /* 非 JSON envelope 时使用原始文本。 */
       }
       return text;
-    } catch {
+    } catch (error) {
+      if (strict) throw error;
       return '';
     }
   }

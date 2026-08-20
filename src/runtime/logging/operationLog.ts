@@ -34,6 +34,10 @@ export interface ActionSource {
 
 interface WriteOperationFields {
   recordType?: 'write_operation';
+  /** Durable Action 终态记录使用由 Action ID 派生的稳定事件 ID。 */
+  eventId?: string;
+  /** 新 Action 审计记录绑定追加时仍有效的 Run generation。 */
+  fence?: { kind: 'run_generation'; generation: number };
   actionId?: string;
   runId?: string;
   source?: ActionSource;
@@ -63,8 +67,8 @@ export interface BrowserControlLogEntry {
  * UNKNOWN Action 的效果对账审计。
  *
  * @remarks
- * 该记录只证明实时页面符合持久化的 expected-after 契约；它不把页面状态归因给
- * 中断前的执行进程，也不包含原值、目标值、浏览器 ref 或审批凭证。
+ * 该记录只证明实时页面符合持久化契约的一侧；它不把页面状态归因给中断前的执行
+ * 进程，也不包含原值、目标值、浏览器 ref 或审批凭证。
  */
 export interface ActionReconciliationLogEntry {
   recordType: 'action_reconciliation';
@@ -86,14 +90,14 @@ export interface ActionReconciliationLogEntry {
   /** Action 语义绑定摘要；旧 fill 对账记录为兼容历史数据可缺失。 */
   intentDigest?: string;
   pageDigest: string;
-  result: 'effect_verified';
+  result: 'effect_verified' | 'effect_absent';
   /** 页面匹配不能证明是哪一个执行者造成了该效果。 */
   executionAttribution: 'unknown';
   verification: {
     checked: true;
-    ok: true;
+    ok: boolean;
     source: 'live_page';
-    basis: 'expected_after';
+    basis: 'expected_after' | 'expected_before';
   };
 }
 
