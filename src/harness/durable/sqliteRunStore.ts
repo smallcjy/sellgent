@@ -12,25 +12,15 @@ import {
 import {
   completionPermitDigest,
   completionWitnessDigest,
-  durableCompletionId,
-  durableTaskEvidenceId,
-  isTaskEvidenceBrowserCommand,
-  taskEvidenceMarker,
   type CompletionWitnessInput,
-  type DurableTaskEvidence,
   type TaskEvidenceInput,
 } from './completionState.js';
-import { durableFactDigest, durableIntentDigest } from './effectContract.js';
+import { durableIntentDigest } from './effectContract.js';
 import {
-  durableActionPlanProblem,
   type DurableActionPlan,
-  type DurablePlannedAction,
 } from './actionPlan.js';
 import {
-  durableDuplicateReadCallIds,
-  durableProgressStop,
   emptyDurableProgress,
-  normalizeProgressFact,
   recordDurableRoundProgress,
   type DurableProgressRound,
 } from './progressState.js';
@@ -50,16 +40,32 @@ import {
   sameOrderedStrings,
 } from './runSnapshot.js';
 import {
+  actionForTool,
+  activeModelRound,
+  applyProgressStop,
+  cloneDurableTrajectory as cloneTrajectory,
+  commitModelCheckpoint,
+  commitToolCheckpoint,
+  completeSiblingCalls,
+  dispatchModelRound,
+  hasToolResult,
+  isResolvedAction,
+  modelCheckpointEventType,
+  progressPayload,
+  runTransitionError as transitionError,
+  startModelCheckpoint,
+  startToolCheckpoint,
+  suppressDuplicateReadCheckpoints,
+  toolCheckpointEventType,
+} from './runTransition.js';
+import {
   durableActionId,
   pendingSideEffectActionIds,
-  durableUserInputRequestId,
   RunCheckpointError,
   type CommitToolResultInput,
   type CreateRunInput,
   type DurableAction,
   type DurableActionInterruptionReason,
-  type DurableActionStatus,
-  type DurableModelRound,
   type DurableRun,
   type DurableRunMeta,
   type DurableRunResolution,
@@ -345,19 +351,11 @@ export class SqliteRunStore implements RunStore {
   }
 
   async markModelStarted(claim: RunClaim, round: number): Promise<DurableRun> {
-    return this.mutate(claim, 'MODEL_STARTED', (run) => {
-      assertRunBudgetAvailable(run);
-      if (
-        run.round !== round
-        || (run.phase !== 'ready_for_model' && run.phase !== 'model_in_flight')
-        || run.rounds.some((item) => item.round === round)
-      ) throw transitionError(run, `cannot start model round ${round}`);
-      const key = String(round);
-      const attempt = (run.modelAttempts[key] ?? 0) + 1;
-      run.modelAttempts[key] = attempt;
-      run.phase = 'model_in_flight';
-      return { logicalStepId: `model:${round}`, eventRound: round, attempt };
-    });
+    return this.mutate(
+      claim,
+      'MODEL_STARTED',
+      (run) => startModelCheckpoint(run, round),
+    );
   }
 
   async commitModel(
@@ -371,101 +369,15 @@ export class SqliteRunStore implements RunStore {
   ): Promise<DurableRun> {
     return this.mutate(
       claim,
-      plan.kind === 'rejected'
-        ? 'PLAN_REJECTED'
-        : plan.kind === 'semantic_response'
-          ? 'MODEL_RESPONDED'
-          : plan.kind === 'input_request'
-            ? 'USER_INPUT_REQUESTED'
-            : plan.kind === 'completion_request' || plan.kind === 'terminal'
-              ? 'COMPLETION_CHECK_STARTED'
-              : 'MODEL_COMPLETED',
-      (run, now) => {
-        if (
-          run.round !== round
-          || run.phase !== 'model_in_flight'
-          || run.rounds.some((item) => item.round === round)
-        ) throw transitionError(run, `cannot complete model round ${round}`);
-        const planProblem = durableActionPlanProblem(response, plan);
-        if (planProblem) {
-          throw transitionError(run, `cannot commit normalized plan: ${planProblem}`);
-        }
-        applyRunBudgetCharge(run, budgetCharge);
-        const checkpoint: DurableModelRound = {
-          round,
-          response,
-          toolsetDigest,
-          capabilityBindings,
-          plan,
-          toolResults: {},
-        };
-        run.rounds.push(checkpoint);
-        run.phase = 'dispatching_tools';
-        let progress: DurableProgressRound | undefined;
-        if (plan.kind === 'semantic_response') {
-          const pendingActionIds = pendingSideEffectActionIds(run);
-          if (pendingActionIds.length > 0) {
-            throw transitionError(
-              run,
-              `responded cannot hide pending side-effect Actions ${pendingActionIds.join(', ')}`,
-            );
-          }
-          run.phase = 'projecting_session';
-          run.pendingTerminal = {
-            resolution: { kind: 'responded', summary: plan.summary },
-          };
-        } else if (plan.kind === 'completion_request' || plan.kind === 'terminal') {
-          run.completion = {
-            id: durableCompletionId(run.id, round, plan.toolCallId),
-            round,
-            source: plan.source,
-            ...(plan.toolCallId ? { toolCallId: plan.toolCallId } : {}),
-            outcome: plan.outcome,
-            summary: plan.summary,
-            evidenceIds: plan.kind === 'completion_request' ? [...plan.evidenceIds] : [],
-            status: 'checking',
-            requestedAt: now,
-          };
-        } else if (plan.kind === 'input_request') {
-          if (run.wait) {
-            throw transitionError(run, `cannot request input while waiting for ${run.wait.kind}`);
-          }
-          run.wait = {
-            kind: 'user_input',
-            requestId: durableUserInputRequestId(run.id, round, plan.toolCallId),
-            round,
-            toolCallId: plan.toolCallId,
-            question: plan.question,
-            ...(plan.context ? { context: plan.context } : {}),
-            since: now,
-          };
-        } else if (plan.kind === 'rejected') {
-          const content = rejectedPlanToolResult(plan);
-          for (const call of response.toolCalls) {
-            checkpoint.toolResults[call.id] = {
-              content,
-              completedAt: now,
-              synthetic: true,
-            };
-          }
-          run.phase = 'ready_for_model';
-          run.round = round + 1;
-          progress = recordDurableRoundProgress(run, checkpoint, now);
-          applyProgressStop(run, now);
-        }
-        return {
-          logicalStepId: `model:${round}`,
-          eventRound: round,
-          response,
-          toolsetDigest,
-          capabilityBindings,
-          plan,
-          completion: run.completion ?? null,
-          ...(progress ? { progress: progressPayload(run, progress) } : {}),
-          budgetCharge,
-          budgetUsage: run.budget.usage,
-        };
-      },
+      modelCheckpointEventType(plan),
+      (run, now) => commitModelCheckpoint(run, now, {
+        round,
+        response,
+        toolsetDigest,
+        capabilityBindings,
+        plan,
+        budgetCharge,
+      }),
     );
   }
 
@@ -514,70 +426,22 @@ export class SqliteRunStore implements RunStore {
     round: number,
     callId: string,
   ): Promise<DurableRun> {
-    return this.mutate(claim, 'TOOL_STARTED', (run) => {
-      assertRunBudgetAvailable(run);
-      const checkpoint = activeModelRound(run, round);
-      const call = checkpoint.response.toolCalls.find((candidate) => candidate.id === callId);
-      if (!call) {
-        throw transitionError(run, `tool call ${callId} does not belong to round ${round}`);
-      }
-      if (
-        checkpoint.plan
-        && (
-          checkpoint.plan.kind !== 'actions'
-          || !checkpoint.plan.actions.some((action) => action.callId === callId)
-        )
-      ) {
-        throw transitionError(run, `tool call ${callId} is not executable in its normalized plan`);
-      }
-      if (checkpoint.toolResults[callId]) {
-        throw transitionError(run, `tool call ${callId} is already completed`);
-      }
-      const key = toolStepKey(round, callId);
-      const attempt = (run.toolAttempts[key] ?? 0) + 1;
-      run.toolAttempts[key] = attempt;
-      return {
-        logicalStepId: `tool:${round}:${callId}`,
-        eventRound: round,
-        attempt,
-        call,
-      };
-    });
+    return this.mutate(
+      claim,
+      'TOOL_STARTED',
+      (run) => startToolCheckpoint(run, round, callId),
+    );
   }
 
   async suppressDuplicateReads(
     claim: RunClaim,
     round: number,
   ): Promise<DurableRun> {
-    return this.mutate(claim, 'DUPLICATE_READS_SUPPRESSED', (run, now) => {
-      const checkpoint = activeModelRound(run, round);
-      const callIds = durableDuplicateReadCallIds(run, checkpoint);
-      if (callIds.length === 0) {
-        throw transitionError(run, `round ${round} has no duplicate reads to suppress`);
-      }
-      for (const callId of callIds) {
-        checkpoint.toolResults[callId] = {
-          content:
-            'This read was not dispatched because the same semantic read already ran twice '
-            + 'in this Run. Use the existing facts or change the query or target.',
-          completedAt: now,
-          synthetic: true,
-        };
-      }
-      let progress: DurableProgressRound | undefined;
-      if (checkpoint.response.toolCalls.every((call) => checkpoint.toolResults[call.id])) {
-        run.phase = 'ready_for_model';
-        run.round = round + 1;
-        progress = recordDurableRoundProgress(run, checkpoint, now);
-        applyProgressStop(run, now);
-      }
-      return {
-        logicalStepId: `duplicate-reads:${round}`,
-        eventRound: round,
-        callIds,
-        ...(progress ? { progress: progressPayload(run, progress) } : {}),
-      };
-    });
+    return this.mutate(
+      claim,
+      'DUPLICATE_READS_SUPPRESSED',
+      (run, now) => suppressDuplicateReadCheckpoints(run, now, round),
+    );
   }
 
   async prepareAction(
@@ -1013,155 +877,11 @@ export class SqliteRunStore implements RunStore {
     callId: string,
     result: CommitToolResultInput,
   ): Promise<DurableRun> {
-    return this.mutate(claim, (run) => {
-      const action = actionForTool(run, round, callId);
-      return action?.authorization?.mode === 'human'
-        && action.authorization.status === 'rejected'
-        ? 'ACTION_REJECTED'
-        : 'TOOL_COMPLETED';
-    }, (run, now) => {
-      const checkpoint = activeModelRound(run, round);
-      const calls = checkpoint.response.toolCalls;
-      if (!calls.some((call) => call.id === callId)) {
-        throw transitionError(run, `tool call ${callId} does not belong to round ${round}`);
-      }
-      if (
-        checkpoint.plan
-        && (
-          checkpoint.plan.kind !== 'actions'
-          || !checkpoint.plan.actions.some((action) => action.callId === callId)
-        )
-      ) {
-        throw transitionError(run, `tool call ${callId} cannot complete outside an action plan`);
-      }
-      if (checkpoint.toolResults[callId]) {
-        throw transitionError(run, `tool call ${callId} is already completed`);
-      }
-      applyRunBudgetCharge(run, result.budgetCharge ?? {});
-      const action = actionForTool(run, round, callId);
-      if (action && !result.action) {
-        throw transitionError(run, `action ${action.id} requires an explicit result`);
-      }
-      if (!action && result.action) {
-        throw transitionError(run, `tool call ${callId} has no prepared action`);
-      }
-      if (action && result.action) {
-        if (result.action.actionId !== action.id) {
-          throw transitionError(run, `action result ${result.action.actionId} does not match ${action.id}`);
-        }
-        if (!canResolveAction(action.status, result.action.status)) {
-          throw transitionError(
-            run,
-            `action ${action.id} cannot move from ${action.status} to ${result.action.status}`,
-          );
-        }
-        const wasAwaitingApproval = action.status === 'awaiting_approval';
-        action.status = result.action.status;
-        if (
-          wasAwaitingApproval
-          && result.action.status === 'cancelled'
-          && action.authorization?.mode === 'human'
-        ) {
-          action.authorization.status = 'rejected';
-          action.authorization.decidedAt = now;
-          if (
-            run.wait?.kind === 'approval'
-            && run.wait.actionId === action.id
-            && run.wait.requestId === action.authorization.requestId
-          ) delete run.wait;
-        }
-        action.auditRecorded = result.action.auditRecorded;
-        action.resolutionSummary = result.action.summary;
-        action.updatedAt = now;
-      }
-      const planned = checkpoint.plan?.kind === 'actions'
-        ? checkpoint.plan.actions.find((candidate) => candidate.callId === callId)
-        : undefined;
-      let taskEvidence: DurableTaskEvidence | undefined;
-      let content = result.content;
-      if (result.taskEvidence) {
-        const problem = taskEvidenceInputProblem(
-          run,
-          round,
-          callId,
-          planned,
-          action,
-          result,
-        );
-        if (problem) throw transitionError(run, `cannot commit task evidence: ${problem}`);
-        const id = durableTaskEvidenceId(run.id, round, callId);
-        taskEvidence = {
-          id,
-          kind: result.taskEvidence.kind,
-          round,
-          toolCallId: callId,
-          observedAt: now,
-          observationDigest: durableFactDigest(normalizeProgressFact(result.content)),
-          urlDigest: result.taskEvidence.urlDigest,
-          structureDigest: result.taskEvidence.structureDigest,
-          ...(result.taskEvidence.kind === 'browser_observation'
-            ? { command: [...result.taskEvidence.command] }
-            : { actionId: result.taskEvidence.actionId }),
-        };
-        content = `${content}\n\n${taskEvidenceMarker(id)}`;
-      }
-      checkpoint.toolResults[callId] = {
-        content,
-        completedAt: now,
-        ...(result.evidencePack ? { evidencePack: result.evidencePack } : {}),
-        ...(taskEvidence ? { taskEvidence } : {}),
-        ...(result.synthetic ? { synthetic: true } : {}),
-      };
-      run.trajectory = cloneTrajectory(result.trajectory);
-      let roundClosed = false;
-
-      if (result.action?.status === 'recovery_required') {
-        completeSiblingCalls(
-          checkpoint,
-          now,
-          'This tool call was not executed because an earlier write requires recovery.',
-        );
-        const actionIds = pendingSideEffectActionIds(run);
-        if (actionIds.length === 0) {
-          throw transitionError(run, 'recovery-required result has no pending side-effect Action');
-        }
-        run.phase = 'projecting_session';
-        run.pendingTerminal = {
-          resolution: {
-            kind: 'outcome_unknown',
-            code: 'unreconciled_side_effect',
-            summary: result.action.summary,
-            actionIds: actionIds as [string, ...string[]],
-          },
-        };
-        roundClosed = true;
-      } else if (calls.every((call) => checkpoint.toolResults[call.id])) {
-        run.phase = 'ready_for_model';
-        run.round = round + 1;
-        roundClosed = true;
-      }
-      const progress = roundClosed
-        ? recordDurableRoundProgress(run, checkpoint, now)
-        : undefined;
-      if (progress && run.phase === 'ready_for_model') applyProgressStop(run, now);
-
-      return {
-        logicalStepId: `tool:${round}:${callId}`,
-        eventRound: round,
-        callId,
-        ...(result.action
-          ? {
-              actionId: result.action.actionId,
-              actionStatus: result.action.status,
-            }
-          : {}),
-        ...(progress ? { progress: progressPayload(run, progress) } : {}),
-        ...(result.budgetCharge
-          ? { budgetCharge: result.budgetCharge, budgetUsage: run.budget.usage }
-          : {}),
-        result: checkpoint.toolResults[callId],
-      };
-    });
+    return this.mutate(
+      claim,
+      (run) => toolCheckpointEventType(run, round, callId),
+      (run, now) => commitToolCheckpoint(run, now, { round, callId, result }),
+    );
   }
 
   async prepareTerminal(
@@ -1416,166 +1136,6 @@ export class SqliteRunStore implements RunStore {
       );
     }
   }
-}
-
-function cloneTrajectory(
-  trajectory: CommitToolResultInput['trajectory'],
-): CommitToolResultInput['trajectory'] {
-  return JSON.parse(JSON.stringify(trajectory)) as CommitToolResultInput['trajectory'];
-}
-
-function activeModelRound(run: DurableRun, round: number): DurableModelRound {
-  if (run.completion?.status === 'checking') {
-    throw transitionError(run, `completion ${run.completion.id} must resolve before tool dispatch`);
-  }
-  return dispatchModelRound(run, round);
-}
-
-/** 返回处于工具分发 phase 的模型 checkpoint；completion resolver 是唯一允许的子游标调用方。 */
-function dispatchModelRound(run: DurableRun, round: number): DurableModelRound {
-  if (run.phase !== 'dispatching_tools' || run.round !== round) {
-    throw transitionError(run, `round ${round} is not dispatching tools`);
-  }
-  const checkpoint = run.rounds.find((candidate) => candidate.round === round);
-  if (!checkpoint) throw transitionError(run, `round ${round} has no model checkpoint`);
-  return checkpoint;
-}
-
-function actionForTool(
-  run: DurableRun,
-  round: number,
-  toolCallId: string,
-): DurableAction | undefined {
-  return Object.values(run.actions).find(
-    (action) => action.round === round && action.toolCallId === toolCallId,
-  );
-}
-
-function hasToolResult(run: DurableRun, action: DurableAction): boolean {
-  return Boolean(
-    run.rounds.find((round) => round.round === action.round)?.toolResults[action.toolCallId],
-  );
-}
-
-function canResolveAction(
-  from: DurableActionStatus,
-  to: Extract<DurableActionStatus, 'verified' | 'failed' | 'cancelled' | 'recovery_required'>,
-): boolean {
-  if (from === 'intent_committed') return to === 'cancelled' || to === 'recovery_required';
-  if (from === 'awaiting_approval' || from === 'authorized') {
-    return to === 'cancelled' || to === 'recovery_required';
-  }
-  return (from === 'dispatching' || from === 'unknown') && isResolvedAction(to);
-}
-
-function isResolvedAction(status: DurableActionStatus): boolean {
-  return status === 'verified'
-    || status === 'failed'
-    || status === 'cancelled'
-    || status === 'recovery_required';
-}
-
-function completeSiblingCalls(
-  checkpoint: DurableModelRound,
-  now: string,
-  content: string,
-): void {
-  for (const call of checkpoint.response.toolCalls) {
-    if (checkpoint.toolResults[call.id]) continue;
-    checkpoint.toolResults[call.id] = {
-      content,
-      completedAt: now,
-      synthetic: true,
-    };
-  }
-}
-
-function rejectedPlanToolResult(
-  plan: Extract<DurableActionPlan, { kind: 'rejected' }>,
-): string {
-  return `PLAN_REJECTED (${plan.code}): ${plan.message} `
-    + 'No tool call in this model response was executed. Submit one corrected plan.';
-}
-
-function toolStepKey(round: number, callId: string): string {
-  return `${round}:${callId}`;
-}
-
-function transitionError(run: DurableRun, message: string): RunCheckpointError {
-  return new RunCheckpointError(
-    `Run ${run.id} ${message} from ${run.lifecycle}/${run.phase} at round ${run.round}.`,
-  );
-}
-
-function progressPayload(run: DurableRun, round: DurableProgressRound): Record<string, unknown> {
-  return {
-    observedFactDigests: [...round.observedFactDigests],
-    novelFactDigests: [...round.novelFactDigests],
-    attemptDigest: round.attemptDigest,
-    frontierDigest: round.frontierDigest,
-    consecutiveNoProgressRounds: run.progress.consecutiveNoProgressRounds,
-    ...(run.progress.terminal ? { terminal: { ...run.progress.terminal } } : {}),
-  };
-}
-
-function applyProgressStop(run: DurableRun, detectedAt: string): void {
-  const stop = durableProgressStop(run.progress);
-  if (!stop) return;
-  run.progress.terminal = {
-    reason: stop.reason,
-    round: stop.round,
-    detectedAt,
-  };
-  run.phase = 'projecting_session';
-  run.pendingTerminal = {
-    resolution: {
-      kind: 'failed',
-      code: stop.reason,
-      summary: stop.summary,
-    },
-  };
-}
-
-function taskEvidenceInputProblem(
-  run: DurableRun,
-  round: number,
-  callId: string,
-  planned: DurablePlannedAction | undefined,
-  action: DurableAction | undefined,
-  result: CommitToolResultInput,
-): string | undefined {
-  const evidence = result.taskEvidence;
-  if (!evidence) return undefined;
-  if (result.synthetic) return 'synthetic tool results cannot be evidence';
-  if (!planned) return 'the tool call has no executable normalized action';
-  if (
-    !isDurableFactDigest(evidence.urlDigest)
-    || !isDurableFactDigest(evidence.structureDigest)
-    || !normalizeProgressFact(result.content)
-  ) return 'the evidence has no valid external observation digest';
-
-  if (evidence.kind === 'browser_observation') {
-    if (
-      action
-      || result.action
-      || planned.invocation.kind !== 'browser'
-      || !isTaskEvidenceBrowserCommand(evidence.command)
-      || !sameOrderedStrings(evidence.command, planned.invocation.command)
-    ) return 'browser evidence is not bound to the persisted read invocation';
-    return undefined;
-  }
-
-  const expectedId = durableActionId(run.id, round, callId);
-  if (
-    !action
-    || action.id !== expectedId
-    || evidence.actionId !== expectedId
-    || result.action?.status !== 'verified'
-    || result.action.auditRecorded !== true
-    || action.status !== 'verified'
-    || action.auditRecorded !== true
-  ) return 'Action evidence is not bound to a verified and audited durable Action';
-  return undefined;
 }
 
 
