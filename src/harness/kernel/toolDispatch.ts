@@ -52,6 +52,7 @@ type ToolLifecycle = {
     intent: WriteRecoveryIntent,
   ): Promise<PreparedWriteAction>;
   actionAuthorized(actionId: string, requestId: string): Promise<ApprovalReference>;
+  actionApprovalSettled(): void;
   actionDispatching(actionId: string): Promise<void>;
   completed(
     action: DurablePlannedAction,
@@ -247,6 +248,7 @@ export class ToolDispatcher {
             preparedAction.requestId,
           );
         },
+        approvalSettled: () => this.deps.lifecycle.actionApprovalSettled(),
         dispatchStarted: async () => {
           if (preparedAction?.kind !== 'prepared') {
             throw new Error('A browser write entered dispatch without a durable action.');

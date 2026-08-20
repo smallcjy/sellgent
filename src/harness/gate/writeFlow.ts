@@ -89,6 +89,8 @@ export type PreparedWriteAction =
 export type WriteLifecycle = {
   intentPrepared(intent: WriteRecoveryIntent): Promise<PreparedWriteAction>;
   approvalGranted(): Promise<ApprovalReference>;
+  /** 仅划定人工等待结束；不签发 authority，也不表达审批结论。 */
+  approvalSettled(): void;
   dispatchStarted(): Promise<void>;
 };
 
@@ -260,13 +262,18 @@ export async function requestWrite(
   if (decision.ask) {
     approvalMode = 'human';
     deps.onBeforeAsk();
-    const result = await askConfirmation(
-      preparedAction?.kind === 'prepared' && preparedAction.requestId
-        ? { ...intent, requestId: preparedAction.requestId }
-        : intent,
-      deps.ask,
-      decision.strength,
-    );
+    let result: Awaited<ReturnType<typeof askConfirmation>>;
+    try {
+      result = await askConfirmation(
+        preparedAction?.kind === 'prepared' && preparedAction.requestId
+          ? { ...intent, requestId: preparedAction.requestId }
+          : intent,
+        deps.ask,
+        decision.strength,
+      );
+    } finally {
+      lifecycle?.approvalSettled();
+    }
     if (result.decision !== 'approved') {
       if (result.correction) deps.onCorrection(result.correction, cardSummary(intent));
       const correction = result.correction ? ` The user typed: "${result.correction}"` : '';

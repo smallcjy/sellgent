@@ -10,6 +10,10 @@ export type DurableBlockedCode =
 export type DurableFailureCode =
   | 'max_rounds'
   | 'context_budget'
+  | 'active_time_budget'
+  | 'provider_token_budget'
+  | 'provider_usage_unavailable'
+  | 'money_budget'
   | 'browser_command_interrupted'
   | 'no_progress'
   | 'livelock'

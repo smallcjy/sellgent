@@ -350,6 +350,7 @@ export class OpenAiClient implements LlmClient {
             tools,
             tool_choice: 'auto',
             stream: true,
+            stream_options: { include_usage: true },
           },
           { timeout: this.opts.timeoutMs, signal: opts?.signal },
         );

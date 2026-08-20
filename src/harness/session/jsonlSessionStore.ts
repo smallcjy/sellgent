@@ -39,8 +39,10 @@ import {
 import { isKernelOutcomeUnknownResolution } from '../durable/runResolution.js';
 import {
   durableActionId,
+  exhaustedRunBudget,
   pendingSideEffectActionIds,
   durableUserInputRequestId,
+  RunBudgetExceededError,
   RunCheckpointError,
   type CommitToolResultInput,
   type CreateRunInput,
@@ -49,6 +51,7 @@ import {
   type DurableActionStatus,
   type DurableModelRound,
   type DurableRun,
+  type DurableRunBudgetLimits,
   type DurableRunMeta,
   type DurableRunResolution,
   type DurableToolResult,
@@ -56,6 +59,7 @@ import {
   type KernelTerminalResolution,
   type PrepareActionInput,
   type RejectActionInput,
+  type RunBudgetCharge,
   type RunCapabilityBinding,
   type RunClaim,
   type RunStore,
@@ -400,10 +404,16 @@ export class SqliteRunStore implements RunStore {
       actions: {},
       trajectory: { steps: [], writes: 0, knowledgeUsed: [] },
       progress: emptyDurableProgress(),
+      budget: {
+        limits: cloneBudgetLimits(input.budget),
+        usage: emptyBudgetUsage(),
+      },
       lastEventSeq: 1,
       createdAt: now,
       updatedAt: now,
     };
+    const budgetProblem = durableRunBudgetProblem(run);
+    if (budgetProblem) throw new RunCheckpointError(`Invalid Run budget: ${budgetProblem}.`);
 
     this.transaction(() => {
       this.db.prepare(
@@ -429,6 +439,7 @@ export class SqliteRunStore implements RunStore {
         templateContext: run.templateContext ?? null,
         maxRounds: run.maxRounds,
         modelId: run.modelId,
+        budgetLimits: run.budget.limits,
       });
     });
     logCheckpoint(run, 'RUN_CREATED', {});
@@ -554,8 +565,16 @@ export class SqliteRunStore implements RunStore {
     });
   }
 
+  async chargeBudget(claim: RunClaim, charge: RunBudgetCharge): Promise<DurableRun> {
+    return this.mutate(claim, 'RUN_BUDGET_CHARGED', (run) => {
+      applyBudgetCharge(run, charge);
+      return { charge, usage: run.budget.usage };
+    });
+  }
+
   async markModelStarted(claim: RunClaim, round: number): Promise<DurableRun> {
     return this.mutate(claim, 'MODEL_STARTED', (run) => {
+      assertBudgetAvailable(run);
       if (
         run.round !== round
         || (run.phase !== 'ready_for_model' && run.phase !== 'model_in_flight')
@@ -576,6 +595,7 @@ export class SqliteRunStore implements RunStore {
     toolsetDigest: string,
     capabilityBindings: RunCapabilityBinding[],
     plan: DurableActionPlan,
+    budgetCharge: RunBudgetCharge,
   ): Promise<DurableRun> {
     return this.mutate(
       claim,
@@ -596,6 +616,7 @@ export class SqliteRunStore implements RunStore {
         if (planProblem) {
           throw transitionError(run, `cannot commit normalized plan: ${planProblem}`);
         }
+        applyBudgetCharge(run, budgetCharge);
         const checkpoint: DurableModelRound = {
           round,
           response,
@@ -655,6 +676,8 @@ export class SqliteRunStore implements RunStore {
           plan,
           completion: run.completion ?? null,
           ...(progress ? { progress: progressPayload(run, progress) } : {}),
+          budgetCharge,
+          budgetUsage: run.budget.usage,
         };
       },
     );
@@ -706,6 +729,7 @@ export class SqliteRunStore implements RunStore {
     callId: string,
   ): Promise<DurableRun> {
     return this.mutate(claim, 'TOOL_STARTED', (run) => {
+      assertBudgetAvailable(run);
       const checkpoint = activeModelRound(run, round);
       const call = checkpoint.response.toolCalls.find((candidate) => candidate.id === callId);
       if (!call) {
@@ -1155,6 +1179,7 @@ export class SqliteRunStore implements RunStore {
     actionId: string,
   ): Promise<DurableRun> {
     return this.mutate(claim, 'ACTION_DISPATCH_STARTED', (run, now) => {
+      assertBudgetAvailable(run);
       const action = run.actions[actionId];
       if (!action || action.status !== 'authorized') {
         throw transitionError(run, `action ${actionId} cannot start dispatch`);
@@ -1225,6 +1250,7 @@ export class SqliteRunStore implements RunStore {
       if (checkpoint.toolResults[callId]) {
         throw transitionError(run, `tool call ${callId} is already completed`);
       }
+      applyBudgetCharge(run, result.budgetCharge ?? {});
       const action = actionForTool(run, round, callId);
       if (action && !result.action) {
         throw transitionError(run, `action ${action.id} requires an explicit result`);
@@ -1343,6 +1369,9 @@ export class SqliteRunStore implements RunStore {
             }
           : {}),
         ...(progress ? { progress: progressPayload(run, progress) } : {}),
+        ...(result.budgetCharge
+          ? { budgetCharge: result.budgetCharge, budgetUsage: run.budget.usage }
+          : {}),
         result: checkpoint.toolResults[callId],
       };
     });
@@ -1584,6 +1613,72 @@ function isModelMessage(value: unknown): value is ChatCompletionMessageParam {
   );
 }
 
+function emptyBudgetUsage(): DurableRun['budget']['usage'] {
+  return {
+    activeTimeMs: 0,
+    inputTokens: 0,
+    outputTokens: 0,
+    providerTokens: 0,
+    moneyMicrosUsd: 0,
+    unmeteredModelCalls: 0,
+  };
+}
+
+function cloneBudgetLimits(limits: DurableRunBudgetLimits): DurableRunBudgetLimits {
+  return JSON.parse(JSON.stringify(limits)) as DurableRunBudgetLimits;
+}
+
+function applyBudgetCharge(run: DurableRun, charge: RunBudgetCharge): void {
+  const activeTimeMs = charge.activeTimeMs ?? 0;
+  if (!Number.isSafeInteger(activeTimeMs) || activeTimeMs < 0) {
+    throw transitionError(run, 'budget charge has invalid active time');
+  }
+  const nextActiveTimeMs = run.budget.usage.activeTimeMs + activeTimeMs;
+  if (!Number.isSafeInteger(nextActiveTimeMs)) {
+    throw transitionError(run, 'active-time usage overflowed its durable counter');
+  }
+  run.budget.usage.activeTimeMs = nextActiveTimeMs;
+  if (charge.providerUsage === null) {
+    run.budget.usage.unmeteredModelCalls++;
+    return;
+  }
+  const usage = charge.providerUsage;
+  if (!usage) return;
+  if (
+    !Number.isSafeInteger(usage.inputTokens)
+    || usage.inputTokens < 0
+    || !Number.isSafeInteger(usage.outputTokens)
+    || usage.outputTokens < 0
+    || !Number.isSafeInteger(usage.totalTokens)
+    || usage.inputTokens > usage.totalTokens - usage.outputTokens
+  ) throw transitionError(run, 'provider returned invalid token usage');
+  const inputTokens = run.budget.usage.inputTokens + usage.inputTokens;
+  const outputTokens = run.budget.usage.outputTokens + usage.outputTokens;
+  const providerTokens = run.budget.usage.providerTokens + usage.totalTokens;
+  if (![inputTokens, outputTokens, providerTokens].every(Number.isSafeInteger)) {
+    throw transitionError(run, 'provider-token usage overflowed its durable counter');
+  }
+  run.budget.usage.inputTokens = inputTokens;
+  run.budget.usage.outputTokens = outputTokens;
+  run.budget.usage.providerTokens = providerTokens;
+  const pricing = run.budget.limits.pricing;
+  if (pricing) {
+    const moneyMicrosUsd = run.budget.usage.moneyMicrosUsd + (
+      usage.inputTokens * pricing.inputUsdPerMillionTokens
+      + usage.outputTokens * pricing.outputUsdPerMillionTokens
+    );
+    if (!Number.isFinite(moneyMicrosUsd)) {
+      throw transitionError(run, 'money usage overflowed its durable counter');
+    }
+    run.budget.usage.moneyMicrosUsd = moneyMicrosUsd;
+  }
+}
+
+function assertBudgetAvailable(run: DurableRun): void {
+  const exhausted = exhaustedRunBudget(run);
+  if (exhausted) throw new RunBudgetExceededError(exhausted.code, exhausted.summary);
+}
+
 function parseRun(value: unknown): DurableRun {
   if (typeof value !== 'string') throw new RunCheckpointError('Run state row is missing JSON.');
   let parsed: unknown;
@@ -1622,6 +1717,15 @@ function parseRun(value: unknown): DurableRun {
   }
   if (!run.progress || typeof run.progress !== 'object' || Array.isArray(run.progress)) {
     run.progress = emptyDurableProgress();
+  }
+  if (!run.budget || typeof run.budget !== 'object' || Array.isArray(run.budget)) {
+    run.budget = {
+      limits: { activeTimeMs: 10 * 60 * 1000, providerTokens: 320_000 },
+      usage: emptyBudgetUsage(),
+    };
+    for (const checkpoint of run.rounds) {
+      applyBudgetCharge(run, { providerUsage: checkpoint.response.usage ?? null });
+    }
   }
   // Schema-1 Actions created before intentDigest derive the same non-sensitive
   // binding on read, so active Runs remain resumable without rewriting history.
@@ -2013,6 +2117,8 @@ function durableResolution(resolution: KernelTerminalResolution): DurableRunReso
 }
 
 function durableRunStateProblem(run: DurableRun): string | undefined {
+  const budgetProblem = durableRunBudgetProblem(run);
+  if (budgetProblem) return `budget ${budgetProblem}`;
   const completionProblem = durableCompletionStateProblem(run);
   if (completionProblem) return `completion ${completionProblem}`;
   const pendingProblem = run.pendingTerminal
@@ -2057,6 +2163,41 @@ function durableRunStateProblem(run: DurableRun): string | undefined {
   return uncoveredAction
     ? `OUTCOME_UNKNOWN omits pending side-effect Action ${uncoveredAction}`
     : undefined;
+}
+
+function durableRunBudgetProblem(run: DurableRun): string | undefined {
+  const budget = run.budget;
+  if (!budget || typeof budget !== 'object') return 'is missing';
+  const { limits, usage } = budget;
+  if (
+    !Number.isSafeInteger(limits.activeTimeMs)
+    || limits.activeTimeMs <= 0
+    || !Number.isSafeInteger(limits.providerTokens)
+    || limits.providerTokens <= 0
+  ) return 'limits must be positive integers';
+  if ((limits.moneyMicrosUsd === undefined) !== (limits.pricing === undefined)) {
+    return 'money limit and explicit pricing must be configured together';
+  }
+  if (
+    limits.moneyMicrosUsd !== undefined
+    && (!Number.isFinite(limits.moneyMicrosUsd) || limits.moneyMicrosUsd <= 0)
+  ) return 'money limit must be positive';
+  if (
+    limits.pricing
+    && (
+      !Number.isFinite(limits.pricing.inputUsdPerMillionTokens)
+      || limits.pricing.inputUsdPerMillionTokens < 0
+      || !Number.isFinite(limits.pricing.outputUsdPerMillionTokens)
+      || limits.pricing.outputUsdPerMillionTokens < 0
+    )
+  ) return 'pricing must be explicit non-negative numbers';
+  for (const [name, value] of Object.entries(usage)) {
+    if (!Number.isFinite(value) || value < 0) return `usage ${name} must be non-negative`;
+    if (name !== 'moneyMicrosUsd' && !Number.isSafeInteger(value)) {
+      return `usage ${name} must be an integer`;
+    }
+  }
+  return undefined;
 }
 
 function durableCompletionStateProblem(run: DurableRun): string | undefined {
@@ -2203,6 +2344,10 @@ function isBlockedCode(value: unknown): boolean {
 function isFailureCode(value: unknown): boolean {
   return value === 'max_rounds'
     || value === 'context_budget'
+    || value === 'active_time_budget'
+    || value === 'provider_token_budget'
+    || value === 'provider_usage_unavailable'
+    || value === 'money_budget'
     || value === 'browser_command_interrupted'
     || value === 'no_progress'
     || value === 'livelock'

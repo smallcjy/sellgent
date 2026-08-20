@@ -47,6 +47,8 @@ export interface Config {
   /** 会话状态 / 上下文管理参数。 */
   session: SessionConfig;
   maxRounds: number;
+  /** 每个 Run 创建时冻结的任务级时间、provider token 与可选费用限额。 */
+  runBudget: RunBudgetConfig;
   logFile: string;
   /** 跨会话 Memory、模板和知识文档的根目录。 */
   memoryDir: string;
@@ -78,6 +80,17 @@ export interface Config {
     chromePath?: string;
     startupTimeoutMs?: number;
     cleanupTimeoutMs?: number;
+  };
+}
+
+export interface RunBudgetConfig {
+  /** 只累计进程实际工作的毫秒数；人工等待与进程停机不计入。 */
+  activeTimeMs: number;
+  providerTokens: number;
+  money?: {
+    limitUsd: number;
+    inputUsdPerMillionTokens: number;
+    outputUsdPerMillionTokens: number;
   };
 }
 
@@ -184,6 +197,48 @@ function requiredPositiveInteger(name: string): number {
     throw new Error(`Environment variable ${name} must be a positive integer.`);
   }
   return value;
+}
+
+function positiveIntegerEnv(name: string, fallback: number): number {
+  const raw = process.env[name];
+  if (raw == null || raw.trim() === '') return fallback;
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value) || value <= 0) {
+    throw new Error(`Environment variable ${name} must be a positive integer.`);
+  }
+  return value;
+}
+
+function requiredNonNegativeNumber(name: string): number {
+  const value = Number(required(name));
+  if (!Number.isFinite(value) || value < 0) {
+    throw new Error(`Environment variable ${name} must be a non-negative number.`);
+  }
+  return value;
+}
+
+function loadRunBudgetConfig(): RunBudgetConfig {
+  const activeTimeMs = positiveIntegerEnv('RUN_ACTIVE_TIME_BUDGET_MS', 10 * 60 * 1000);
+  const providerTokens = positiveIntegerEnv('RUN_PROVIDER_TOKEN_BUDGET', 320_000);
+  const moneyRaw = process.env.RUN_MONEY_BUDGET_USD;
+  if (moneyRaw == null || moneyRaw.trim() === '') return { activeTimeMs, providerTokens };
+  const limitUsd = Number(moneyRaw);
+  if (!Number.isFinite(limitUsd) || limitUsd <= 0 || !Number.isFinite(limitUsd * 1_000_000)) {
+    throw new Error('Environment variable RUN_MONEY_BUDGET_USD must be a positive number.');
+  }
+  return {
+    activeTimeMs,
+    providerTokens,
+    money: {
+      limitUsd,
+      inputUsdPerMillionTokens: requiredNonNegativeNumber(
+        'LLM_INPUT_PRICE_USD_PER_MILLION_TOKENS',
+      ),
+      outputUsdPerMillionTokens: requiredNonNegativeNumber(
+        'LLM_OUTPUT_PRICE_USD_PER_MILLION_TOKENS',
+      ),
+    },
+  };
 }
 
 /** 启用 embedding 时严格校验向量空间契约；关闭时不要求任何关联凭证。 */
@@ -305,6 +360,7 @@ export function loadConfig(): Config {
         process.env.INPUT_HISTORY_FILE ?? join(getBaseDir(), 'sessions', '.input_history'),
     },
     maxRounds: numberEnv('MAX_ROUNDS', 10),
+    runBudget: loadRunBudgetConfig(),
     logFile: process.env.LOG_FILE ?? join(getBaseDir(), 'logs', 'operations.jsonl'),
     memoryDir,
     memoryFile: process.env.MEMORY_FILE ?? join(memoryDir, 'memories.jsonl'),

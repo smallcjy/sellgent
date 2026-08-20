@@ -1,5 +1,5 @@
 import type { ChatCompletionMessageParam } from 'openai/resources/chat/completions';
-import type { LlmResponse } from '../../runtime/llm/types.js';
+import type { LlmResponse, ProviderUsage } from '../../runtime/llm/types.js';
 import type { DurableEffectContract } from '../durable/effectContract.js';
 import type { DurableActionPlan } from '../durable/actionPlan.js';
 import type { EvidencePack } from '../memory/retrieval/evidencePack.js';
@@ -18,6 +18,7 @@ import type {
 import type { CompletionPermit } from '../durable/completionGate.js';
 import type { DurableProgressState } from '../durable/progressState.js';
 import type {
+  DurableFailureCode,
   DurableRunResolution,
   KernelTerminalResolution,
 } from '../durable/runResolution.js';
@@ -199,6 +200,36 @@ export type DurableTrajectory = {
   knowledgeUsed: string[];
 };
 
+/** Run 创建时冻结的资源上限与可选显式价格。 */
+export type DurableRunBudgetLimits = {
+  activeTimeMs: number;
+  providerTokens: number;
+  moneyMicrosUsd?: number;
+  pricing?: {
+    inputUsdPerMillionTokens: number;
+    outputUsdPerMillionTokens: number;
+  };
+};
+
+/** 只由已提交 checkpoint 累加的资源账本。 */
+export type DurableRunBudget = {
+  limits: DurableRunBudgetLimits;
+  usage: {
+    activeTimeMs: number;
+    inputTokens: number;
+    outputTokens: number;
+    providerTokens: number;
+    moneyMicrosUsd: number;
+    unmeteredModelCalls: number;
+  };
+};
+
+/** 单个 checkpoint 原子记入 Run 的新增消耗。 */
+export type RunBudgetCharge = {
+  activeTimeMs?: number;
+  providerUsage?: ProviderUsage | null;
+};
+
 /** Durable Action 在 dispatch、恢复和终态对账之间的显式生命周期。 */
 export type DurableActionStatus =
   | 'intent_committed'
@@ -355,6 +386,7 @@ export type PendingRunTerminal = {
  * @property actions - 按稳定 action ID 索引的浏览器写生命周期。
  * @property trajectory - route 和归因所需的最小执行轨迹。
  * @property progress - 仅由外部事实摘要组成的 bounded durable 进展账本。
+ * @property budget - 创建时冻结的限额与逐 checkpoint 累加的实际消耗。
  * @property recoveryObservation - 最近一次恢复时重新读取的实时页面。
  * @property completion - 正在检查或已经决议的任务终止候选。
  * @property pendingTerminal - 等待幂等 Session 投影的 terminal 事实。
@@ -382,6 +414,7 @@ export type DurableRun = {
   wait?: DurableRunWait;
   trajectory: DurableTrajectory;
   progress: DurableProgressState;
+  budget: DurableRunBudget;
   recoveryObservation?: { url: string; snapshot: string };
   completion?: DurableCompletionState;
   pendingTerminal?: PendingRunTerminal;
@@ -418,6 +451,7 @@ export type CreateRunInput = {
   templateContext?: { name: string; data: string };
   maxRounds: number;
   modelId: string;
+  budget: DurableRunBudgetLimits;
 };
 
 /**
@@ -465,6 +499,7 @@ export type CommitToolResultInput = {
   taskEvidence?: TaskEvidenceInput;
   synthetic?: boolean;
   action?: CommitActionResult;
+  budgetCharge?: RunBudgetCharge;
 };
 
 /** human rejection 与 tool result 在一个事务中提交所需的数据。 */
@@ -497,6 +532,7 @@ export type RunStore = {
     claim: RunClaim,
     observation: { url: string; snapshot: string },
   ): Promise<DurableRun>;
+  chargeBudget(claim: RunClaim, charge: RunBudgetCharge): Promise<DurableRun>;
   markModelStarted(claim: RunClaim, round: number): Promise<DurableRun>;
   commitModel(
     claim: RunClaim,
@@ -505,6 +541,7 @@ export type RunStore = {
     toolsetDigest: string,
     capabilityBindings: RunCapabilityBinding[],
     plan: DurableActionPlan,
+    budgetCharge: RunBudgetCharge,
   ): Promise<DurableRun>;
   suppressDuplicateReads(claim: RunClaim, round: number): Promise<DurableRun>;
   markToolStarted(
@@ -562,6 +599,52 @@ export class RunCheckpointError extends Error {
     super(message);
     this.name = 'RunCheckpointError';
   }
+}
+
+/** RunStore 在外部调用 checkpoint 前发现冻结预算已经耗尽。 */
+export class RunBudgetExceededError extends RunCheckpointError {
+  constructor(
+    readonly code: DurableFailureCode,
+    readonly summary: string,
+  ) {
+    super(summary);
+    this.name = 'RunBudgetExceededError';
+  }
+}
+
+/** 下一次普通模型/工具调用前必须执行的稳定预算终止判定。 */
+export function exhaustedRunBudget(run: DurableRun):
+  | { code: DurableFailureCode; summary: string }
+  | undefined {
+  const { limits, usage } = run.budget;
+  if (usage.unmeteredModelCalls > 0) {
+    return {
+      code: 'provider_usage_unavailable',
+      summary: 'The provider omitted token usage, so the hard provider-token budget cannot be enforced.',
+    };
+  }
+  if (usage.activeTimeMs >= limits.activeTimeMs) {
+    return {
+      code: 'active_time_budget',
+      summary: `The run used its ${limits.activeTimeMs} ms active-time budget.`,
+    };
+  }
+  if (usage.providerTokens >= limits.providerTokens) {
+    return {
+      code: 'provider_token_budget',
+      summary: `The run used its ${limits.providerTokens} provider-token budget.`,
+    };
+  }
+  if (
+    limits.moneyMicrosUsd !== undefined
+    && usage.moneyMicrosUsd >= limits.moneyMicrosUsd
+  ) {
+    return {
+      code: 'money_budget',
+      summary: `The run used its $${(limits.moneyMicrosUsd / 1_000_000).toFixed(6)} money budget.`,
+    };
+  }
+  return undefined;
 }
 
 /**

@@ -3,7 +3,7 @@ import type {
   ChatCompletionMessageParam,
   ChatCompletionMessageToolCall,
 } from 'openai/resources/chat/completions';
-import type { LlmResponse, ToolCall } from './types.js';
+import type { LlmResponse, ProviderUsage, ToolCall } from './types.js';
 
 /** 累积中的单个 tool_call 分片状态。 */
 interface ToolCallAcc {
@@ -29,8 +29,16 @@ export async function consumeStream(
 ): Promise<LlmResponse> {
   let text = '';
   const toolAcc = new Map<number, ToolCallAcc>();
+  let usage: ProviderUsage | null = null;
 
   for await (const chunk of stream) {
+    if (chunk.usage) {
+      usage = {
+        inputTokens: chunk.usage.prompt_tokens,
+        outputTokens: chunk.usage.completion_tokens,
+        totalTokens: chunk.usage.total_tokens,
+      };
+    }
     const delta = chunk.choices[0]?.delta;
     if (!delta) continue;
 
@@ -64,6 +72,7 @@ export async function consumeStream(
     text: text || null,
     toolCalls,
     raw: assembleRawMessage(text, accepted),
+    usage,
   };
 }
 

@@ -195,6 +195,19 @@ async function main(): Promise<void> {
     log: new OperationLog(config.logFile),
     ui,
     maxRounds: config.maxRounds,
+    runBudget: {
+      activeTimeMs: config.runBudget.activeTimeMs,
+      providerTokens: config.runBudget.providerTokens,
+      ...(config.runBudget.money
+        ? {
+            moneyMicrosUsd: config.runBudget.money.limitUsd * 1_000_000,
+            pricing: {
+              inputUsdPerMillionTokens: config.runBudget.money.inputUsdPerMillionTokens,
+              outputUsdPerMillionTokens: config.runBudget.money.outputUsdPerMillionTokens,
+            },
+          }
+        : {}),
+    },
     budget: contextBudget(config.session),
     minKeepTurns: config.session.minKeepTurns,
     charsPerToken: config.session.charsPerToken,

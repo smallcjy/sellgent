@@ -11,12 +11,15 @@ import {
 } from '../durable/effectContract.js';
 import {
   durableActionId,
+  exhaustedRunBudget,
   pendingSideEffectActionIds,
+  RunBudgetExceededError,
   RunCheckpointError,
   type DurableAction,
   type DurableActionInterruptionReason,
   type DurableModelRound,
   type DurableRun,
+  type DurableRunBudgetLimits,
   type DurableFailureCode,
   type DurableRunResolution,
   type KernelTerminalResolution,
@@ -123,6 +126,7 @@ export interface KernelDeps {
   log: OperationLog;
   ui: KernelUI;
   maxRounds: number;
+  runBudget: DurableRunBudgetLimits;
   budget: number;
   minKeepTurns: number;
   charsPerToken: number;
@@ -199,6 +203,7 @@ export class Kernel {
         ...(templateContext ? { templateContext } : {}),
         maxRounds: this.deps.maxRounds,
         modelId: this.deps.llm.modelId ?? 'unknown',
+        budget: this.deps.runBudget,
       });
     } catch (error) {
       this.deps.ui.onNotice(
@@ -232,7 +237,7 @@ export class Kernel {
 
     hydrateSessionFromRun(session, run);
     if (run.wait?.kind === 'user_input') return userInputWaitResult(run);
-    if (run.phase !== 'projecting_session') {
+    if (run.phase !== 'projecting_session' && !exhaustedRunBudget(run)) {
       const observation = await this.browserExecutor.recoveryObservation(signal);
       if (observation) {
         try {
@@ -313,7 +318,10 @@ export class Kernel {
     }
     session.addToolResult(wait.toolCallId, result.content);
 
-    const observation = await this.browserExecutor.recoveryObservation(signal);
+    const budgetExhausted = exhaustedRunBudget(run);
+    const observation = budgetExhausted
+      ? undefined
+      : await this.browserExecutor.recoveryObservation(signal);
     if (observation) {
       try {
         run = await this.deps.runStore.recordRecoveryObservation(
@@ -325,7 +333,7 @@ export class Kernel {
         this.deps.ui.onNotice(checkpointFailureMessage(error), 'error');
         return { stopReason: 'interrupted', rounds: run.rounds.length };
       }
-    } else {
+    } else if (!budgetExhausted) {
       this.deps.ui.onNotice(
         'The live page could not be observed after receiving the answer. Earlier browser references remain invalid.',
         'warning',
@@ -425,6 +433,16 @@ export class Kernel {
   ): Promise<TurnResult> {
     let current = initial;
     const claim = claimFor(initial);
+    const budgetMeter = new ActiveRunBudgetMeter();
+    const requireBudget = async (): Promise<DurableRun> => {
+      const charged = await this.deps.runStore.chargeBudget(
+        claim,
+        { activeTimeMs: budgetMeter.take() },
+      );
+      const exhausted = exhaustedRunBudget(charged);
+      if (exhausted) throw new RunBudgetExceededError(exhausted.code, exhausted.summary);
+      return charged;
+    };
     const evidence = new EvidenceLifecycle(this.deps.memory);
     restoreEvidence(current, evidence);
     const knowledgeTools = new KnowledgeToolExecutor({
@@ -472,9 +490,11 @@ export class Kernel {
       ),
       lifecycle: {
         started: async (action, round) => {
+          await requireBudget();
           await this.deps.runStore.markToolStarted(claim, round, action.callId);
         },
         actionPrepared: async (planned, round, intent) => {
+          await requireBudget();
           const prepared = await this.deps.runStore.prepareAction(claim, {
             round,
             toolCallId: planned.callId,
@@ -500,6 +520,7 @@ export class Kernel {
                 + 'to the Gate or browser. Inspect the live state or choose a different action.',
             };
           }
+          if (action.authorization?.mode === 'human') budgetMeter.pause();
           return {
             kind: 'prepared',
             actionId,
@@ -509,6 +530,7 @@ export class Kernel {
           };
         },
         actionAuthorized: async (actionId, requestId) => {
+          budgetMeter.resume();
           const authorized = await this.deps.runStore.authorizeAction(
             claim,
             actionId,
@@ -526,15 +548,19 @@ export class Kernel {
           }
           return { requestId: authorization.requestId, decidedAt: authorization.decidedAt };
         },
+        actionApprovalSettled: () => budgetMeter.resume(),
         actionDispatching: async (actionId) => {
+          budgetMeter.resume();
+          await requireBudget();
           await this.deps.runStore.markActionDispatching(claim, actionId);
         },
         completed: async (action, round, result) => {
+          budgetMeter.resume();
           await this.deps.runStore.commitToolResult(
             claim,
             round,
             action.callId,
-            checkpointToolResult(result, trajectory),
+            checkpointToolResult(result, trajectory, budgetMeter.take()),
           );
         },
       },
@@ -548,6 +574,7 @@ export class Kernel {
       if (current.wait?.kind === 'user_input') return userInputWaitResult(current);
 
       if (current.completion?.status === 'checking') {
+        current = await requireBudget();
         current = await this.resolvePendingCompletion(
           session,
           current,
@@ -580,6 +607,10 @@ export class Kernel {
 
       while (current.lifecycle === 'active') {
         if (current.wait?.kind === 'user_input') return userInputWaitResult(current);
+
+        if (!(recoveringDispatch && pendingSideEffectActionIds(current).length > 0)) {
+          current = await requireBudget();
+        }
 
         if (current.completion?.status === 'checking') {
           current = await this.resolvePendingCompletion(
@@ -644,6 +675,7 @@ export class Kernel {
             );
           }
 
+          current = await requireBudget();
           current = await this.deps.runStore.markModelStarted(claim, round);
           const agentStarted = Date.now();
           const agentRetriesBefore = llmRetryCount(this.deps.llm);
@@ -673,6 +705,10 @@ export class Kernel {
             toolsetDigest(prepared.packed.tools),
             capabilityBindings(prepared.disclosure.active),
             plan,
+            {
+              activeTimeMs: budgetMeter.take(),
+              providerUsage: response.usage,
+            },
           );
           session.consumeRecoveryBoundary();
           evidence.recordUsed(
@@ -737,6 +773,7 @@ export class Kernel {
         if (plan.actions.every((action) => completedCallIds.has(action.callId))) {
           throw new Error(`Run ${current.id} has no pending tool call at its dispatch cursor.`);
         }
+        current = await requireBudget();
         const capabilities = disclosedCapabilities
           ?? (await this.capabilityManager.resolve(signal)).active;
         const dispatched = await dispatcher.dispatch(
@@ -766,6 +803,24 @@ export class Kernel {
 
       throw new Error(`Run ${current.id} left the active lifecycle without projection.`);
     } catch (error) {
+      if (error instanceof RunBudgetExceededError) {
+        current = await this.deps.runStore.get(current.id) ?? current;
+        if (current.completion?.status === 'checking') {
+          current = await this.deps.runStore.resolveCompletion(
+            claim,
+            current.completion.id,
+            { status: 'rejected', reason: error.summary },
+          );
+        }
+        this.deps.ui.onNotice(error.summary, 'warning');
+        return this.prepareTerminal(
+          session,
+          current,
+          claim,
+          failureResolution(current, error.code, error.summary),
+          'This tool call was not executed because the Run resource budget was exhausted.',
+        );
+      }
       if (error instanceof RunCheckpointError) {
         this.deps.ui.onNotice(checkpointFailureMessage(error), 'error');
         return { stopReason: 'interrupted', rounds: current.rounds.length };
@@ -1279,11 +1334,43 @@ function cloneTrajectory(trajectory: Trajectory): Trajectory {
 function checkpointToolResult(
   result: ToolCheckpointResult,
   trajectory: Trajectory,
+  activeTimeMs = 0,
 ) {
   return {
     ...result,
     trajectory: cloneTrajectory(trajectory),
+    budgetCharge: { activeTimeMs },
   };
+}
+
+/** 只累计当前进程真正工作的 wall time；pause 区间不会跨 checkpoint 泄漏。 */
+class ActiveRunBudgetMeter {
+  private activeSince = Date.now();
+  private pendingMs = 0;
+  private paused = false;
+
+  take(): number {
+    const now = Date.now();
+    if (!this.paused) this.pendingMs += Math.max(0, now - this.activeSince);
+    const elapsed = Math.round(this.pendingMs);
+    this.pendingMs = 0;
+    this.activeSince = now;
+    return elapsed;
+  }
+
+  pause(): void {
+    if (this.paused) return;
+    const now = Date.now();
+    this.pendingMs += Math.max(0, now - this.activeSince);
+    this.activeSince = now;
+    this.paused = true;
+  }
+
+  resume(): void {
+    if (!this.paused) return;
+    this.activeSince = Date.now();
+    this.paused = false;
+  }
 }
 
 function toolsetDigest(tools: readonly ChatCompletionTool[]): string {
