@@ -29,6 +29,7 @@ import {
   type DurablePlannedAction,
 } from '../durable/actionPlan.js';
 import {
+  durableDuplicateReadCallIds,
   durableProgressStop,
   emptyDurableProgress,
   normalizeProgressFact,
@@ -734,13 +735,50 @@ export class SqliteRunStore implements RunStore {
     });
   }
 
+  async suppressDuplicateReads(
+    claim: RunClaim,
+    round: number,
+  ): Promise<DurableRun> {
+    return this.mutate(claim, 'DUPLICATE_READS_SUPPRESSED', (run, now) => {
+      const checkpoint = activeModelRound(run, round);
+      const callIds = durableDuplicateReadCallIds(run, checkpoint);
+      if (callIds.length === 0) {
+        throw transitionError(run, `round ${round} has no duplicate reads to suppress`);
+      }
+      for (const callId of callIds) {
+        checkpoint.toolResults[callId] = {
+          content:
+            'This read was not dispatched because the same semantic read already ran twice '
+            + 'in this Run. Use the existing facts or change the query or target.',
+          completedAt: now,
+          synthetic: true,
+        };
+      }
+      let progress: DurableProgressRound | undefined;
+      if (checkpoint.response.toolCalls.every((call) => checkpoint.toolResults[call.id])) {
+        run.phase = 'ready_for_model';
+        run.round = round + 1;
+        progress = recordDurableRoundProgress(run, checkpoint, now);
+        applyProgressStop(run, now);
+      }
+      return {
+        logicalStepId: `duplicate-reads:${round}`,
+        eventRound: round,
+        callIds,
+        ...(progress ? { progress: progressPayload(run, progress) } : {}),
+      };
+    });
+  }
+
   async prepareAction(
     claim: RunClaim,
     input: PrepareActionInput,
   ): Promise<DurableRun> {
-    return this.mutate(claim, (run) => (
-      run.wait ? 'ACTION_APPROVAL_REQUESTED' : 'ACTION_AUTHORIZED_BY_POLICY'
-    ), (run, now) => {
+    return this.mutate(claim, (run) => {
+      const action = actionForTool(run, input.round, input.toolCallId);
+      if (action?.duplicateOf) return 'ACTION_DUPLICATE_REJECTED';
+      return run.wait ? 'ACTION_APPROVAL_REQUESTED' : 'ACTION_AUTHORIZED_BY_POLICY';
+    }, (run, now) => {
       const checkpoint = activeModelRound(run, input.round);
       if (!checkpoint.response.toolCalls.some((call) => call.id === input.toolCallId)) {
         throw transitionError(run, `action tool call ${input.toolCallId} is not in round ${input.round}`);
@@ -771,6 +809,36 @@ export class SqliteRunStore implements RunStore {
         ...(input.target ? { target: input.target } : {}),
         effect: input.reconciliation,
       });
+      const duplicate = Object.values(run.actions).find((candidate) => (
+        candidate.intentDigest === intentDigest
+        && (candidate.status === 'verified' || candidate.status === 'failed')
+        && hasToolResult(run, candidate)
+      ));
+      if (duplicate) {
+        const action: DurableAction = {
+          id,
+          round: input.round,
+          toolCallId: input.toolCallId,
+          verb: input.verb,
+          purpose: input.purpose,
+          status: 'intent_committed',
+          pageDigest: input.pageDigest,
+          ...(input.target ? { target: input.target } : {}),
+          reconciliation: input.reconciliation,
+          intentDigest,
+          duplicateOf: duplicate.id,
+          preparedAt: now,
+          updatedAt: now,
+        };
+        run.actions[id] = action;
+        return {
+          logicalStepId: `action:${input.round}:${input.toolCallId}`,
+          actionId: id,
+          actionStatus: action.status,
+          duplicateOf: duplicate.id,
+          eventRound: input.round,
+        };
+      }
       const human = input.authorization.mode === 'human';
       if (human && !input.authorization.strength) {
         throw transitionError(run, `action ${id} has no human approval strength`);

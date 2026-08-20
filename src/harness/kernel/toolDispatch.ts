@@ -239,7 +239,7 @@ export class ToolDispatcher {
           return preparedAction;
         },
         approvalGranted: async () => {
-          if (!preparedAction?.requestId) {
+          if (preparedAction?.kind !== 'prepared' || !preparedAction.requestId) {
             throw new Error('A human-approved browser write has no durable approval request.');
           }
           return this.deps.lifecycle.actionAuthorized(
@@ -248,7 +248,7 @@ export class ToolDispatcher {
           );
         },
         dispatchStarted: async () => {
-          if (!preparedAction) {
+          if (preparedAction?.kind !== 'prepared') {
             throw new Error('A browser write entered dispatch without a durable action.');
           }
           await this.deps.lifecycle.actionDispatching(preparedAction.actionId);

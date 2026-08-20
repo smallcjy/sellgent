@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import type { DurablePlannedAction } from './actionPlan.js';
 import { completionEffectFrontier } from './completionFrontier.js';
 import type {
   DurableAction,
@@ -150,6 +151,69 @@ export function normalizeProgressFact(value: string): string {
     .trim();
 }
 
+/**
+ * 找出已用完“一次初读 + 一次复探”额度的只读计划调用。
+ *
+ * @remarks 只统计最近一次新外部事实之后真正完成的非 synthetic 调用；模型 purpose、call ID、
+ * round 与临时 browser ref 不参与语义键。新事实会开启新探查 epoch，避免跨页面或状态变化误杀。
+ * 当前批次按规范化顺序分配剩余额度，因此同批重复也不能越界。
+ */
+export function durableDuplicateReadCallIds(
+  run: DurableRun,
+  checkpoint: DurableModelRound,
+): string[] {
+  if (checkpoint.plan?.kind !== 'actions') return [];
+  const epochStartRound = [...run.progress.recentRounds]
+    .reverse()
+    .find((item) => item.novelFactDigests.length > 0)?.round ?? 1;
+  const completedCounts = new Map<string, number>();
+  for (const previous of run.rounds) {
+    if (
+      previous.round < epochStartRound
+      || previous.round >= checkpoint.round
+      || previous.plan?.kind !== 'actions'
+    ) continue;
+    for (const action of previous.plan.actions) {
+      const result = previous.toolResults[action.callId];
+      if (
+        action.contract.risk !== 'pass_through'
+        || !result
+        || result.synthetic
+      ) continue;
+      const digest = durableSemanticAttemptDigest(action);
+      completedCounts.set(digest, (completedCounts.get(digest) ?? 0) + 1);
+    }
+  }
+  for (const action of checkpoint.plan.actions) {
+    const result = checkpoint.toolResults[action.callId];
+    if (action.contract.risk !== 'pass_through' || !result || result.synthetic) continue;
+    const digest = durableSemanticAttemptDigest(action);
+    completedCounts.set(digest, (completedCounts.get(digest) ?? 0) + 1);
+  }
+
+  const scheduledCounts = new Map<string, number>();
+  const duplicates: string[] = [];
+  for (const action of checkpoint.plan.actions) {
+    if (action.contract.risk !== 'pass_through' || checkpoint.toolResults[action.callId]) continue;
+    const digest = durableSemanticAttemptDigest(action);
+    const attempts = (completedCounts.get(digest) ?? 0) + (scheduledCounts.get(digest) ?? 0);
+    if (attempts >= 2) {
+      duplicates.push(action.callId);
+    } else {
+      scheduledCounts.set(digest, (scheduledCounts.get(digest) ?? 0) + 1);
+    }
+  }
+  return duplicates;
+}
+
+/** 规范化计划调用的语义键；用于 Run 内重复读检测，不作为执行授权。 */
+export function durableSemanticAttemptDigest(action: DurablePlannedAction): string {
+  return progressDigest(`semantic-attempt:v1:${JSON.stringify({
+    toolName: action.toolName,
+    invocation: semanticInvocation(action),
+  })}`);
+}
+
 function externalFactDigests(
   run: DurableRun,
   checkpoint: DurableModelRound,
@@ -160,7 +224,7 @@ function externalFactDigests(
     const result = checkpoint.toolResults[call.id];
     if (!result) continue;
     const action = actionForTool(run, checkpoint.round, call.id);
-    const fact = actionFact(action) ?? toolFact(checkpoint, call.name, result);
+    const fact = action ? actionFact(action) : toolFact(checkpoint, call.name, result);
     if (!fact) continue;
     const digest = progressDigest(`fact:v1:${fact}`);
     if (seen.has(digest)) continue;
@@ -191,6 +255,10 @@ function toolFact(
   ) {
     return undefined;
   }
+  if (result.taskEvidence?.kind === 'browser_observation') {
+    return `browser_observation:${result.taskEvidence.observationDigest}:`
+      + `${result.taskEvidence.urlDigest}:${result.taskEvidence.structureDigest}`;
+  }
   const builtIn = toolName === 'browser'
     || toolName === 'browser_batch'
     || toolName === 'browser_choose'
@@ -200,6 +268,43 @@ function toolFact(
   if (!builtIn && !capability) return undefined;
   const normalized = normalizeProgressFact(result.content);
   return normalized ? `tool:${toolName}:${normalized}` : undefined;
+}
+
+function semanticInvocation(action: DurablePlannedAction): unknown {
+  const invocation = action.invocation;
+  switch (invocation.kind) {
+    case 'browser':
+      return {
+        kind: invocation.kind,
+        command: invocation.command.map((part) => (
+          /^@?e\d+$/.test(part.trim()) ? '@e' : part
+        )),
+      };
+    case 'knowledge':
+      return { kind: invocation.kind, name: invocation.name };
+    case 'retrieve_evidence':
+      return { kind: invocation.kind, query: invocation.query };
+    case 'capability':
+      return {
+        kind: invocation.kind,
+        toolName: invocation.toolName,
+        capabilityId: invocation.capabilityId,
+        fingerprint: invocation.fingerprint,
+        input: canonicalSemanticValue(invocation.input),
+      };
+  }
+}
+
+function canonicalSemanticValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalSemanticValue);
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.entries(value)
+        .sort(([left], [right]) => left.localeCompare(right))
+        .map(([key, item]) => [key, canonicalSemanticValue(item)]),
+    );
+  }
+  return value;
 }
 
 function attemptDigest(checkpoint: DurableModelRound): string {

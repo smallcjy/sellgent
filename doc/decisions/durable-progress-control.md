@@ -1,0 +1,12 @@
+- Semantic repetition is scoped to one durable Run and never uses model wording as identity.
+- A write key is its existing intent digest: verb, page, semantic target, and effect contract.
+- A terminal verified or failed write consumes that key for the rest of the Run.
+- A repeated write commits a linked cancelled Action before returning a refused tool result.
+- It never enters approval, credential issuance, dispatch, or browser execution.
+- Its refused terminal audit remains fenced and bound to the new Action ID.
+- A read key uses normalized typed invocation and excludes purpose, call ID, round, and browser ref.
+- One initial read and one re-probe are allowed per progress epoch.
+- A newly discovered external fact starts a new epoch and resets read repetition allowances.
+- Further identical reads receive synthetic tool results in the RunStore transaction, with zero dispatch.
+- Stable Task evidence digests, not per-round evidence marker IDs, determine whether a fact is novel.
+- Three stagnant rounds terminate durably as `livelock` for one repeated attempt or `no_progress` otherwise.

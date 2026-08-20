@@ -252,6 +252,7 @@ export type DurableReconciliationContract = DurableEffectContract;
  * @property target - 模型选择目标时的语义身份；缺失时不得自动对账。
  * @property reconciliation - 可执行的恢复对账契约。
  * @property intentDigest - 绑定动词、页面、目标和效果契约的稳定摘要。
+ * @property duplicateOf - 同一 Run 内已终态的相同语义写；存在时本 Action 不得授权或 dispatch。
  * @property interruption - Action 进入 UNKNOWN 时的非敏感中断事实。
  * @property auditRecorded - terminal action 是否已有唯一审计记录。
  * @property resolutionSummary - 状态收敛时的非敏感说明。
@@ -269,6 +270,7 @@ export type DurableAction = {
   target?: DurableTargetIdentity;
   reconciliation: DurableReconciliationContract;
   intentDigest: string;
+  duplicateOf?: string;
   interruption?: {
     reason: DurableActionInterruptionReason;
     detectedAt: string;
@@ -504,6 +506,7 @@ export type RunStore = {
     capabilityBindings: RunCapabilityBinding[],
     plan: DurableActionPlan,
   ): Promise<DurableRun>;
+  suppressDuplicateReads(claim: RunClaim, round: number): Promise<DurableRun>;
   markToolStarted(
     claim: RunClaim,
     round: number,

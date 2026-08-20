@@ -63,7 +63,10 @@ import {
 } from '../durable/actionRecovery.js';
 import { CompletionGate } from '../durable/completionGate.js';
 import { BrowserCompletionRevalidator } from './completionRevalidation.js';
-import { durableProgressPrompt } from '../durable/progressState.js';
+import {
+  durableDuplicateReadCallIds,
+  durableProgressPrompt,
+} from '../durable/progressState.js';
 import { compileActionPlan } from './actionPlan.js';
 import { outcomeUnknownResolution } from '../durable/runResolution.js';
 
@@ -487,7 +490,18 @@ export class Kernel {
           if (!action) {
             throw new RunCheckpointError(`Prepared action ${actionId} is missing.`);
           }
+          if (action.duplicateOf) {
+            return {
+              kind: 'duplicate',
+              actionId,
+              duplicateOf: action.duplicateOf,
+              message:
+                `This write duplicates terminal Action ${action.duplicateOf}. It was not sent `
+                + 'to the Gate or browser. Inspect the live state or choose a different action.',
+            };
+          }
           return {
+            kind: 'prepared',
             actionId,
             ...(action.authorization?.mode === 'human'
               ? { requestId: action.authorization.requestId }
@@ -710,6 +724,14 @@ export class Kernel {
         const plan = checkpoint.plan;
         if (!plan || plan.kind !== 'actions') {
           throw new Error(`Run ${current.id} has no executable normalized plan at its dispatch cursor.`);
+        }
+        if (durableDuplicateReadCallIds(current, checkpoint).length > 0) {
+          current = await this.deps.runStore.suppressDuplicateReads(claim, round);
+          checkpoint = modelRound(current, round);
+          if (current.phase !== 'dispatching_tools') {
+            appendRoundToolResults(session, current, round);
+            continue;
+          }
         }
         const completedCallIds = new Set(Object.keys(checkpoint.toolResults));
         if (plan.actions.every((action) => completedCallIds.has(action.callId))) {

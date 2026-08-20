@@ -80,11 +80,10 @@ export type WriteRecoveryIntent = {
   authorization: ActionAuthorizationPlan;
 };
 
-/** 已由 RunStore durable commit 的 Action 身份。 */
-export type PreparedWriteAction = {
-  actionId: string;
-  requestId?: string;
-};
+/** RunStore durable intent commit 对 Gate 的唯一准入结果。 */
+export type PreparedWriteAction =
+  | { kind: 'prepared'; actionId: string; requestId?: string }
+  | { kind: 'duplicate'; actionId: string; duplicateOf: string; message: string };
 
 /** 单条写操作进入可能执行区间前的 durable checkpoint 回调。 */
 export type WriteLifecycle = {
@@ -248,6 +247,13 @@ export async function requestWrite(
       effect,
       authorization,
     });
+    if (preparedAction.kind === 'duplicate') {
+      return {
+        kind: 'refused',
+        reason: 'duplicate_write',
+        message: preparedAction.message,
+      };
+    }
   }
   let approvalMode: ApprovalMode = 'auto';
   let approvalReference: ApprovalReference | undefined;
@@ -255,7 +261,7 @@ export async function requestWrite(
     approvalMode = 'human';
     deps.onBeforeAsk();
     const result = await askConfirmation(
-      preparedAction?.requestId
+      preparedAction?.kind === 'prepared' && preparedAction.requestId
         ? { ...intent, requestId: preparedAction.requestId }
         : intent,
       deps.ask,
