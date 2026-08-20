@@ -101,6 +101,48 @@ export class Perception {
   }
 
   /**
+   * 读取单个 DOM 属性，供 Gate 和恢复对账识别不能折叠为布尔值的状态。
+   * 缺失属性返回空字符串；拒绝或非零退出仍保留在 Observation 中，由调用方决定是否可用。
+   */
+  async attribute(
+    target: string,
+    name: string,
+    signal?: AbortSignal,
+  ): Promise<Observation> {
+    const command = ['get', 'attr', target, name];
+    const outcome = await this.channel.probe(command, signal);
+    if (outcome.kind === 'refused') {
+      return { command, text: outcome.message, exitCode: null };
+    }
+    const { result } = outcome;
+    return {
+      command,
+      text: extractValue(result.stdout),
+      ...(result.stderr ? { errorText: result.stderr } : {}),
+      exitCode: result.exitCode,
+    };
+  }
+
+  /**
+   * 读取目标元素的 innerHTML，供 Gate 保守识别原生控件结构。
+   * 页面 HTML 仍是不可信输入；调用方只能提取预先定义的结构事实，不能执行其中内容。
+   */
+  async html(target: string, signal?: AbortSignal): Promise<Observation> {
+    const command = ['get', 'html', target];
+    const outcome = await this.channel.probe(command, signal);
+    if (outcome.kind === 'refused') {
+      return { command, text: outcome.message, exitCode: null };
+    }
+    const { result } = outcome;
+    return {
+      command,
+      text: extractValue(result.stdout),
+      ...(result.stderr ? { errorText: result.stderr } : {}),
+      exitCode: result.exitCode,
+    };
+  }
+
+  /**
    * 读取元素当前视口坐标，用于校验滚动是否生效。不可测量时返回 undefined，必须与
    * “确认没有移动”区分；单元素 probe 也比完整 snapshot diff 更轻量。
    */
@@ -272,9 +314,12 @@ function extractValue(stdout: string): string {
   if (!text) return '';
 
   try {
-    const parsed = JSON.parse(text) as { data?: { value?: unknown } };
+    const parsed = JSON.parse(text) as { data?: unknown };
     if (parsed && typeof parsed === 'object' && parsed.data !== undefined) {
-      const value = parsed.data.value;
+      if (parsed.data === null) return '';
+      if (typeof parsed.data !== 'object') return String(parsed.data).trim();
+      const data = parsed.data as { value?: unknown; html?: unknown };
+      const value = data.value !== undefined ? data.value : data.html;
       return value === null || value === undefined ? '' : String(value).trim();
     }
   } catch {

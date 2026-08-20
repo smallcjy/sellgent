@@ -23,6 +23,8 @@ export interface WriteIntent {
   purpose?: string;
   /** 普通或敏感及其原因，用于决定确认强度。 */
   sensitivity?: SensitivityVerdict;
+  /** Durable Run 绑定的审批请求；仅单条可恢复写入存在。 */
+  requestId?: string;
 }
 
 /** 用户批准操作所需的确认强度。 */
@@ -38,7 +40,8 @@ export type ConfirmationResult =
   | { decision: 'approved' }
   /**
    * correction 保存用户未批准时输入的新指令，例如“不是 Pro，改标准版”。确认卡替代了
-   * 一次自然语言交互，不能丢弃该信息并迫使用户重复表达。
+   * 一次自然语言交互，不能丢弃该信息并迫使用户重复表达。strong confirmation 的错误
+   * 输入可能是 credential，因此只返回拒绝决定，不携带原文。
    */
   | { decision: 'rejected'; correction?: string };
 
@@ -82,7 +85,7 @@ export async function askConfirmation(
 
   process.stdout.write(dim('  Not approved.\n'));
 
-  const correction = isCorrection(answer, strength) ? answer : undefined;
+  const correction = correctionFromAnswer(answer, strength);
   return { decision: 'rejected', ...(correction ? { correction } : {}) };
 }
 
@@ -121,18 +124,21 @@ export async function askBatchConfirmation(
 
   process.stdout.write(dim('  Not approved.\n'));
 
-  const correction = isCorrection(answer, strength) ? answer : undefined;
+  const correction = correctionFromAnswer(answer, strength);
   return { decision: 'rejected', ...(correction ? { correction } : {}) };
 }
 
-/** 简短否定词只表示拒绝，具有内容的句子才作为纠正指令。 */
-function isCorrection(answer: string, strength: ConfirmStrength): boolean {
-  if (answer === '') return false;
+/**
+ * 普通确认保留具有内容的新指令；strong confirmation 的未匹配输入绝不离开确认边界。
+ */
+function correctionFromAnswer(
+  answer: string,
+  strength: ConfirmStrength,
+): string | undefined {
+  if (strength === 'strong' || answer === '') return undefined;
   const lower = answer.toLowerCase();
-  if (['n', 'no', 'y', 'nope', 'cancel', 'stop'].includes(lower)) return false;
-  // 强确认词的近似输入属于批准失败，不是新指令；不能让模型把 “Confirm!” 猜成纠正意图。
-  if (strength === 'strong' && lower.startsWith(STRONG_CONFIRM_WORD)) return false;
-  return true;
+  if (['n', 'no', 'y', 'nope', 'cancel', 'stop'].includes(lower)) return undefined;
+  return answer;
 }
 
 /**
@@ -145,6 +151,7 @@ function renderCard(intent: WriteIntent, strength: ConfirmStrength): string {
   const border = sensitive ? yellow : gray;
 
   const fields: [string, string][] = [['Action', intent.verb]];
+  if (intent.requestId) fields.push(['Request', shortRequestId(intent.requestId)]);
   fields.push(['Target', intent.targetLabel ?? intent.args[1] ?? '(unspecified)']);
 
   const hasBefore = intent.before !== undefined && intent.before !== null;
@@ -180,6 +187,12 @@ function renderCard(intent: WriteIntent, strength: ConfirmStrength): string {
   const titlePlain = sensitive ? 'Strong confirmation required' : 'Confirmation required';
 
   return drawCard(title, titlePlain, intent.purpose, rows, border);
+}
+
+function shortRequestId(requestId: string): string {
+  return requestId.startsWith('approval_')
+    ? requestId.slice('approval_'.length, 'approval_'.length + 12)
+    : requestId.slice(0, 12);
 }
 
 /**

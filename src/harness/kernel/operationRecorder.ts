@@ -13,20 +13,24 @@ interface OperationRecorderDeps {
   ui: OperationRecorderUI;
 }
 
+/** 把一条执行审计绑定到可恢复 Action 的稳定身份。 */
+export type ActionAuditContext = { runId: string; actionId: string };
+
 export class OperationRecorder {
   constructor(private readonly deps: OperationRecorderDeps) {}
 
   /**
    * 读写操作都落审计，因此“没有经过 Gate”和“审计记录缺失”可以区分。
-   * 审计失败会告知用户但不打断浏览器任务；批准和验证事实直接复制 Gate 的结果，
-   * 禁止在记录层二次推断出另一份结论。
+   * 批准和验证事实直接复制 Gate 的结果，禁止在记录层二次推断。
+   * Action 写入审计失败时返回 false，上层必须收敛为 recovery_required，不得报告成功。
    */
   async record(
     parsed: { command: string[]; purpose: string },
     outcome: ChannelOutcome | VerifiedChannelOutcome,
     instruction: string,
     knowledgeUsed: readonly string[] = [],
-  ): Promise<void> {
+    action?: ActionAuditContext,
+  ): Promise<boolean> {
     try {
       const isWrite = outcome.kind === 'ran' && outcome.verbClass === 'write';
       const audit = outcome.kind === 'ran' ? outcome.audit : undefined;
@@ -34,6 +38,7 @@ export class OperationRecorder {
 
       await this.deps.log.append({
         recordType: 'write_operation',
+        ...(action ? action : {}),
         timestamp: new Date().toISOString(),
         rawInstruction: instruction,
         toolCall: { name: BROWSER_TOOL_NAME, args: parsed.command },
@@ -67,6 +72,9 @@ export class OperationRecorder {
                       ...(audit.sensitivityReason
                         ? { sensitivityReason: audit.sensitivityReason }
                         : {}),
+                      ...(audit.approvalReference
+                        ? { reference: { ...audit.approvalReference } }
+                        : {}),
                     },
                   }
                 : { decision: 'auto_approve' as const }),
@@ -84,8 +92,10 @@ export class OperationRecorder {
                   : {}),
             }),
       });
+      return true;
     } catch {
       this.deps.ui.onNotice('This step could not be written to the audit log.', 'info');
+      return false;
     }
   }
 }

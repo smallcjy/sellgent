@@ -59,6 +59,44 @@ export interface BrowserControlLogEntry {
   after?: unknown;
 }
 
+/**
+ * UNKNOWN Action 的效果对账审计。
+ *
+ * @remarks
+ * 该记录只证明实时页面符合持久化的 expected-after 契约；它不把页面状态归因给
+ * 中断前的执行进程，也不包含原值、目标值、浏览器 ref 或审批凭证。
+ */
+export interface ActionReconciliationLogEntry {
+  recordType: 'action_reconciliation';
+  /** 由 Action ID 派生的稳定事件 ID，供崩溃后的重复投影检测。 */
+  eventId: string;
+  timestamp: string;
+  runId: string;
+  actionId: string;
+  /** 审计追加时由 RunStore 持有并冻结的恢复 generation。 */
+  fence: { kind: 'run_generation'; generation: number };
+  actor: 'system';
+  actionVerb: string;
+  reconciliationKind:
+    | 'fill_value'
+    | 'value_equals'
+    | 'checked_equals'
+    | 'expanded_equals'
+    | 'url_equals';
+  /** Action 语义绑定摘要；旧 fill 对账记录为兼容历史数据可缺失。 */
+  intentDigest?: string;
+  pageDigest: string;
+  result: 'effect_verified';
+  /** 页面匹配不能证明是哪一个执行者造成了该效果。 */
+  executionAttribution: 'unknown';
+  verification: {
+    checked: true;
+    ok: true;
+    source: 'live_page';
+    basis: 'expected_after';
+  };
+}
+
 /** 一条操作日志记录。绝不含凭证。 */
 export interface OperationLogEntry extends WriteOperationFields {
   timestamp: string;
@@ -106,6 +144,8 @@ export interface OperationLogEntry extends WriteOperationFields {
     columnVerified?: true;
     /** 为什么算敏感。ordinary 时无。 */
     sensitivityReason?: 'payment' | 'deletion' | 'credential' | 'session-identity';
+    /** 对应 Run State 中不可变的人类审批决定。 */
+    reference?: { requestId: string; decidedAt: string };
   };
   /**
    * 对账条目：本条 status==='reconciled' 时，指向被对账的原 unknown 条目 timestamp。
@@ -188,7 +228,11 @@ export interface SkillAuthoringLogEntry {
   after?: unknown;
 }
 
-export type OperationLogRecord = OperationLogEntry | BrowserControlLogEntry | SkillAuthoringLogEntry;
+export type OperationLogRecord =
+  | OperationLogEntry
+  | BrowserControlLogEntry
+  | ActionReconciliationLogEntry
+  | SkillAuthoringLogEntry;
 
 
 /**
@@ -206,33 +250,30 @@ export class OperationLog {
   /**
    * 读全量记录（回滚真相源的读侧）。
    * 逐行 JSON.parse、坏行 / 半截尾行跳过（仿 JsonlSessionStore.load 容错）；
-   * 文件缺失返回 []。读同一份 JSONL，不新建独立读取器类。
+   * 文件缺失或暂时不可读时返回 []。需要区分两者的恢复路径必须调用 loadRequired。
    */
   async load(): Promise<OperationLogRecord[]> {
-    let raw: string;
     try {
-      raw = await readFile(this.filePath, 'utf-8');
+      return await this.loadRequired();
     } catch {
       return [];
     }
-    const out: OperationLogRecord[] = [];
-    for (const line of raw.split('\n')) {
-      if (!line.trim()) continue;
-      try {
-        const parsed = JSON.parse(line) as OperationLogRecord;
-        out.push(
-          'recordType' in parsed && (
-            parsed.recordType === 'browser_control'
-            || parsed.recordType === 'skill_authoring'
-          )
-            ? parsed
-            : { ...parsed, recordType: 'write_operation' } as OperationLogEntry,
-        );
-      } catch {
-        /* 坏行跳过 */
-      }
+  }
+
+  /**
+   * 为恢复决策读取全量记录；文件不存在视为空，其他 I/O 错误向上传播。
+   *
+   * @remarks UNKNOWN Action 不得把“审计暂时读不了”误判成“审计确定缺失”。
+   */
+  async loadRequired(): Promise<OperationLogRecord[]> {
+    let raw: string;
+    try {
+      raw = await readFile(this.filePath, 'utf-8');
+    } catch (error) {
+      if (isMissingFile(error)) return [];
+      throw error;
     }
-    return out;
+    return parseRecords(raw);
   }
 
   /**
@@ -262,4 +303,32 @@ export class OperationLog {
     const w = await this.executedWrites();
     return w.length ? w[w.length - 1] : null;
   }
+}
+
+function parseRecords(raw: string): OperationLogRecord[] {
+  const out: OperationLogRecord[] = [];
+  for (const line of raw.split('\n')) {
+    if (!line.trim()) continue;
+    try {
+      const parsed = JSON.parse(line) as OperationLogRecord;
+      out.push(
+        'recordType' in parsed && (
+          parsed.recordType === 'browser_control'
+          || parsed.recordType === 'action_reconciliation'
+          || parsed.recordType === 'skill_authoring'
+        )
+          ? parsed
+          : { ...parsed, recordType: 'write_operation' } as OperationLogEntry,
+      );
+    } catch {
+      /* 坏行跳过 */
+    }
+  }
+  return out;
+}
+
+function isMissingFile(error: unknown): boolean {
+  return error instanceof Error
+    && 'code' in error
+    && error.code === 'ENOENT';
 }

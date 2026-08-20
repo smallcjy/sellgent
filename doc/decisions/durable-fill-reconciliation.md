@@ -1,0 +1,15 @@
+- One base-browser write tool call owns one stable durable Action.
+- The Action persists semantic target identity plus page and digested or boolean before/after facts only.
+- Browser refs, approval credentials, and raw expected values never enter Action State.
+- The write intent commits before confirmation, without granting execution authority.
+- `dispatching` opens only after approval and page/target/state revalidation, immediately before the browser call.
+- A recovery claim turns an unresolved `dispatching` Action into `unknown`.
+- An `intent_committed` Action is known not to have entered dispatch and is cancelled synthetically.
+- An `unknown` Action is never replayed.
+- Automatic reconciliation also supports unique `aria-expanded` toggles and same-tab HTTP(S) link navigation.
+- Controls require the dispatch page and one semantic target; navigation compares exact before/after URL digests.
+- Reconciliation compares fresh live state with expected-after; expected-before is known-not-applied but never replayed.
+- Missing execution evidence may be replaced only by one fenced, action-bound reconciliation audit.
+- Missing, duplicate, failed, or unverifiable audit evidence requires manual recovery.
+- A match commits a synthetic tool result and verified Action without a second tool attempt or write.
+- Generic click, ambiguous links, multi-select, and other writes stay blocked; this adds no durable approval.

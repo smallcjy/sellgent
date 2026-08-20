@@ -6,6 +6,8 @@ import {
 import type { Perception } from '../perception/perception.js';
 import type { RiskLevel } from '../../runtime/logging/operationLog.js';
 import type { PermissionLevel } from '../../runtime/config/config.js';
+import type { DurableAction } from '../session/sessionStore.js';
+import { SemanticTargetResolver } from '../perception/semanticTarget.js';
 import {
   createCredential,
   type ApprovalCredential,
@@ -14,8 +16,13 @@ import {
 import type { AskFn, ConfirmStrength } from './confirmation.js';
 import { RefWitness } from './refFreshness.js';
 import {
+  executeAuthorizedWrite,
   requestBatchWrite,
+  reviewPendingApproval,
   requestWrite,
+  type AuthorizedWriteBinding,
+  type PendingApprovalReview,
+  type WriteLifecycle,
   type WriteFlowDeps,
 } from './writeFlow.js';
 import {
@@ -26,6 +33,18 @@ import {
 } from './compositeFlow.js';
 
 export type { ChooseSpec } from './compositeFlow.js';
+export type {
+  AuthorizedWriteBinding,
+  PreparedWriteAction,
+  WriteLifecycle,
+  WriteRecoveryIntent,
+} from './writeFlow.js';
+
+/** authorized 恢复实际使用的新命令和 Gate 结果。 */
+export type AuthorizedWriteResult = {
+  command: string[];
+  outcome: VerifiedChannelOutcome;
+};
 
 export interface GateDeps {
   channel: Channel;
@@ -49,11 +68,13 @@ export class Gate {
   private readonly witness = new RefWitness();
   private readonly writeFlow: WriteFlowDeps;
   private readonly compositeFlow: CompositeFlowDeps;
+  private readonly semanticTargets: SemanticTargetResolver;
   private permissionLevel: PermissionLevel;
 
   constructor(deps: GateDeps) {
     this.channel = deps.channel;
     this.perception = deps.perception;
+    this.semanticTargets = new SemanticTargetResolver(deps.perception);
     this.permissionLevel = deps.permissionLevel;
 
     const onBeforeAsk = deps.onBeforeAsk ?? (() => {});
@@ -118,8 +139,132 @@ export class Gate {
     command: readonly string[],
     purpose: string | undefined,
     signal?: AbortSignal,
+    lifecycle?: WriteLifecycle,
   ): Promise<VerifiedChannelOutcome> {
-    return requestWrite(this.writeFlow, command, purpose, signal);
+    return requestWrite(this.writeFlow, command, purpose, signal, lifecycle);
+  }
+
+  /**
+   * 使用实时唯一 ref 重新展示一个进程中断的审批请求。
+   *
+   * @param action - 持有 pending human authorization 的 Durable Action。
+   * @param command - 已提交模型结果中的原始命令；旧 target ref 会被丢弃。
+   * @param purpose - 原工具调用的语义目的。
+   * @param signal - 实时页面读取和终端输入的取消信号。
+   * @returns 用户决定，或展示前发现绑定失效的原因。
+   */
+  async reviewPendingApproval(
+    action: DurableAction,
+    command: readonly string[],
+    purpose: string | undefined,
+    signal?: AbortSignal,
+  ): Promise<PendingApprovalReview> {
+    const authorization = action.authorization;
+    if (
+      action.status !== 'awaiting_approval'
+      || authorization?.mode !== 'human'
+      || authorization.status !== 'pending'
+      || !action.target
+    ) {
+      return { kind: 'invalid', message: 'The durable action has no pending approval to review.' };
+    }
+    const resolved = await this.semanticTargets.resolve(action.target, signal);
+    if (!resolved.ok) return { kind: 'invalid', message: resolved.reason };
+    const freshCommand = [
+      command[0] ?? action.verb,
+      resolved.target.ref,
+      ...command.slice(2),
+    ];
+    return reviewPendingApproval(
+      this.writeFlow,
+      freshCommand,
+      purpose,
+      {
+        requestId: authorization.requestId,
+        strength: authorization.strength,
+        payloadDigest: authorization.payloadDigest,
+        presentationDigest: authorization.presentationDigest,
+      },
+      signal,
+    );
+  }
+
+  /**
+   * 恢复一个已提交授权、尚未进入 dispatch 的 Action。
+   * 旧 ref 和旧 credential 都不会进入执行路径；只有实时唯一目标能获得新 credential。
+   */
+  async requestAuthorizedWrite(
+    action: DurableAction,
+    command: readonly string[],
+    purpose: string | undefined,
+    signal?: AbortSignal,
+    lifecycle?: Pick<WriteLifecycle, 'dispatchStarted'>,
+  ): Promise<AuthorizedWriteResult> {
+    const authorization = action.authorization;
+    const validHuman = authorization?.mode === 'human'
+      && authorization.status === 'approved'
+      && Boolean(authorization.decidedAt);
+    const validAuto = authorization?.mode === 'auto'
+      && authorization.status === 'approved';
+    if (
+      action.status !== 'authorized'
+      || !action.target
+      || !authorization
+      || (!validHuman && !validAuto)
+    ) {
+      return {
+        command: durableTargetCommand(action, command),
+        outcome: {
+          kind: 'refused',
+          message: 'The durable action has no executable authorization.',
+        },
+      };
+    }
+
+    const resolved = await this.semanticTargets.resolve(action.target, signal);
+    if (!resolved.ok) {
+      return {
+        command: durableTargetCommand(action, command),
+        outcome: { kind: 'refused', message: resolved.reason },
+      };
+    }
+    const freshCommand = [
+      command[0] ?? action.verb,
+      resolved.target.ref,
+      ...command.slice(2),
+    ];
+    const binding: AuthorizedWriteBinding = {
+      durablePageDigest: action.pageDigest,
+      intentDigest: action.intentDigest,
+      target: { ...action.target },
+      payloadDigest: authorization.payloadDigest,
+      presentationDigest: authorization.presentationDigest,
+      approvalMode: authorization.mode,
+      permissionLevel: authorization.permissionLevel,
+      sensitivity: authorization.sensitivity,
+      ...(authorization.sensitivityReason
+        ? { sensitivityReason: authorization.sensitivityReason }
+        : {}),
+      ...(authorization.mode === 'human'
+        ? {
+            approvalReference: {
+              requestId: authorization.requestId,
+              decidedAt: authorization.decidedAt!,
+            },
+          }
+        : {}),
+    };
+    return {
+      command: freshCommand,
+      outcome: await executeAuthorizedWrite(
+        this.writeFlow,
+        freshCommand,
+        purpose,
+        binding,
+        signal,
+        lifecycle,
+      ),
+    };
   }
 
   async requestChoose(
@@ -175,4 +320,14 @@ export class Gate {
     const url = await this.perception.currentUrl(signal);
     return url || '(unknown)';
   }
+}
+
+function durableTargetCommand(
+  action: DurableAction,
+  command: readonly string[],
+): string[] {
+  const target = action.target
+    ? `${action.target.role}:${action.target.name || '(unnamed)'}`
+    : '(unresolved target)';
+  return [command[0] ?? action.verb, target, ...command.slice(2)];
 }

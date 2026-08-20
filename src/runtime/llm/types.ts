@@ -30,6 +30,8 @@ export interface ChatOptions {
 
 /** Kernel 主循环依赖的 LLM 边界；具体客户端独占 SDK 与传输细节。 */
 export interface LlmClient {
+  /** Run 创建时记录的稳定模型身份；自定义客户端可省略。 */
+  readonly modelId?: string;
   readonly retryCount?: number;
   chat(
     messages: ChatCompletionMessageParam[],

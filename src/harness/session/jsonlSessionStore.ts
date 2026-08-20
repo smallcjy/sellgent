@@ -1,8 +1,44 @@
 import { randomUUID } from 'node:crypto';
+import { mkdirSync } from 'node:fs';
 import { appendFile, mkdir, readdir, readFile, rename, stat } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import type { ChatCompletionMessageParam } from 'openai/resources/chat/completions';
-import type { SessionHandle, SessionMeta, SessionStore } from './sessionStore.js';
+import { debugLog } from '../../runtime/logging/debug.js';
+import { durableApprovalRequestId } from '../approval/contract.js';
+import { completionEffectFrontier } from '../durable/completionFrontier.js';
+import { durableCompletionId } from '../durable/completionState.js';
+import { durableIntentDigest } from '../durable/effectContract.js';
+import {
+  durableProgressStop,
+  emptyDurableProgress,
+  recordDurableRoundProgress,
+  type DurableProgressRound,
+} from '../durable/progressState.js';
+import {
+  durableActionId,
+  RunCheckpointError,
+  type CommitToolResultInput,
+  type CompletionWitnessInput,
+  type CreateRunInput,
+  type DurableAction,
+  type DurableActionStatus,
+  type DurableModelRound,
+  type DurableRun,
+  type DurableRunMeta,
+  type DurableRunStatus,
+  type FencedRunClaim,
+  type PendingRunTerminal,
+  type PrepareActionInput,
+  type PrepareCompletionInput,
+  type RejectActionInput,
+  type RunCapabilityBinding,
+  type RunClaim,
+  type RunStore,
+  type SessionHandle,
+  type SessionMeta,
+  type SessionStore,
+} from './sessionStore.js';
 import { dropTrailingIncompleteTurn } from './historyRepair.js';
 import { splitTurns } from './tokenEstimate.js';
 
@@ -83,6 +119,22 @@ export class JsonlSessionStore implements SessionStore {
     await appendFile(this.activeFile, lines, 'utf-8');
   }
 
+  async appendRun(
+    sessionId: string,
+    runId: string,
+    messages: ChatCompletionMessageParam[],
+  ): Promise<void> {
+    await this.migrateIfNeeded();
+    if (messages.length === 0) return;
+    await mkdir(this.dir, { recursive: true });
+    const envelope = {
+      __meta: 'run_transcript',
+      runId,
+      messages,
+    };
+    await appendFile(this.sessionFile(sessionId), JSON.stringify(envelope) + '\n', 'utf-8');
+  }
+
   async load(): Promise<ChatCompletionMessageParam[] | null> {
     await this.migrateIfNeeded();
     return this.parseHistoryFile(this.activeFile);
@@ -144,10 +196,26 @@ export class JsonlSessionStore implements SessionStore {
    * 加载指定历史并在成功后切换活跃会话，使后续增量继续写入同一文件。
    * 读取失败不改变原活跃会话。
    */
-  async loadById(id: string): Promise<ChatCompletionMessageParam[] | null> {
-    const msgs = await this.parseHistoryFile(this.sessionFile(id));
-    if (msgs) this.activeId = id;
-    return msgs;
+  async loadById(
+    id: string,
+    excludeRunId?: string,
+  ): Promise<ChatCompletionMessageParam[] | null> {
+    const path = this.sessionFile(id);
+    try {
+      const file = await stat(path);
+      if (!file.isFile()) {
+        if (!excludeRunId) return null;
+        this.activeId = id;
+        return [];
+      }
+    } catch {
+      if (!excludeRunId) return null;
+      this.activeId = id;
+      return [];
+    }
+    const msgs = await this.parseHistoryFile(path, excludeRunId);
+    this.activeId = id;
+    return msgs ?? [];
   }
 
   /**
@@ -160,7 +228,8 @@ export class JsonlSessionStore implements SessionStore {
     this.activeId = id;
     if (name) {
       await mkdir(this.dir, { recursive: true });
-      await appendFile(this.sessionFile(id), JSON.stringify({ __meta: 'session_name', name }) + '\n', 'utf-8');
+      const metadata = { __meta: 'session_name', name };
+      await appendFile(this.sessionFile(id), JSON.stringify(metadata) + '\n', 'utf-8');
     }
     return { id };
   }
@@ -191,7 +260,10 @@ export class JsonlSessionStore implements SessionStore {
    * 逐行容错读取消息，并在内存中移除末尾协议不完整的回合。
    * metadata、坏行和半写入尾行不会进入 Session；缺失或没有完整用户回合时返回 `null`。
    */
-  private async parseHistoryFile(path: string): Promise<ChatCompletionMessageParam[] | null> {
+  private async parseHistoryFile(
+    path: string,
+    excludeRunId?: string,
+  ): Promise<ChatCompletionMessageParam[] | null> {
     let raw: string;
     try {
       raw = await readFile(path, 'utf-8');
@@ -200,12 +272,30 @@ export class JsonlSessionStore implements SessionStore {
     }
 
     const msgs: ChatCompletionMessageParam[] = [];
+    const projectedRuns = new Set<string>();
     for (const line of raw.split('\n')) {
       const trimmed = line.trim();
       if (trimmed === '') continue;
       try {
-        const parsed = JSON.parse(trimmed) as { __meta?: string } | ChatCompletionMessageParam;
-        if (parsed && typeof parsed === 'object' && '__meta' in parsed) continue;
+        const parsed = JSON.parse(trimmed) as {
+          __meta?: string;
+          runId?: string;
+          messages?: unknown[];
+        } | ChatCompletionMessageParam;
+        if (parsed && typeof parsed === 'object' && '__meta' in parsed) {
+          if (
+            parsed.__meta === 'run_transcript'
+            && typeof parsed.runId === 'string'
+            && parsed.runId !== excludeRunId
+            && !projectedRuns.has(parsed.runId)
+            && Array.isArray(parsed.messages)
+            && parsed.messages.every(isModelMessage)
+          ) {
+            projectedRuns.add(parsed.runId);
+            msgs.push(...parsed.messages as ChatCompletionMessageParam[]);
+          }
+          continue;
+        }
         msgs.push(parsed as ChatCompletionMessageParam);
       } catch {
       }
@@ -215,6 +305,1008 @@ export class JsonlSessionStore implements SessionStore {
     const repaired = dropTrailingIncompleteTurn(msgs);
     if (repaired.every((m) => m.role === 'system')) return null;
     return repaired;
+  }
+}
+
+/**
+ * SQLite-backed RunStore：每次 checkpoint 在一个事务中同时提交最新快照和控制事件。
+ * 短外部投影可在 claim fence 内执行，防止 generation 在校验与副作用之间前进。
+ * Session transcript 是 terminal 投影，不参与活动 Run 的恢复判断。
+ */
+export class SqliteRunStore implements RunStore {
+  private readonly db: DatabaseSync;
+
+  constructor(filePath: string) {
+    mkdirSync(dirname(filePath), { recursive: true });
+    this.db = new DatabaseSync(filePath);
+    this.db.exec(`
+      PRAGMA foreign_keys = ON;
+      PRAGMA journal_mode = WAL;
+      PRAGMA synchronous = FULL;
+      PRAGMA busy_timeout = 5000;
+
+      CREATE TABLE IF NOT EXISTS runs (
+        run_id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('active', 'completed', 'blocked', 'aborted', 'failed')),
+        phase TEXT NOT NULL CHECK (phase IN ('ready_for_model', 'model_in_flight', 'dispatching_tools', 'projecting_session')),
+        round INTEGER NOT NULL CHECK (round >= 1),
+        generation INTEGER NOT NULL CHECK (generation >= 1),
+        state_json TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE UNIQUE INDEX IF NOT EXISTS one_active_run_per_session
+        ON runs(session_id) WHERE status = 'active';
+
+      CREATE TABLE IF NOT EXISTS run_events (
+        run_id TEXT NOT NULL,
+        sequence INTEGER NOT NULL CHECK (sequence >= 1),
+        event_type TEXT NOT NULL,
+        round INTEGER NOT NULL CHECK (round >= 1),
+        payload_json TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY(run_id, sequence),
+        FOREIGN KEY(run_id) REFERENCES runs(run_id)
+      );
+    `);
+  }
+
+  async create(input: CreateRunInput): Promise<DurableRun> {
+    const now = new Date().toISOString();
+    const run: DurableRun = {
+      schemaVersion: 1,
+      id: randomUUID(),
+      sessionId: input.sessionId,
+      instruction: input.instruction,
+      ...(input.templateContext ? { templateContext: input.templateContext } : {}),
+      status: 'active',
+      phase: 'ready_for_model',
+      round: 1,
+      maxRounds: input.maxRounds,
+      generation: 1,
+      modelId: input.modelId,
+      modelAttempts: {},
+      toolAttempts: {},
+      rounds: [],
+      actions: {},
+      trajectory: { steps: [], writes: 0, knowledgeUsed: [] },
+      progress: emptyDurableProgress(),
+      lastEventSeq: 1,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    this.transaction(() => {
+      this.db.prepare(
+        `INSERT INTO runs(
+          run_id, session_id, status, phase, round, generation,
+          state_json, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        run.id,
+        run.sessionId,
+        run.status,
+        run.phase,
+        run.round,
+        run.generation,
+        JSON.stringify(run),
+        now,
+        now,
+      );
+      this.insertEvent(run, 'RUN_CREATED', {
+        instruction: run.instruction,
+        templateContext: run.templateContext ?? null,
+        maxRounds: run.maxRounds,
+        modelId: run.modelId,
+      });
+    });
+    logCheckpoint(run, 'RUN_CREATED', {});
+    return cloneRun(run);
+  }
+
+  async get(runId: string): Promise<DurableRun | null> {
+    try {
+      const row = this.db.prepare('SELECT state_json FROM runs WHERE run_id = ?').get(runId);
+      return row ? parseRun(row.state_json) : null;
+    } catch (error) {
+      if (error instanceof RunCheckpointError) throw error;
+      throw new RunCheckpointError(
+        `Run state read failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+
+  async listActive(): Promise<DurableRunMeta[]> {
+    const rows = this.db.prepare(
+      `SELECT state_json FROM runs
+       WHERE status = 'active'
+       ORDER BY updated_at DESC, run_id ASC`,
+    ).all();
+    const active: DurableRunMeta[] = [];
+    for (const row of rows) {
+      try {
+        const run = parseRun(row.state_json);
+        active.push({
+          id: run.id,
+          sessionId: run.sessionId,
+          instruction: run.instruction,
+          phase: run.phase,
+          round: run.round,
+          ...(run.wait ? { wait: { ...run.wait } } : {}),
+          updatedAt: run.updatedAt,
+        });
+      } catch {
+      }
+    }
+    return active;
+  }
+
+  async claim(runId: string): Promise<DurableRun | null> {
+    let claimed: DurableRun | null = null;
+    this.transaction(() => {
+      const row = this.db.prepare(
+        `SELECT state_json FROM runs WHERE run_id = ? AND status = 'active'`,
+      ).get(runId);
+      if (!row) return;
+      const run = parseRun(row.state_json);
+      run.generation++;
+      const unknownActionIds: string[] = [];
+      const now = new Date().toISOString();
+      for (const action of Object.values(run.actions)) {
+        if (action.status !== 'dispatching' || hasToolResult(run, action)) continue;
+        action.status = 'unknown';
+        action.updatedAt = now;
+        unknownActionIds.push(action.id);
+      }
+      const payload = {
+        generation: run.generation,
+        ...(unknownActionIds.length > 0 ? { unknownActionIds } : {}),
+      };
+      claimed = this.writeMutation(run, 'RECOVERY_CLAIMED', payload);
+    });
+    const committed = claimed as DurableRun | null;
+    if (committed) {
+      const unknownActionIds = Object.values(committed.actions)
+        .filter((action) => action.status === 'unknown')
+        .map((action) => action.id);
+      logCheckpoint(committed, 'RECOVERY_CLAIMED', {
+        ...(unknownActionIds.length > 0 ? { unknownActionIds } : {}),
+      });
+    }
+    return committed ? cloneRun(committed) : null;
+  }
+
+  /**
+   * 以 SQLite write transaction 把 claim 校验和短外部投影放进同一个 fencing 窗口。
+   *
+   * @param claim - 调用者当前持有的 Run generation。
+   * @param operation - 只接受 fenced claim 的短外部投影；不得重入 RunStore。
+   * @returns 外部投影的原始结果。
+   * @remarks transaction 不会回滚已经追加到外部存储的记录；该记录必须自带稳定 ID，
+   * 让后续 owner 在进程崩溃后复用。回调期间新的 `/resume` claim 会等待或失败。
+   */
+  async withClaimFence<T>(
+    claim: RunClaim,
+    operation: (fencedClaim: FencedRunClaim) => Promise<T>,
+  ): Promise<T> {
+    let active = false;
+    try {
+      this.db.exec('BEGIN IMMEDIATE');
+      active = true;
+      this.ownedActiveRun(claim);
+      const result = await operation(claim as FencedRunClaim);
+      this.db.exec('COMMIT');
+      active = false;
+      return result;
+    } catch (error) {
+      if (active) {
+        try {
+          this.db.exec('ROLLBACK');
+        } catch {
+        }
+      }
+      if (error instanceof RunCheckpointError) throw error;
+      throw new RunCheckpointError(
+        `Run claim fence failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+
+  async recordRecoveryObservation(
+    claim: RunClaim,
+    observation: { url: string; snapshot: string },
+  ): Promise<DurableRun> {
+    return this.mutate(claim, 'RECOVERY_OBSERVATION', (run) => {
+      run.recoveryObservation = observation;
+      return observation;
+    });
+  }
+
+  async markModelStarted(claim: RunClaim, round: number): Promise<DurableRun> {
+    return this.mutate(claim, 'MODEL_STARTED', (run) => {
+      if (
+        run.round !== round
+        || (run.phase !== 'ready_for_model' && run.phase !== 'model_in_flight')
+        || run.rounds.some((item) => item.round === round)
+      ) throw transitionError(run, `cannot start model round ${round}`);
+      const key = String(round);
+      const attempt = (run.modelAttempts[key] ?? 0) + 1;
+      run.modelAttempts[key] = attempt;
+      run.phase = 'model_in_flight';
+      return { logicalStepId: `model:${round}`, eventRound: round, attempt };
+    });
+  }
+
+  async commitModel(
+    claim: RunClaim,
+    round: number,
+    response: import('../../runtime/llm/types.js').LlmResponse,
+    toolsetDigest: string,
+    capabilityBindings: RunCapabilityBinding[],
+    completion?: Omit<PrepareCompletionInput, 'round' | 'source' | 'toolCallId'>,
+  ): Promise<DurableRun> {
+    return this.mutate(claim, 'MODEL_COMPLETED', (run, now) => {
+      if (
+        run.round !== round
+        || run.phase !== 'model_in_flight'
+        || run.rounds.some((item) => item.round === round)
+      ) throw transitionError(run, `cannot complete model round ${round}`);
+      if (completion && response.toolCalls.length > 0) {
+        throw transitionError(run, 'an implicit completion candidate cannot contain tool calls');
+      }
+      if (!completion && response.toolCalls.length === 0) {
+        throw transitionError(run, 'a model result without tool calls requires a completion candidate');
+      }
+      const checkpoint: DurableModelRound = {
+        round,
+        response,
+        toolsetDigest,
+        capabilityBindings,
+        toolResults: {},
+      };
+      run.rounds.push(checkpoint);
+      run.phase = 'dispatching_tools';
+      if (completion) {
+        run.completion = {
+          id: durableCompletionId(run.id, round),
+          round,
+          source: 'model_response',
+          outcome: completion.outcome,
+          summary: completion.summary,
+          status: 'checking',
+          requestedAt: now,
+        };
+      }
+      return {
+        logicalStepId: `model:${round}`,
+        eventRound: round,
+        response,
+        toolsetDigest,
+        capabilityBindings,
+        completion: run.completion ?? null,
+      };
+    });
+  }
+
+  async markToolStarted(
+    claim: RunClaim,
+    round: number,
+    call: import('../../runtime/llm/types.js').ToolCall,
+  ): Promise<DurableRun> {
+    return this.mutate(claim, 'TOOL_STARTED', (run) => {
+      const checkpoint = activeModelRound(run, round);
+      if (!checkpoint.response.toolCalls.some((candidate) => candidate.id === call.id)) {
+        throw transitionError(run, `tool call ${call.id} does not belong to round ${round}`);
+      }
+      if (checkpoint.toolResults[call.id]) {
+        throw transitionError(run, `tool call ${call.id} is already completed`);
+      }
+      const key = toolStepKey(round, call.id);
+      const attempt = (run.toolAttempts[key] ?? 0) + 1;
+      run.toolAttempts[key] = attempt;
+      return {
+        logicalStepId: `tool:${round}:${call.id}`,
+        eventRound: round,
+        attempt,
+        call,
+      };
+    });
+  }
+
+  async prepareAction(
+    claim: RunClaim,
+    input: PrepareActionInput,
+  ): Promise<DurableRun> {
+    return this.mutate(claim, (run) => (
+      run.wait ? 'ACTION_APPROVAL_REQUESTED' : 'ACTION_AUTHORIZED_BY_POLICY'
+    ), (run, now) => {
+      const checkpoint = activeModelRound(run, input.round);
+      if (!checkpoint.response.toolCalls.some((call) => call.id === input.toolCallId)) {
+        throw transitionError(run, `action tool call ${input.toolCallId} is not in round ${input.round}`);
+      }
+      const id = durableActionId(run.id, input.round, input.toolCallId);
+      if (run.actions[id] || actionForTool(run, input.round, input.toolCallId)) {
+        throw transitionError(run, `action ${id} is already prepared`);
+      }
+      if (run.wait) {
+        throw transitionError(run, `run already waits for action ${run.wait.actionId}`);
+      }
+      const intentDigest = durableIntentDigest({
+        verb: input.verb,
+        pageDigest: input.pageDigest,
+        ...(input.target ? { target: input.target } : {}),
+        effect: input.reconciliation,
+      });
+      const human = input.authorization.mode === 'human';
+      if (human && !input.authorization.strength) {
+        throw transitionError(run, `action ${id} has no human approval strength`);
+      }
+      const requestId = human
+        ? durableApprovalRequestId(
+            id,
+            intentDigest,
+            input.authorization.payloadDigest,
+            input.authorization.presentationDigest,
+          )
+        : undefined;
+      const action: DurableAction = {
+        id,
+        round: input.round,
+        toolCallId: input.toolCallId,
+        verb: input.verb,
+        purpose: input.purpose,
+        status: human ? 'awaiting_approval' : 'authorized',
+        pageDigest: input.pageDigest,
+        ...(input.target ? { target: input.target } : {}),
+        reconciliation: input.reconciliation,
+        intentDigest,
+        authorization: human
+          ? {
+              mode: 'human',
+              status: 'pending',
+              permissionLevel: input.authorization.permissionLevel,
+              strength: input.authorization.strength!,
+              sensitivity: input.authorization.sensitivity,
+              ...(input.authorization.sensitivityReason
+                ? { sensitivityReason: input.authorization.sensitivityReason }
+                : {}),
+              payloadDigest: input.authorization.payloadDigest,
+              presentationDigest: input.authorization.presentationDigest,
+              requestId: requestId!,
+              requestedAt: now,
+            }
+          : {
+              mode: 'auto',
+              status: 'approved',
+              permissionLevel: input.authorization.permissionLevel,
+              sensitivity: input.authorization.sensitivity,
+              ...(input.authorization.sensitivityReason
+                ? { sensitivityReason: input.authorization.sensitivityReason }
+                : {}),
+              payloadDigest: input.authorization.payloadDigest,
+              presentationDigest: input.authorization.presentationDigest,
+              authorizedAt: now,
+            },
+        preparedAt: now,
+        updatedAt: now,
+      };
+      run.actions[id] = action;
+      if (requestId) {
+        run.wait = {
+          kind: 'approval',
+          actionId: id,
+          requestId,
+          since: now,
+        };
+      }
+      return {
+        logicalStepId: `action:${input.round}:${input.toolCallId}`,
+        actionId: id,
+        actionStatus: action.status,
+        ...(requestId ? { requestId } : {}),
+        eventRound: input.round,
+      };
+    });
+  }
+
+  async authorizeAction(
+    claim: RunClaim,
+    actionId: string,
+    requestId: string,
+  ): Promise<DurableRun> {
+    return this.decideActionApproval(claim, actionId, requestId, { kind: 'approved' });
+  }
+
+  async rejectAction(
+    claim: RunClaim,
+    actionId: string,
+    requestId: string,
+    result: RejectActionInput,
+  ): Promise<DurableRun> {
+    return this.decideActionApproval(
+      claim,
+      actionId,
+      requestId,
+      { kind: 'rejected', result },
+    );
+  }
+
+  async prepareCompletion(
+    claim: RunClaim,
+    input: PrepareCompletionInput,
+  ): Promise<DurableRun> {
+    return this.mutate(claim, 'COMPLETION_CHECK_STARTED', (run, now) => {
+      if (input.source !== 'finish_tool' || !input.toolCallId) {
+        throw transitionError(run, 'an explicit completion candidate requires a finish tool call');
+      }
+      const checkpoint = activeModelRound(run, input.round);
+      if (!checkpoint.response.toolCalls.some((call) => call.id === input.toolCallId)) {
+        throw transitionError(
+          run,
+          `completion tool call ${input.toolCallId} does not belong to round ${input.round}`,
+        );
+      }
+      const id = durableCompletionId(run.id, input.round, input.toolCallId);
+      if (run.completion?.status === 'checking') {
+        throw transitionError(run, `completion candidate ${run.completion.id} is already checking`);
+      }
+      run.completion = {
+        id,
+        round: input.round,
+        source: input.source,
+        toolCallId: input.toolCallId,
+        outcome: input.outcome,
+        summary: input.summary,
+        status: 'checking',
+        requestedAt: now,
+      };
+      return {
+        logicalStepId: `completion:${input.round}:${input.toolCallId}`,
+        candidateId: id,
+        source: input.source,
+        outcome: input.outcome,
+        eventRound: input.round,
+      };
+    });
+  }
+
+  async recordCompletionWitness(
+    claim: RunClaim,
+    candidateId: string,
+    witness: CompletionWitnessInput,
+  ): Promise<DurableRun> {
+    return this.mutate(claim, 'COMPLETION_WITNESS_RECORDED', (run, now) => {
+      const candidate = run.completion;
+      if (!candidate || candidate.id !== candidateId || candidate.status !== 'checking') {
+        throw transitionError(run, `completion candidate ${candidateId} is not checking`);
+      }
+      if (candidate.outcome !== 'done') {
+        throw transitionError(run, 'a blocked completion candidate cannot record a success witness');
+      }
+      dispatchModelRound(run, candidate.round);
+      const expectedActionIds = completionEffectFrontier(run).map((action) => action.id);
+      if (!sameStrings(witness.actionIds, expectedActionIds)) {
+        throw transitionError(run, 'completion witness does not match the final effect frontier');
+      }
+      if (!isFactDigest(witness.urlDigest) || !isFactDigest(witness.structureDigest)) {
+        throw transitionError(run, 'completion witness contains an invalid page digest');
+      }
+      candidate.witness = {
+        generation: claim.generation,
+        observedAt: now,
+        urlDigest: witness.urlDigest,
+        structureDigest: witness.structureDigest,
+        actionIds: [...witness.actionIds],
+      };
+      return {
+        logicalStepId: `completion:${candidate.round}:${candidate.toolCallId ?? 'model'}`,
+        candidateId,
+        witnessGeneration: claim.generation,
+        urlDigest: witness.urlDigest,
+        structureDigest: witness.structureDigest,
+        actionIds: [...witness.actionIds],
+        eventRound: candidate.round,
+      };
+    });
+  }
+
+  async resolveCompletion(
+    claim: RunClaim,
+    candidateId: string,
+    decision:
+      | { status: 'verified' }
+      | { status: 'rejected'; reason: string },
+  ): Promise<DurableRun> {
+    return this.mutate(
+      claim,
+      decision.status === 'verified' ? 'COMPLETION_VERIFIED' : 'COMPLETION_REJECTED',
+      (run, now) => {
+        const candidate = run.completion;
+        if (!candidate || candidate.id !== candidateId || candidate.status !== 'checking') {
+          throw transitionError(run, `completion candidate ${candidateId} is not checking`);
+        }
+        if (run.wait) {
+          throw transitionError(run, `cannot resolve completion while waiting for ${run.wait.kind}`);
+        }
+        const checkpoint = dispatchModelRound(run, candidate.round);
+        if (decision.status === 'verified' && candidate.outcome === 'done') {
+          const expectedActionIds = completionEffectFrontier(run).map((action) => action.id);
+          if (
+            candidate.witness?.generation !== claim.generation
+            || !sameStrings(candidate.witness.actionIds, expectedActionIds)
+          ) {
+            throw transitionError(
+              run,
+              `completion candidate ${candidateId} has no witness from generation ${claim.generation}`,
+            );
+          }
+        }
+        candidate.status = decision.status;
+        candidate.resolvedAt = now;
+        if (decision.status === 'rejected') {
+          candidate.reason = decision.reason;
+          delete candidate.witness;
+        }
+
+        if (candidate.source === 'finish_tool') {
+          const callId = candidate.toolCallId!;
+          if (checkpoint.toolResults[callId]) {
+            throw transitionError(run, `completion tool call ${callId} is already completed`);
+          }
+          checkpoint.toolResults[callId] = {
+            content: decision.status === 'verified' ? 'acknowledged' : decision.reason,
+            completedAt: now,
+            ...(decision.status === 'rejected' ? { synthetic: true } : {}),
+            ...(decision.status === 'verified'
+              ? { stop: { outcome: candidate.outcome, summary: candidate.summary } }
+              : {}),
+          };
+          completeSiblingCalls(
+            checkpoint,
+            now,
+            decision.status === 'verified'
+              ? 'This tool call was not executed because finish ended the run.'
+              : 'This tool call was not executed because the completion check ended this dispatch.',
+          );
+        } else if (checkpoint.response.toolCalls.length > 0) {
+          throw transitionError(run, 'an implicit completion candidate has tool calls');
+        }
+
+        const progress = recordDurableRoundProgress(run, checkpoint, now);
+
+        if (decision.status === 'verified') {
+          run.phase = 'projecting_session';
+          run.pendingTerminal = {
+            stopReason: candidate.outcome,
+            summary: candidate.summary,
+          };
+        } else {
+          run.phase = 'ready_for_model';
+          run.round = candidate.round + 1;
+          applyProgressStop(run, now);
+        }
+        return {
+          logicalStepId: `completion:${candidate.round}:${candidate.toolCallId ?? 'model'}`,
+          candidateId,
+          completionStatus: decision.status,
+          progress: progressPayload(run, progress),
+          eventRound: candidate.round,
+          ...(decision.status === 'rejected' ? { reason: decision.reason } : {}),
+        };
+      },
+    );
+  }
+
+  /** 同一 request 的同一决定无操作返回；相反决定永远不能覆盖既有事实。 */
+  private async decideActionApproval(
+    claim: RunClaim,
+    actionId: string,
+    requestId: string,
+    decision:
+      | { kind: 'approved' }
+      | { kind: 'rejected'; result: RejectActionInput },
+  ): Promise<DurableRun> {
+    let committed: DurableRun | undefined;
+    let idempotent = false;
+    let payload: Record<string, unknown> = {};
+    this.transaction(() => {
+      const run = this.ownedActiveRun(claim);
+      const action = run.actions[actionId];
+      const authorization = action?.authorization;
+      if (
+        !action
+        || authorization?.mode !== 'human'
+        || authorization.requestId !== requestId
+      ) throw transitionError(run, `approval ${requestId} does not belong to action ${actionId}`);
+
+      if (authorization.status !== 'pending') {
+        const sameDecision = authorization.status === decision.kind;
+        const completeRejection = decision.kind !== 'rejected'
+          || (action.status === 'cancelled' && hasToolResult(run, action));
+        if (!sameDecision || !completeRejection) {
+          throw transitionError(
+            run,
+            `approval ${requestId} cannot change from ${authorization.status} to ${decision.kind}`,
+          );
+        }
+        committed = run;
+        idempotent = true;
+        return;
+      }
+
+      if (
+        action.status !== 'awaiting_approval'
+        || run.wait?.kind !== 'approval'
+        || run.wait.actionId !== actionId
+        || run.wait.requestId !== requestId
+      ) throw transitionError(run, `approval ${requestId} is not the active wait`);
+
+      const now = new Date().toISOString();
+      const checkpoint = activeModelRound(run, action.round);
+      authorization.status = decision.kind;
+      authorization.decidedAt = now;
+      action.updatedAt = now;
+      delete run.wait;
+      let progress: DurableProgressRound | undefined;
+
+      if (decision.kind === 'approved') {
+        action.status = 'authorized';
+      } else {
+        if (checkpoint.toolResults[action.toolCallId]) {
+          throw transitionError(run, `tool call ${action.toolCallId} is already completed`);
+        }
+        action.status = 'cancelled';
+        action.auditRecorded = false;
+        action.resolutionSummary = decision.result.summary;
+        checkpoint.toolResults[action.toolCallId] = {
+          content: decision.result.content,
+          completedAt: now,
+          synthetic: true,
+        };
+        run.trajectory = cloneTrajectory(decision.result.trajectory);
+        if (checkpoint.response.toolCalls.every((call) => checkpoint.toolResults[call.id])) {
+          run.phase = 'ready_for_model';
+          run.round = action.round + 1;
+          progress = recordDurableRoundProgress(run, checkpoint, now);
+          applyProgressStop(run, now);
+        }
+      }
+
+      payload = {
+        logicalStepId: `action:${action.round}:${action.toolCallId}`,
+        actionId,
+        actionStatus: action.status,
+        requestId,
+        decision: decision.kind,
+        eventRound: action.round,
+        ...(decision.kind === 'rejected'
+          ? { toolCallId: action.toolCallId, result: decision.result }
+          : {}),
+        ...(progress ? { progress: progressPayload(run, progress) } : {}),
+      };
+      committed = this.writeMutation(
+        run,
+        decision.kind === 'approved' ? 'ACTION_APPROVED' : 'ACTION_REJECTED',
+        payload,
+        now,
+      );
+    });
+    if (!committed) {
+      throw new RunCheckpointError(`Run ${claim.runId} approval decision did not commit.`);
+    }
+    if (!idempotent) {
+      logCheckpoint(
+        committed,
+        decision.kind === 'approved' ? 'ACTION_APPROVED' : 'ACTION_REJECTED',
+        payload,
+      );
+    }
+    return cloneRun(committed);
+  }
+
+  async markActionDispatching(
+    claim: RunClaim,
+    actionId: string,
+  ): Promise<DurableRun> {
+    return this.mutate(claim, 'ACTION_DISPATCH_STARTED', (run, now) => {
+      const action = run.actions[actionId];
+      if (!action || action.status !== 'authorized') {
+        throw transitionError(run, `action ${actionId} cannot start dispatch`);
+      }
+      activeModelRound(run, action.round);
+      action.status = 'dispatching';
+      action.updatedAt = now;
+      return {
+        logicalStepId: `action:${action.round}:${action.toolCallId}`,
+        actionId,
+        actionStatus: 'dispatching',
+        eventRound: action.round,
+      };
+    });
+  }
+
+  async commitToolResult(
+    claim: RunClaim,
+    round: number,
+    callId: string,
+    result: CommitToolResultInput,
+  ): Promise<DurableRun> {
+    return this.mutate(claim, (run) => {
+      const action = actionForTool(run, round, callId);
+      return action?.authorization?.mode === 'human'
+        && action.authorization.status === 'rejected'
+        ? 'ACTION_REJECTED'
+        : 'TOOL_COMPLETED';
+    }, (run, now) => {
+      const checkpoint = activeModelRound(run, round);
+      const calls = checkpoint.response.toolCalls;
+      if (!calls.some((call) => call.id === callId)) {
+        throw transitionError(run, `tool call ${callId} does not belong to round ${round}`);
+      }
+      if (checkpoint.toolResults[callId]) {
+        throw transitionError(run, `tool call ${callId} is already completed`);
+      }
+      const action = actionForTool(run, round, callId);
+      if (action && !result.action) {
+        throw transitionError(run, `action ${action.id} requires an explicit result`);
+      }
+      if (!action && result.action) {
+        throw transitionError(run, `tool call ${callId} has no prepared action`);
+      }
+      if (action && result.action) {
+        if (result.action.actionId !== action.id) {
+          throw transitionError(run, `action result ${result.action.actionId} does not match ${action.id}`);
+        }
+        if (!canResolveAction(action.status, result.action.status)) {
+          throw transitionError(
+            run,
+            `action ${action.id} cannot move from ${action.status} to ${result.action.status}`,
+          );
+        }
+        const wasAwaitingApproval = action.status === 'awaiting_approval';
+        action.status = result.action.status;
+        if (
+          wasAwaitingApproval
+          && result.action.status === 'cancelled'
+          && action.authorization?.mode === 'human'
+        ) {
+          action.authorization.status = 'rejected';
+          action.authorization.decidedAt = now;
+          if (
+            run.wait?.kind === 'approval'
+            && run.wait.actionId === action.id
+            && run.wait.requestId === action.authorization.requestId
+          ) delete run.wait;
+        }
+        action.auditRecorded = result.action.auditRecorded;
+        action.resolutionSummary = result.action.summary;
+        action.updatedAt = now;
+      }
+      checkpoint.toolResults[callId] = {
+        content: result.content,
+        completedAt: now,
+        ...(result.evidencePack ? { evidencePack: result.evidencePack } : {}),
+        ...(result.synthetic ? { synthetic: true } : {}),
+        ...(result.stop ? { stop: result.stop } : {}),
+      };
+      run.trajectory = cloneTrajectory(result.trajectory);
+      let roundClosed = false;
+
+      if (result.action?.status === 'recovery_required') {
+        completeSiblingCalls(
+          checkpoint,
+          now,
+          'This tool call was not executed because an earlier write requires recovery.',
+        );
+        run.phase = 'projecting_session';
+        run.pendingTerminal = {
+          stopReason: 'blocked',
+          summary: result.action.summary,
+        };
+        roundClosed = true;
+      } else if (result.stop) {
+        completeSiblingCalls(
+          checkpoint,
+          now,
+          'This tool call was not executed because finish ended the run.',
+        );
+        run.phase = 'projecting_session';
+        run.pendingTerminal = {
+          stopReason: result.stop.outcome,
+          summary: result.stop.summary,
+        };
+        roundClosed = true;
+      } else if (calls.every((call) => checkpoint.toolResults[call.id])) {
+        run.phase = 'ready_for_model';
+        run.round = round + 1;
+        roundClosed = true;
+      }
+      const progress = roundClosed
+        ? recordDurableRoundProgress(run, checkpoint, now)
+        : undefined;
+      if (progress && run.phase === 'ready_for_model') applyProgressStop(run, now);
+
+      return {
+        logicalStepId: `tool:${round}:${callId}`,
+        eventRound: round,
+        callId,
+        ...(result.action
+          ? {
+              actionId: result.action.actionId,
+              actionStatus: result.action.status,
+            }
+          : {}),
+        ...(progress ? { progress: progressPayload(run, progress) } : {}),
+        result,
+      };
+    });
+  }
+
+  async prepareTerminal(
+    claim: RunClaim,
+    terminal: PendingRunTerminal,
+    pendingToolContent?: string,
+  ): Promise<DurableRun> {
+    return this.mutate(claim, 'RUN_TERMINAL_PREPARED', (run, now) => {
+      if (run.completion?.status === 'checking') {
+        throw transitionError(run, `cannot terminalize while completion ${run.completion.id} is checking`);
+      }
+      if (run.wait) {
+        throw transitionError(run, `cannot terminalize while waiting for ${run.wait.kind}`);
+      }
+      const checkpoint = run.rounds.find((candidate) => candidate.round === run.round);
+      if (checkpoint) {
+        const missing = checkpoint.response.toolCalls.filter(
+          (call) => !checkpoint.toolResults[call.id],
+        );
+        if (missing.length > 0 && !pendingToolContent) {
+          throw transitionError(run, 'pending tool calls require an explicit terminal result');
+        }
+        for (const call of missing) {
+          const action = actionForTool(run, checkpoint.round, call.id);
+          if (action && !isResolvedAction(action.status)) {
+            action.status = action.status === 'intent_committed'
+              ? 'cancelled'
+              : 'recovery_required';
+            action.auditRecorded = false;
+            action.resolutionSummary = pendingToolContent!;
+            action.updatedAt = now;
+          }
+          checkpoint.toolResults[call.id] = {
+            content: pendingToolContent!,
+            completedAt: now,
+            synthetic: true,
+          };
+        }
+      }
+      run.phase = 'projecting_session';
+      run.pendingTerminal = terminal;
+      return {
+        terminal,
+        pendingToolContent: pendingToolContent ?? null,
+      };
+    });
+  }
+
+  async completeProjection(claim: RunClaim): Promise<DurableRun> {
+    return this.mutate(claim, terminalEventType, (run) => {
+      if (run.phase !== 'projecting_session' || !run.pendingTerminal) {
+        throw transitionError(run, 'cannot complete a session projection');
+      }
+      run.status = statusForStopReason(run.pendingTerminal.stopReason);
+      return { terminal: run.pendingTerminal };
+    });
+  }
+
+  private mutate(
+    claim: RunClaim,
+    eventType: string | ((run: DurableRun) => string),
+    operation: (run: DurableRun, now: string) => Record<string, unknown>,
+  ): DurableRun {
+    let committed: DurableRun | undefined;
+    let payload: Record<string, unknown> = {};
+    let resolvedEvent = '';
+    this.transaction(() => {
+      const run = this.ownedActiveRun(claim);
+      const now = new Date().toISOString();
+      payload = operation(run, now);
+      resolvedEvent = typeof eventType === 'function' ? eventType(run) : eventType;
+      committed = this.writeMutation(run, resolvedEvent, payload, now);
+    });
+    if (!committed) throw new RunCheckpointError(`Run ${claim.runId} checkpoint did not commit.`);
+    logCheckpoint(committed, resolvedEvent, payload);
+    return cloneRun(committed);
+  }
+
+  /**
+   * 返回 claim 当前拥有的 active Run。
+   *
+   * @param claim - 需要重新校验的 Run generation。
+   * @returns 与 claim 匹配的 active Run。
+   * @remarks 调用方必须已经持有 SQLite transaction。
+   */
+  private ownedActiveRun(claim: RunClaim): DurableRun {
+    const row = this.db.prepare(
+      `SELECT state_json FROM runs WHERE run_id = ? AND status = 'active'`,
+    ).get(claim.runId);
+    if (!row) throw new RunCheckpointError(`Active run ${claim.runId} was not found.`);
+    const run = parseRun(row.state_json);
+    if (run.generation !== claim.generation) {
+      throw new RunCheckpointError(`Run ${claim.runId} is owned by a newer recovery generation.`);
+    }
+    return run;
+  }
+
+  private writeMutation(
+    run: DurableRun,
+    eventType: string,
+    payload: Record<string, unknown>,
+    now = new Date().toISOString(),
+  ): DurableRun {
+    run.lastEventSeq++;
+    run.updatedAt = now;
+    const updated = this.db.prepare(
+      `UPDATE runs
+       SET status = ?, phase = ?, round = ?, generation = ?, state_json = ?, updated_at = ?
+       WHERE run_id = ?`,
+    ).run(
+      run.status,
+      run.phase,
+      run.round,
+      run.generation,
+      JSON.stringify(run),
+      now,
+      run.id,
+    );
+    if (Number(updated.changes) !== 1) {
+      throw new RunCheckpointError(`Run ${run.id} checkpoint lost its owner.`);
+    }
+    this.insertEvent(run, eventType, payload, now);
+    return run;
+  }
+
+  private insertEvent(
+    run: DurableRun,
+    eventType: string,
+    payload: Record<string, unknown>,
+    now = run.updatedAt,
+  ): void {
+    this.db.prepare(
+      `INSERT INTO run_events(run_id, sequence, event_type, round, payload_json, created_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    ).run(
+      run.id,
+      run.lastEventSeq,
+      eventType,
+      eventRound(run, payload),
+      JSON.stringify(payload),
+      now,
+    );
+  }
+
+  private transaction<T>(operation: () => T): T {
+    let active = false;
+    try {
+      this.db.exec('BEGIN IMMEDIATE');
+      active = true;
+      const result = operation();
+      this.db.exec('COMMIT');
+      active = false;
+      return result;
+    } catch (error) {
+      if (active) {
+        try {
+          this.db.exec('ROLLBACK');
+        } catch {
+        }
+      }
+      if (error instanceof RunCheckpointError) throw error;
+      throw new RunCheckpointError(
+        `Run checkpoint failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
   }
 }
 
@@ -233,4 +1325,235 @@ function deriveName(msgs: ChatCompletionMessageParam[] | null): string {
   return text.length > DERIVED_NAME_MAX_CHARS
     ? text.slice(0, DERIVED_NAME_MAX_CHARS) + '…'
     : text;
+}
+
+function isModelMessage(value: unknown): value is ChatCompletionMessageParam {
+  return Boolean(
+    value
+    && typeof value === 'object'
+    && 'role' in value
+    && typeof value.role === 'string',
+  );
+}
+
+function parseRun(value: unknown): DurableRun {
+  if (typeof value !== 'string') throw new RunCheckpointError('Run state row is missing JSON.');
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(value);
+  } catch {
+    throw new RunCheckpointError('Run state row contains invalid JSON.');
+  }
+  if (
+    !parsed
+    || typeof parsed !== 'object'
+    || !('schemaVersion' in parsed)
+    || parsed.schemaVersion !== 1
+    || !('id' in parsed)
+    || typeof parsed.id !== 'string'
+    || !('sessionId' in parsed)
+    || typeof parsed.sessionId !== 'string'
+    || !('status' in parsed)
+    || typeof parsed.status !== 'string'
+    || !('phase' in parsed)
+    || typeof parsed.phase !== 'string'
+    || !('rounds' in parsed)
+    || !Array.isArray(parsed.rounds)
+  ) throw new RunCheckpointError('Run state row has an unsupported shape.');
+  const run = parsed as DurableRun;
+  // Phase 1 schema-1 rows predate explicit Action State. The additive field is
+  // normalized here so old active runs remain resumable without a migration.
+  if (!run.actions || typeof run.actions !== 'object' || Array.isArray(run.actions)) {
+    run.actions = {};
+  }
+  if (!run.progress || typeof run.progress !== 'object' || Array.isArray(run.progress)) {
+    run.progress = emptyDurableProgress();
+  }
+  // Schema-1 Actions created before intentDigest derive the same non-sensitive
+  // binding on read, so active Runs remain resumable without rewriting history.
+  for (const action of Object.values(run.actions)) {
+    if (typeof action.intentDigest === 'string' && action.intentDigest.length > 0) continue;
+    action.intentDigest = durableIntentDigest({
+      verb: action.verb,
+      pageDigest: action.pageDigest,
+      ...(action.target ? { target: action.target } : {}),
+      effect: action.reconciliation,
+    });
+  }
+  return run;
+}
+
+function cloneRun(run: DurableRun): DurableRun {
+  return JSON.parse(JSON.stringify(run)) as DurableRun;
+}
+
+function cloneTrajectory(
+  trajectory: CommitToolResultInput['trajectory'],
+): CommitToolResultInput['trajectory'] {
+  return JSON.parse(JSON.stringify(trajectory)) as CommitToolResultInput['trajectory'];
+}
+
+function activeModelRound(run: DurableRun, round: number): DurableModelRound {
+  if (run.completion?.status === 'checking') {
+    throw transitionError(run, `completion ${run.completion.id} must resolve before tool dispatch`);
+  }
+  return dispatchModelRound(run, round);
+}
+
+/** 返回处于工具分发 phase 的模型 checkpoint；completion resolver 是唯一允许的子游标调用方。 */
+function dispatchModelRound(run: DurableRun, round: number): DurableModelRound {
+  if (run.phase !== 'dispatching_tools' || run.round !== round) {
+    throw transitionError(run, `round ${round} is not dispatching tools`);
+  }
+  const checkpoint = run.rounds.find((candidate) => candidate.round === round);
+  if (!checkpoint) throw transitionError(run, `round ${round} has no model checkpoint`);
+  return checkpoint;
+}
+
+function actionForTool(
+  run: DurableRun,
+  round: number,
+  toolCallId: string,
+): DurableAction | undefined {
+  return Object.values(run.actions).find(
+    (action) => action.round === round && action.toolCallId === toolCallId,
+  );
+}
+
+function hasToolResult(run: DurableRun, action: DurableAction): boolean {
+  return Boolean(
+    run.rounds.find((round) => round.round === action.round)?.toolResults[action.toolCallId],
+  );
+}
+
+function canResolveAction(
+  from: DurableActionStatus,
+  to: Extract<DurableActionStatus, 'verified' | 'failed' | 'cancelled' | 'recovery_required'>,
+): boolean {
+  if (from === 'intent_committed') return to === 'cancelled' || to === 'recovery_required';
+  if (from === 'awaiting_approval' || from === 'authorized') {
+    return to === 'cancelled' || to === 'recovery_required';
+  }
+  return (from === 'dispatching' || from === 'unknown') && isResolvedAction(to);
+}
+
+function isResolvedAction(status: DurableActionStatus): boolean {
+  return status === 'verified'
+    || status === 'failed'
+    || status === 'cancelled'
+    || status === 'recovery_required';
+}
+
+function completeSiblingCalls(
+  checkpoint: DurableModelRound,
+  now: string,
+  content: string,
+): void {
+  for (const call of checkpoint.response.toolCalls) {
+    if (checkpoint.toolResults[call.id]) continue;
+    checkpoint.toolResults[call.id] = {
+      content,
+      completedAt: now,
+      synthetic: true,
+    };
+  }
+}
+
+function toolStepKey(round: number, callId: string): string {
+  return `${round}:${callId}`;
+}
+
+function transitionError(run: DurableRun, message: string): RunCheckpointError {
+  return new RunCheckpointError(
+    `Run ${run.id} ${message} from ${run.status}/${run.phase} at round ${run.round}.`,
+  );
+}
+
+function progressPayload(run: DurableRun, round: DurableProgressRound): Record<string, unknown> {
+  return {
+    observedFactDigests: [...round.observedFactDigests],
+    novelFactDigests: [...round.novelFactDigests],
+    attemptDigest: round.attemptDigest,
+    frontierDigest: round.frontierDigest,
+    consecutiveNoProgressRounds: run.progress.consecutiveNoProgressRounds,
+    ...(run.progress.terminal ? { terminal: { ...run.progress.terminal } } : {}),
+  };
+}
+
+function applyProgressStop(run: DurableRun, detectedAt: string): void {
+  const stop = durableProgressStop(run.progress);
+  if (!stop) return;
+  run.progress.terminal = {
+    reason: stop.reason,
+    round: stop.round,
+    detectedAt,
+  };
+  run.phase = 'projecting_session';
+  run.pendingTerminal = {
+    stopReason: 'blocked',
+    summary: stop.summary,
+  };
+}
+
+function sameStrings(left: readonly string[], right: readonly string[]): boolean {
+  return left.length === right.length && left.every((value, index) => value === right[index]);
+}
+
+function isFactDigest(value: string): boolean {
+  return /^[a-f0-9]{64}$/.test(value);
+}
+
+function statusForStopReason(reason: PendingRunTerminal['stopReason']): DurableRunStatus {
+  switch (reason) {
+    case 'done':
+      return 'completed';
+    case 'blocked':
+      return 'blocked';
+    case 'aborted':
+      return 'aborted';
+    case 'max_rounds':
+    case 'error':
+      return 'failed';
+  }
+}
+
+function terminalEventType(run: DurableRun): string {
+  switch (run.pendingTerminal?.stopReason) {
+    case 'done':
+      return 'RUN_COMPLETED';
+    case 'blocked':
+      return 'RUN_BLOCKED';
+    case 'aborted':
+      return 'RUN_ABORTED';
+    case 'max_rounds':
+    case 'error':
+    default:
+      return 'RUN_FAILED';
+  }
+}
+
+function logCheckpoint(
+  run: DurableRun,
+  event: string,
+  payload: Record<string, unknown>,
+): void {
+  debugLog(`[run-checkpoint] ${JSON.stringify({
+    runId: run.id,
+    sequence: run.lastEventSeq,
+    event,
+    phase: run.phase,
+    round: eventRound(run, payload),
+    generation: run.generation,
+    ...('logicalStepId' in payload ? { logicalStepId: payload.logicalStepId } : {}),
+    ...('attempt' in payload ? { attempt: payload.attempt } : {}),
+    ...('actionId' in payload ? { actionId: payload.actionId } : {}),
+    ...('actionStatus' in payload ? { actionStatus: payload.actionStatus } : {}),
+    ...('unknownActionIds' in payload ? { unknownActionIds: payload.unknownActionIds } : {}),
+  })}`);
+}
+
+function eventRound(run: DurableRun, payload: Record<string, unknown>): number {
+  return typeof payload.eventRound === 'number' && Number.isInteger(payload.eventRound)
+    ? payload.eventRound
+    : run.round;
 }

@@ -31,15 +31,17 @@ export { dropTrailingIncompleteTurn } from './historyRepair.js';
 /**
  * 持有一段 Agent 会话的完整消息历史，并派生每轮可发送给模型的预算视图。
  *
- * `full` 是内存中的权威历史；观察折叠、运行时 Memory 与预算淘汰只存在于派生视图，
- * 不得反向污染历史。消息追加由 Kernel 串行驱动，assistant tool call 必须由对应的
- * tool result 补齐，异常和恢复路径也维持这一协议不变量。
+ * `full` 是当前进程的完整协议视图；未完成回合的恢复游标由 RunStore 独立持有。观察折叠、
+ * 运行时 Memory 与预算淘汰只存在于派生视图，不得反向污染历史。消息追加由 Kernel 串行
+ * 驱动，assistant tool call 必须由对应的 tool result 补齐。
  */
 export class Session {
   private full: ChatCompletionMessageParam[] = [];
   private readonly systemPrompt: string;
-  /** 是否跨浏览器进程恢复；决定是否动态注入旧页面引用失效提示。 */
-  private readonly restored: boolean;
+  /** 恢复后的首个模型请求是否仍需动态注入旧页面引用失效提示。 */
+  private recoveryBoundaryActive: boolean;
+  /** 活动 Run 恢复时重新读取的实时页面；只进入派生 Context，不写回历史。 */
+  private recoveryObservation: { url: string; snapshot: string } | undefined;
   /** 增量保存游标；此前消息视为无需由当前 Session 实例再次追加。 */
   private persistedCount = 0;
 
@@ -51,7 +53,7 @@ export class Session {
     systemPrompt: string,
     restored?: ChatCompletionMessageParam[],
   ) {
-    this.restored = Boolean(restored && restored.length > 0);
+    this.recoveryBoundaryActive = restored !== undefined;
     if (restored && restored.length > 0) {
       const storedSystem = restored.find((m) => m.role === 'system');
       const sys: ChatCompletionMessageParam = storedSystem ?? {
@@ -85,7 +87,7 @@ export class Session {
     return new Session(systemPrompt, messages);
   }
 
-  /** 追加一个新用户回合的起点；持久化由 Kernel 在回合停止时统一触发。 */
+  /** 追加一个新用户回合的内存视图；RunStore 已在此调用前提交原始指令。 */
   addUser(content: string): void {
     this.full.push({ role: 'user', content });
   }
@@ -98,6 +100,17 @@ export class Session {
   /** 追加与指定 assistant tool call 配对的结果；调用方负责使用真实 call id。 */
   addToolResult(toolCallId: string, content: string): void {
     this.full.push({ role: 'tool', tool_call_id: toolCallId, content });
+  }
+
+  /** 为显式 Run resume 设置本进程的新页面边界；旧 ref 永不从历史恢复。 */
+  setRecoveryObservation(observation: { url: string; snapshot: string }): void {
+    this.recoveryObservation = observation;
+  }
+
+  /** 首个恢复模型请求消费页面边界后清除，避免后续轮次继续注入旧 snapshot。 */
+  consumeRecoveryBoundary(): void {
+    this.recoveryObservation = undefined;
+    this.recoveryBoundaryActive = false;
   }
 
   /**
@@ -144,15 +157,15 @@ export class Session {
   }
 
   /**
-   * 取得增量保存游标之后的消息，并立即前移游标。
-   *
-   * 调用方应紧接着执行 append-only 写入；若写入失败，本进程不会自动重试该增量，
-   * 但 `full` 仍保留完整内存历史。
+   * 取得增量保存游标之后的消息，但不在 I/O 成功前推进游标。
    */
   pendingAppend(): ChatCompletionMessageParam[] {
-    const pending = this.full.slice(this.persistedCount);
+    return this.full.slice(this.persistedCount);
+  }
+
+  /** SessionStore 成功提交当前增量后推进保存游标。 */
+  markPersisted(): void {
     this.persistedCount = this.full.length;
-    return pending;
   }
 
   /**
@@ -165,7 +178,8 @@ export class Session {
     return buildLlmView({
       messages: this.full,
       systemPrompt: this.systemPrompt,
-      restored: this.restored,
+      restored: this.recoveryBoundaryActive,
+      recoveryObservation: this.recoveryObservation,
     }, opts);
   }
 
@@ -177,7 +191,8 @@ export class Session {
     return packLlmView({
       messages: this.full,
       systemPrompt: this.systemPrompt,
-      restored: this.restored,
+      restored: this.recoveryBoundaryActive,
+      recoveryObservation: this.recoveryObservation,
     }, opts, runtime);
   }
 }

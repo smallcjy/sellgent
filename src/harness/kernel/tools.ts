@@ -222,16 +222,24 @@ const ALL_TOOLS: ChatCompletionTool[] = [
   },
 ];
 
-const BASE_TOOLS = ALL_TOOLS;
+const DURABLE_UNSUPPORTED_BASE_TOOLS = new Set([
+  BROWSER_BATCH_TOOL_NAME,
+  BROWSER_CHOOSE_TOOL_NAME,
+]);
+const BASE_TOOLS = ALL_TOOLS.filter(
+  (tool) => !DURABLE_UNSUPPORTED_BASE_TOOLS.has(tool.function.name),
+);
 export const PAGE_CAPABILITY_REGISTRY: CapabilityRegistry = new FilesystemCapabilityRegistry(
   undefined,
-  new Set(BASE_TOOLS.map((tool) => tool.function.name)),
+  new Set(ALL_TOOLS.map((tool) => tool.function.name)),
 );
 
 function toolsForInstalledCapability(
   capability: InstalledPageCapability,
 ): readonly ChatCompletionTool[] {
-  return capability.operations.map((operation) => toolForOperation(operation));
+  return capability.operations
+    .filter((operation) => operation.effect === 'read')
+    .map((operation) => toolForOperation(operation));
 }
 
 function toolForOperation(operation: CapabilityOperation): ChatCompletionTool {
@@ -246,7 +254,7 @@ function toolForOperation(operation: CapabilityOperation): ChatCompletionTool {
 }
 
 
-/** 由基础工具与当前激活且可信的 Capability 记录组成模型工具面。 */
+/** 只披露已有 durable contract 的基础工具与只读页面 Capability。 */
 export function toolsForCapabilities(
   capabilities: readonly InstalledPageCapability[],
 ): ChatCompletionTool[] {

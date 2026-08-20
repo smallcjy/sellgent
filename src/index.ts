@@ -6,7 +6,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { loadConfig, contextBudget } from './runtime/config/config.js';
 import { getBaseDir } from './runtime/env/baseDir.js';
 import { createEmbeddingClient, DashscopeRerankClient, OpenAiClient } from './runtime/llm/client.js';
@@ -17,7 +17,10 @@ import { Perception } from './harness/perception/perception.js';
 import { Kernel } from './harness/kernel/loop.js';
 import { systemPrompt } from './harness/kernel/prompt.js';
 import { Session } from './harness/session/session.js';
-import { JsonlSessionStore } from './harness/session/jsonlSessionStore.js';
+import {
+  JsonlSessionStore,
+  SqliteRunStore,
+} from './harness/session/jsonlSessionStore.js';
 import { migrateJsonlMemoryStore } from './harness/memory/storage/migration.js';
 import { SqliteMemoryStore } from './harness/memory/storage/sqliteMemoryStore.js';
 import { SqliteMemorySearchIndex } from './harness/memory/storage/sqliteMemorySearchIndex.js';
@@ -179,12 +182,16 @@ async function main(): Promise<void> {
   });
 
   const sessionStore = new JsonlSessionStore(config.session.sessionFile);
+  const runStore = new SqliteRunStore(
+    join(dirname(config.session.sessionFile), 'run-state.sqlite'),
+  );
   const kernel = new Kernel({
     llm,
     channel,
     gate,
     perception,
     sessionStore,
+    runStore,
     log: new OperationLog(config.logFile),
     ui,
     maxRounds: config.maxRounds,
@@ -196,7 +203,7 @@ async function main(): Promise<void> {
 
   // 启动始终创建新会话；只有用户显式执行 `/resume` 才恢复历史，避免静默加载
   // “碰巧最新”的会话。
-  await sessionStore.create();
+  const sessionHandle = await sessionStore.create();
   const session = Session.create(systemPrompt());
 
   // agent-browser 的 daemon 和 Chrome 不会随本进程自动退出，必须在 finally 中关闭。
@@ -204,7 +211,9 @@ async function main(): Promise<void> {
     await cli.start(
       kernel,
       session,
+      sessionHandle.id,
       sessionStore,
+      runStore,
       {
         budget: contextBudget(config.session),
         charsPerToken: config.session.charsPerToken,

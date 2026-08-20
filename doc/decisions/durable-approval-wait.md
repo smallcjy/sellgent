@@ -1,0 +1,14 @@
+- Human approval becomes durable Action state, not a saved credential.
+- Run execution keeps its existing phase and adds one orthogonal approval wait.
+- A serial Run may have at most one pending approval.
+- Approval request IDs bind action, ref-free payload, effect, and presentation digests.
+- Browser refs, credentials, prompt answers, and duplicate plaintext facts stay ephemeral.
+- Pending approval produces no tool result and starts no later model round.
+- Approval decisions are immutable: identical repeats converge; conflicts fail closed.
+- Recovery resolves one live semantic target and rebuilds the command with a fresh ref.
+- Live page, target, payload, effect, presentation, or sensitivity drift cancels authorization.
+- Gate alone issues a fresh single-use credential after live revalidation.
+- Dispatch requires durable authorization and retains the existing UNKNOWN recovery boundary.
+- Policy authorization stays distinguishable from local human approval in state and audit.
+- Strong-confirmation mismatches are rejection only and never correction text.
+- Batch, choose, capability writes, remote approvers, and distributed leases remain deferred.

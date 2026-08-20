@@ -332,6 +332,10 @@ export class OpenAiClient implements LlmClient {
     this.client = new OpenAI({ apiKey: opts.apiKey, baseURL: opts.baseURL });
   }
 
+  get modelId(): string {
+    return this.opts.model;
+  }
+
   async chat(
     messages: ChatCompletionMessageParam[],
     tools: ChatCompletionTool[],

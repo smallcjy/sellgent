@@ -5,10 +5,15 @@ import type {
   VerifiedChannelOutcome,
 } from '../channel/channel.js';
 import { classify } from '../channel/verbs.js';
-import { type ChooseSpec, type Gate } from '../gate/gate.js';
+import {
+  type ChooseSpec,
+  type Gate,
+  type WriteLifecycle,
+} from '../gate/gate.js';
 import { renderVerdict } from '../gate/judge.js';
 import { annotateColumns, resolveColumns } from '../perception/columnLabels.js';
 import type { Perception } from '../perception/perception.js';
+import type { DurableAction } from '../session/sessionStore.js';
 import {
   compareAnchor,
   isScroll,
@@ -49,11 +54,21 @@ export interface BrowserReadResult {
   outcome: ChannelOutcome;
 }
 
+type ParallelReadLifecycle = {
+  started(call: ToolCall): Promise<void>;
+  completed(result: BrowserReadResult): Promise<void>;
+};
+
 export interface BrowserCommandResult {
   outcome: ChannelOutcome | VerifiedChannelOutcome;
   scrollEffect?: ScrollEffect;
   arrival?: { snapshot: string; url: string };
   writes: number;
+}
+
+export interface AuthorizedBrowserCommandResult extends BrowserCommandResult {
+  /** 旧 ref 已替换后的实际审计命令；解析失败时为语义目标占位。 */
+  command: string[];
 }
 
 export interface BrowserBatchResult {
@@ -90,6 +105,7 @@ export class BrowserExecutor {
     calls: readonly ToolCall[],
     turnRunId: string,
     round: number,
+    lifecycle: ParallelReadLifecycle,
     signal?: AbortSignal,
   ): Promise<BrowserReadResult[] | undefined> {
     if (calls.length <= 1) return undefined;
@@ -105,6 +121,7 @@ export class BrowserExecutor {
     }
 
     return Promise.all(reads.map(async ({ call, command, purpose }) => {
+      await lifecycle.started(call);
       const browserStarted = Date.now();
       this.deps.ui.onProgress(purpose, command);
       const outcome = await this.deps.channel.read(command, signal);
@@ -119,8 +136,28 @@ export class BrowserExecutor {
         status: ok ? 'ok' : 'error',
         parallel: true,
       });
-      return { call, command, purpose, outcome };
+      const result = { call, command, purpose, outcome };
+      await lifecycle.completed(result);
+      return result;
     }));
+  }
+
+  /**
+   * 进程恢复后重新建立当前页面事实和 Gate witness。
+   * 返回内容只进入本轮动态 Context；任何旧 snapshot ref 都不会被带入该边界。
+   */
+  async recoveryObservation(
+    signal?: AbortSignal,
+  ): Promise<{ url: string; snapshot: string } | undefined> {
+    try {
+      const structure = await this.deps.perception.structure(signal);
+      const url = await this.deps.perception.currentUrl(signal);
+      if (!url || structure.exitCode !== 0 || !structure.text.trim()) return undefined;
+      await this.deps.gate.witnessPage(signal);
+      return { url, snapshot: structure.text };
+    } catch {
+      return undefined;
+    }
   }
 
   /**
@@ -134,6 +171,7 @@ export class BrowserExecutor {
     turnRunId: string,
     round: number,
     signal?: AbortSignal,
+    writeLifecycle?: WriteLifecycle,
   ): Promise<BrowserCommandResult> {
     this.deps.ui.onProgress(purpose, command);
 
@@ -168,8 +206,8 @@ export class BrowserExecutor {
     let writes = 0;
     if (outcome.kind === 'refused' && outcome.reason === 'write_needs_approval') {
       if (captureArrival) arrival = await this.captureArrival(signal);
-      writes = 1;
-      outcome = await this.deps.gate.requestWrite(command, purpose, signal);
+      outcome = await this.deps.gate.requestWrite(command, purpose, signal, writeLifecycle);
+      writes = outcome.kind === 'ran' ? 1 : 0;
     }
 
     const verdict = outcome.kind === 'ran' && 'verdict' in outcome
@@ -190,6 +228,54 @@ export class BrowserExecutor {
       outcome,
       writes,
       ...(scrollEffect ? { scrollEffect } : {}),
+      ...(arrival ? { arrival } : {}),
+    };
+  }
+
+  /** 从 authorized checkpoint 执行单条写入，不再经过模型调用或用户确认。 */
+  async executeAuthorized(
+    action: DurableAction,
+    originalCommand: string[],
+    purpose: string,
+    captureArrival: boolean,
+    turnRunId: string,
+    round: number,
+    signal?: AbortSignal,
+    lifecycle?: Pick<WriteLifecycle, 'dispatchStarted'>,
+  ): Promise<AuthorizedBrowserCommandResult> {
+    const target = action.target
+      ? `${action.target.role}:${action.target.name || '(unnamed)'}`
+      : '(unresolved target)';
+    this.deps.ui.onProgress(purpose, [action.verb, target, ...originalCommand.slice(2)]);
+    const arrival = captureArrival ? await this.captureArrival(signal) : undefined;
+    const browserStarted = Date.now();
+    const executed = await this.deps.gate.requestAuthorizedWrite(
+      action,
+      originalCommand,
+      purpose,
+      signal,
+      lifecycle,
+    );
+    const freshTarget = executed.command[1];
+    if (freshTarget && /^@?e\d+$/.test(freshTarget.trim())) {
+      this.lastRef = freshTarget.trim();
+    }
+    const writes = executed.outcome.kind === 'ran' ? 1 : 0;
+    const verdict = executed.outcome.kind === 'ran' ? executed.outcome.verdict : undefined;
+    const ok = executed.outcome.kind === 'ran' && verdict?.ok === true;
+    this.deps.ui.onProgressDone?.(ok);
+    this.deps.recordTiming({
+      turnRunId,
+      stage: 'browser',
+      round,
+      durationMs: Date.now() - browserStarted,
+      status: ok ? 'ok' : 'error',
+      parallel: false,
+    });
+    return {
+      command: executed.command,
+      outcome: executed.outcome,
+      writes,
       ...(arrival ? { arrival } : {}),
     };
   }

@@ -1,0 +1,15 @@
+- One `Kernel.runTurn` is one durable Run; a Session may contain many Runs.
+- A committed model response or tool result is reused exactly once and is never dispatched again.
+- An LLM request or read tool that completed before its local commit may run again after recovery.
+- Active Run State is authoritative for the unfinished turn; Session History remains authoritative for completed turns.
+- Model context, browser refs, approval credentials, and other live runtime objects are never recovery authority.
+- Run checkpoints use SQLite transactions; a current snapshot and append-only control event commit together.
+- A model response commits before any tool dispatch, and each tool result commits before the next model step.
+- Checkpoint failure stops the Run before another model or browser action.
+- Pending ref-free reads may retry; committed reads reuse their exact stored result.
+- Pending stale-ref, write, composite-write, and unclassified calls are never auto-dispatched after restart.
+- Recovery claims increment a generation token so a stale process cannot commit later state.
+- `/resume` explicitly resumes an active Run; startup never silently resumes one.
+- A terminal Run is projected idempotently into Session History using stable message identities.
+- OperationLog remains audit output and is not used to infer the execution cursor.
+- This phase adds no workflow DSL, general event replay engine, durable approval, or write reconciliation.
