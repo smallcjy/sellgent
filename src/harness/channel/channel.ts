@@ -118,6 +118,11 @@ export type ApprovedFixedProgramResult<T> =
  * Channel 对 Kernel 暴露统一的浏览器执行边界，将模型请求限制为已分类的 argv，
  * 并隔离只读、已批准写入和内部 probe。
  * Channel 不决定是否向用户确认；它只验证 Gate 签发的 credential、消费后执行，并返回原始浏览器事实。
+ *
+ * @remarks
+ * agent-browser session 独立于 Sellgent 进程，并由稳定 sessionName 在后续进程中重连；
+ * session 不存在时，第一条浏览器命令会创建新 Chrome。进程 teardown 不得隐式调用
+ * {@link Channel.close}，否则尚未提交的页面状态会在 durable Run 恢复前丢失。
  */
 export class Channel {
   /** 构造时设置或随后通过 set-profile 更新的 profile。 */
@@ -265,8 +270,8 @@ export class Channel {
   }
 
   /**
-   * 关闭该 Channel 持有的浏览器会话。此操作是系统资源清理而非用户账号写入，因此
-   * 不经过 Gate；会话已消失时忽略错误。
+   * 显式关闭该 Channel 持有的浏览器会话。此操作是系统资源清理而非用户账号写入，
+   * 因此不经过 Gate；会话已消失时忽略错误。
    */
   async close(): Promise<void> {
     if (!this.dispatched) return;

@@ -219,7 +219,6 @@ async function main(): Promise<void> {
   const sessionHandle = await sessionStore.create();
   const session = Session.create(systemPrompt());
 
-  // agent-browser 的 daemon 和 Chrome 不会随本进程自动退出，必须在 finally 中关闭。
   try {
     await cli.start(
       kernel,
@@ -235,7 +234,6 @@ async function main(): Promise<void> {
   } finally {
     // 蒸馏在后台运行；先 drain，避免退出时丢失最后一轮刚记录的纠正。
     await memory.drain();
-    await channel.close();
   }
 }
 
