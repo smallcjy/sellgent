@@ -58,6 +58,7 @@ import {
   type FencedRunClaim,
   type KernelTerminalResolution,
   type PrepareActionInput,
+  type RecoveryObservationInput,
   type RejectActionInput,
   type RunBudgetCharge,
   type RunCapabilityBinding,
@@ -557,11 +558,45 @@ export class SqliteRunStore implements RunStore {
 
   async recordRecoveryObservation(
     claim: RunClaim,
-    observation: { url: string; snapshot: string },
+    observation: RecoveryObservationInput,
   ): Promise<DurableRun> {
-    return this.mutate(claim, 'RECOVERY_OBSERVATION', (run) => {
-      run.recoveryObservation = observation;
-      return observation;
+    return this.mutate(claim, 'RECOVERY_OBSERVATION', (run, now) => {
+      const invalidations = observation.effectInvalidations ?? [];
+      const seen = new Set<string>();
+      for (const invalidation of invalidations) {
+        if (seen.has(invalidation.actionId)) {
+          throw transitionError(run, `recovery repeats Action ${invalidation.actionId}`);
+        }
+        seen.add(invalidation.actionId);
+        const action = run.actions[invalidation.actionId];
+        if (
+          !action
+          || action.status !== 'verified'
+          || !hasToolResult(run, action)
+          || action.effectInvalidation
+        ) {
+          throw transitionError(
+            run,
+            `Action ${invalidation.actionId} cannot invalidate its verified page effect`,
+          );
+        }
+        action.effectInvalidation = {
+          detectedAt: now,
+          summary: invalidation.summary,
+        };
+        action.updatedAt = now;
+      }
+      run.recoveryObservation = {
+        url: observation.url,
+        snapshot: observation.snapshot,
+      };
+      // 已确认替换的浏览器状态开启新观察 epoch；保留旧页面 fact 会把恢复后的新读误判为停滞。
+      if (invalidations.length > 0) run.progress = emptyDurableProgress();
+      return {
+        url: observation.url,
+        snapshot: observation.snapshot,
+        invalidatedActionIds: invalidations.map((item) => item.actionId),
+      };
     });
   }
 
@@ -849,6 +884,7 @@ export class SqliteRunStore implements RunStore {
       });
       const duplicate = Object.values(run.actions).find((candidate) => (
         candidate.intentDigest === intentDigest
+        && !candidate.effectInvalidation
         && (candidate.status === 'verified' || candidate.status === 'failed')
         && hasToolResult(run, candidate)
       ));

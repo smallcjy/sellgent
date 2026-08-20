@@ -285,6 +285,8 @@ export type DurableReconciliationContract = DurableEffectContract;
  * @property intentDigest - 绑定动词、页面、目标和效果契约的稳定摘要。
  * @property duplicateOf - 同一 Run 内已终态的相同语义写；存在时本 Action 不得授权或 dispatch。
  * @property interruption - Action 进入 UNKNOWN 时的非敏感中断事实。
+ * @property effectInvalidation - 恢复时实时页面已回到 expected-before 的事实；存在时同一
+ *   语义写可重新规划，但历史执行与审计结论保持不变。
  * @property auditRecorded - terminal action 是否已有唯一审计记录。
  * @property resolutionSummary - 状态收敛时的非敏感说明。
  * @property preparedAt - intent commit 时间。
@@ -305,6 +307,10 @@ export type DurableAction = {
   interruption?: {
     reason: DurableActionInterruptionReason;
     detectedAt: string;
+  };
+  effectInvalidation?: {
+    detectedAt: string;
+    summary: string;
   };
   authorization?: DurableActionAuthorization;
   auditRecorded?: boolean;
@@ -455,6 +461,22 @@ export type CreateRunInput = {
 };
 
 /**
+ * 恢复观察与已验证页面效果失效在一个 checkpoint 中提交的输入。
+ *
+ * @property url - 恢复时实时页面 URL。
+ * @property snapshot - 不含旧 ref 的实时页面结构及恢复提示。
+ * @property effectInvalidations - 已由只读 expected-before 对账证明不再存在的 Action 效果。
+ *
+ * @remarks
+ * 失效不改写历史执行状态或审计；它只撤销重复动作抑制，使当前页面可重新建立同一效果。
+ */
+export type RecoveryObservationInput = {
+  url: string;
+  snapshot: string;
+  effectInvalidations?: Array<{ actionId: string; summary: string }>;
+};
+
+/**
  * dispatch 前提交的非敏感写意图。
  *
  * @property round - 所属模型轮次。
@@ -530,7 +552,7 @@ export type RunStore = {
   ): Promise<T>;
   recordRecoveryObservation(
     claim: RunClaim,
-    observation: { url: string; snapshot: string },
+    observation: RecoveryObservationInput,
   ): Promise<DurableRun>;
   chargeBudget(claim: RunClaim, charge: RunBudgetCharge): Promise<DurableRun>;
   markModelStarted(claim: RunClaim, round: number): Promise<DurableRun>;

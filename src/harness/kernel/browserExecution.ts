@@ -143,6 +143,7 @@ export class BrowserExecutor {
       this.deps.ui.onProgress(purpose, command);
       const outcome = await this.deps.channel.read(command, signal);
       await withColumnLabels(command, outcome, this.deps.perception, signal);
+      exposeEmptyValue(command, outcome);
       const ok = outcome.kind === 'ran';
       this.deps.ui.onProgressDone?.(ok);
       this.deps.recordTiming({
@@ -246,6 +247,7 @@ export class BrowserExecutor {
       await this.deps.gate.witnessPage(signal);
     }
     await withColumnLabels(command, outcome, this.deps.perception, signal);
+    exposeEmptyValue(command, outcome);
 
     let arrival: { snapshot: string; url: string } | undefined;
     let writes = 0;
@@ -433,6 +435,19 @@ export class BrowserExecutor {
 
 export function isSnapshot(command: readonly string[]): boolean {
   return command[0] === 'snapshot';
+}
+
+/** `get value` 的成功空 stdout 是确定的空字符串，不能向模型伪装成无观察结果。 */
+function exposeEmptyValue(command: readonly string[], outcome: ChannelOutcome): void {
+  if (
+    outcome.kind !== 'ran'
+    || command[0] !== 'get'
+    || command[1] !== 'value'
+    || outcome.result.exitCode !== 0
+    || outcome.result.stdout.trim() !== ''
+    || outcome.result.stderr.trim() !== ''
+  ) return;
+  outcome.result = { ...outcome.result, stdout: '(empty string)' };
 }
 
 export async function withColumnLabels(

@@ -23,6 +23,7 @@ import {
   type DurableFailureCode,
   type DurableRunResolution,
   type KernelTerminalResolution,
+  type RecoveryObservationInput,
   type RunCapabilityBinding,
   type RunClaim,
   type RunStore,
@@ -72,6 +73,7 @@ import {
 } from '../durable/progressState.js';
 import { compileActionPlan } from './actionPlan.js';
 import { outcomeUnknownResolution } from '../durable/runResolution.js';
+import { completionEffectFrontier } from '../durable/completionFrontier.js';
 
 /**
  * Agent 主循环：观察 → 决策 → 执行 → 再观察 → 判断。
@@ -143,6 +145,7 @@ export class Kernel {
   private readonly browserExecutor: BrowserExecutor;
   private readonly operationRecorder: OperationRecorder;
   private readonly actionRecovery: ActionRecovery;
+  private readonly effectReconciler: BrowserEffectReconciler;
   private readonly completionGate: CompletionGate;
 
   constructor(private readonly deps: KernelDeps) {
@@ -171,15 +174,15 @@ export class Kernel {
       ui: deps.ui,
     });
     const actionAudit = new ActionAudit(deps.log);
-    const effectReconciler = new BrowserEffectReconciler(deps.perception);
+    this.effectReconciler = new BrowserEffectReconciler(deps.perception);
     this.actionRecovery = new ActionRecovery({
       audit: actionAudit,
-      effect: effectReconciler,
+      effect: this.effectReconciler,
       fence: deps.runStore,
     });
     const completionRevalidator = new BrowserCompletionRevalidator(
       deps.perception,
-      effectReconciler,
+      this.effectReconciler,
     );
     this.completionGate = new CompletionGate(actionAudit, completionRevalidator);
   }
@@ -241,11 +244,13 @@ export class Kernel {
       const observation = await this.browserExecutor.recoveryObservation(signal);
       if (observation) {
         try {
-          run = await this.deps.runStore.recordRecoveryObservation(
-            claimFor(run),
+          const recovered = await this.checkpointRecoveryObservation(
+            run,
             observation,
+            signal,
           );
-          session.setRecoveryObservation(observation);
+          run = recovered.run;
+          session.setRecoveryObservation(recovered.observation);
         } catch (error) {
           this.deps.ui.onNotice(checkpointFailureMessage(error), 'error');
           return { stopReason: 'interrupted', rounds: run.rounds.length };
@@ -324,11 +329,13 @@ export class Kernel {
       : await this.browserExecutor.recoveryObservation(signal);
     if (observation) {
       try {
-        run = await this.deps.runStore.recordRecoveryObservation(
-          claimFor(run),
+        const recovered = await this.checkpointRecoveryObservation(
+          run,
           observation,
+          signal,
         );
-        session.setRecoveryObservation(observation);
+        run = recovered.run;
+        session.setRecoveryObservation(recovered.observation);
       } catch (error) {
         this.deps.ui.onNotice(checkpointFailureMessage(error), 'error');
         return { stopReason: 'interrupted', rounds: run.rounds.length };
@@ -340,6 +347,68 @@ export class Kernel {
       );
     }
     return this.executeRun(session, run, true, signal);
+  }
+
+  /**
+   * 将实时恢复观察与已消失的 verified 页面效果原子提交。
+   *
+   * @remarks
+   * 只在 expected-before 已被实时页面证明时失效旧效果；无法定位或页面不匹配保持未决，
+   * 不会仅凭进程重启就允许潜在的外部写重放。
+   */
+  private async checkpointRecoveryObservation(
+    run: DurableRun,
+    observation: { url: string; snapshot: string },
+    signal?: AbortSignal,
+  ): Promise<{ run: DurableRun; observation: { url: string; snapshot: string } }> {
+    const effectInvalidations: NonNullable<RecoveryObservationInput['effectInvalidations']> = [];
+    for (const action of completionEffectFrontier(run)) {
+      if (action.effectInvalidation) continue;
+      const result = await this.effectReconciler.verifyExpectedAfter(action, signal);
+      if (result.status !== 'failed') continue;
+      effectInvalidations.push({
+        actionId: action.id,
+        summary: 'Recovery revalidation found the target at its expected pre-write state.',
+      });
+    }
+
+    const recoveryObservation = effectInvalidations.length === 0
+      ? observation
+      : {
+          url: observation.url,
+          snapshot: [
+            '[Authoritative recovery effect reconciliation]',
+            'The following historical Action result(s) are no longer true in the live browser. '
+              + 'Treat them as NOT COMPLETED in the current page state, even though their older '
+              + 'tool results correctly say they succeeded in the previous browser:',
+            ...effectInvalidations.map((item) => (
+              `- ${item.actionId}: ${plannedActionPurpose(run, run.actions[item.actionId]!)}`
+            )),
+            'The runtime already performed the required before-state readback and conclusively found '
+              + 'each target at its expected pre-write state. Do not spend another round checking '
+              + 'whether these effects are missing. Rebuild one still-required effect as your next '
+              + 'action, using a fresh target from the recovery snapshot. An identical write is '
+              + 'allowed, but it must pass through the Gate again. Old element references and '
+              + 'approvals remain invalid.',
+            '',
+            observation.snapshot,
+          ].join('\n'),
+        };
+    const committed = await this.deps.runStore.recordRecoveryObservation(
+      claimFor(run),
+      {
+        ...recoveryObservation,
+        ...(effectInvalidations.length > 0 ? { effectInvalidations } : {}),
+      },
+    );
+    if (effectInvalidations.length > 0) {
+      this.deps.ui.onNotice(
+        `Recovery invalidated ${effectInvalidations.length} previously verified page effect(s) `
+          + 'that are no longer present.',
+        'warning',
+      );
+    }
+    return { run: committed, observation: recoveryObservation };
   }
 
   private async reviewPendingApproval(
@@ -710,7 +779,9 @@ export class Kernel {
               providerUsage: response.usage,
             },
           );
-          session.consumeRecoveryBoundary();
+          if (!hasInvalidatedCompletionEffect(current)) {
+            session.consumeRecoveryBoundary();
+          }
           evidence.recordUsed(
             response.text,
             response.toolCalls.map((call) => call.rawArguments),
@@ -790,6 +861,9 @@ export class Kernel {
           signal,
         );
         current = await requiredRun(this.deps.runStore, current.id);
+        if (!hasInvalidatedCompletionEffect(current)) {
+          session.consumeRecoveryBoundary();
+        }
         restoreEvidence(current, evidence);
         appendRoundToolResults(session, current, round);
         disclosedCapabilities = undefined;
@@ -1474,6 +1548,22 @@ function userInputWaitResult(run: DurableRun): TurnResult {
     rounds: run.rounds.length,
     summary: [wait.context, wait.question].filter(Boolean).join('\n\n'),
   };
+}
+
+/** 恢复边界在每个已失效的 frontier effect 被新 verified Action 覆盖前持续生效。 */
+function hasInvalidatedCompletionEffect(run: DurableRun): boolean {
+  return completionEffectFrontier(run).some((action) => action.effectInvalidation !== undefined);
+}
+
+/** 失效效果优先展示模型原始业务目的，避免 durable Action 的机械描述丢失目标值。 */
+function plannedActionPurpose(run: DurableRun, action: DurableAction): string {
+  const checkpoint = run.rounds.find((candidate) => candidate.round === action.round);
+  const planned = checkpoint?.plan?.kind === 'actions'
+    ? checkpoint.plan.actions.find((candidate) => candidate.callId === action.toolCallId)
+    : undefined;
+  return planned?.invocation.kind === 'browser'
+    ? planned.invocation.purpose
+    : action.purpose;
 }
 
 function hydrateSessionFromRun(session: Session, run: DurableRun): void {
