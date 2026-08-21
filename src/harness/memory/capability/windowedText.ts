@@ -546,6 +546,17 @@ function requestedWindowedValues(
     }
   }
   const knownColumns = new Set(columns.map((column) => column.key));
+  const slotsByColumn = new Map<string, number>();
+  for (const specification of Object.values(runtime.uniform)) {
+    const prior = slotsByColumn.get(specification.column);
+    if (prior !== undefined && prior !== specification.slots) {
+      return {
+        ok: false,
+        message: `Capability runtime declares conflicting slot counts for ${specification.column}.`,
+      };
+    }
+    slotsByColumn.set(specification.column, specification.slots);
+  }
   const exact = new Set<string>();
   const cells = input.cells;
   if (cells !== undefined && !Array.isArray(cells)) {
@@ -596,12 +607,24 @@ function requestedWindowedValues(
       }
       for (let index = 0; index < columnKeys.length; index++) {
         const column = columnKeys[index] as string;
-        const field = `${column}\u00010`;
-        if (uniform.has(field)) return { ok: false, message: `Matrix cell overlaps a uniform value: ${rawRow.rowKey} / ${column}[1].` };
-        const id = `${rawRow.rowKey}\u0001${field}`;
-        if (exact.has(id)) return { ok: false, message: `Exact grid cell was requested more than once: ${rawRow.rowKey} / ${column}[1].` };
-        exact.add(id);
-        values.push({ row: rawRow.rowKey, column, slot: 0, after: rawRow.values[index] as string });
+        const expanded = matrixSlotValues(
+          rawRow.values[index] as string,
+          slotsByColumn.get(column) ?? 1,
+        );
+        if (!expanded.ok) {
+          return {
+            ok: false,
+            message: `Matrix cell ${rawRow.rowKey} / ${column} ${expanded.message} Nothing was written.`,
+          };
+        }
+        for (const [slot, after] of expanded.values.entries()) {
+          const field = `${column}\u0001${slot}`;
+          if (uniform.has(field)) return { ok: false, message: `Matrix cell overlaps a uniform value: ${rawRow.rowKey} / ${column}[${slot + 1}].` };
+          const id = `${rawRow.rowKey}\u0001${field}`;
+          if (exact.has(id)) return { ok: false, message: `Exact grid cell was requested more than once: ${rawRow.rowKey} / ${column}[${slot + 1}].` };
+          exact.add(id);
+          values.push({ row: rawRow.rowKey, column, slot, after });
+        }
       }
     }
   }
@@ -612,6 +635,26 @@ function requestedWindowedValues(
   return values.length > 0
     ? { ok: true, values, exactIds: exact, skipColumns: [...new Set((requestedSkips ?? []) as string[])].sort() }
     : { ok: false, message: 'Choose at least one artifact-declared uniform value, exact grid cell, or matrix cell.' };
+}
+
+function matrixSlotValues(
+  value: string,
+  slots: number,
+): { ok: true; values: string[] } | { ok: false; message: string } {
+  if (slots === 1) return { ok: true, values: [value] };
+  const values = value
+    .trim()
+    .split(/\s*(?:[xX×*]|[,，])\s*|\s+/u)
+    .map((part) => part.trim());
+  if (values.length !== slots || values.some((part) => part.length === 0)) {
+    return {
+      ok: false,
+      message:
+        `must provide exactly ${slots} slot values separated by x, ×, *, comma, or spaces; `
+        + `received ${JSON.stringify(value)}.`,
+    };
+  }
+  return { ok: true, values };
 }
 
 function windowedManifestBinding(

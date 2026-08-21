@@ -86,7 +86,9 @@ operations:
                     values:
                       type: array
                       minItems: 1
-                      items: { type: string }
+                      items:
+                        type: string
+                        description: For a multi-slot column, provide every slot in order using x, ×, *, comma, or spaces, for example 15*5*10.
                   required: [rowKey, values]
                   additionalProperties: false
             required: [columnKeys, rows]
@@ -142,6 +144,10 @@ current snapshot shows only a few rows or the table looks small.
   or `matrix` for a dense grid. Use the exact `rowKey` and `columnKey`
   returned by the `scan` / `enumerate` operations. You choose semantic cells
   and values; deterministic code locates them.
+- A matrix value for a multi-slot column is expanded before approval. For
+  example, `package: "15*5*10"` becomes package slots 0, 1, and 2. If the
+  value does not contain exactly the declared number of slots, the whole
+  manifest is refused before any write.
 - If a requested table control is not a supported textbox or textarea, scan it
   and report that it is unsupported. Do not downgrade to `browser_batch`.
 
