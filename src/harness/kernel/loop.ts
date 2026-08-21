@@ -39,6 +39,7 @@ import type { Gate, WriteRecoveryIntent } from '../gate/gate.js';
 import { isAbortError } from '../../runtime/interrupt.js';
 import { PAGE_CAPABILITY_REGISTRY } from './tools.js';
 import {
+  capabilityForId,
   CapabilityManager,
   type ActiveCapabilitySet,
 } from '../memory/capability/manager.js';
@@ -59,7 +60,7 @@ import {
 import { OperationRecorder } from './operationRecorder.js';
 import { RoundContext } from './roundContext.js';
 import { ActionAudit } from '../durable/actionAudit.js';
-import { parseBrowserCall } from './toolProtocol.js';
+import { capabilityPurpose, parseBrowserCall } from './toolProtocol.js';
 import {
   ActionRecovery,
   ActionRecoveryCheckpointError,
@@ -174,7 +175,10 @@ export class Kernel {
       ui: deps.ui,
     });
     const actionAudit = new ActionAudit(deps.log);
-    this.effectReconciler = new BrowserEffectReconciler(deps.perception);
+    this.effectReconciler = new BrowserEffectReconciler(deps.perception, {
+      manager: this.capabilityManager,
+      runtime: this.capabilityRuntime,
+    });
     this.actionRecovery = new ActionRecovery({
       audit: actionAudit,
       effect: this.effectReconciler,
@@ -427,26 +431,71 @@ export class Kernel {
     const planned = checkpoint?.plan?.kind === 'actions'
       ? checkpoint.plan.actions.find((candidate) => candidate.callId === action?.toolCallId)
       : undefined;
-    const parsed = planned?.invocation.kind === 'browser'
-      ? {
-          ok: true as const,
-          command: planned.invocation.command,
-          purpose: planned.invocation.purpose,
-        }
-      : call
-        ? parseBrowserCall(call.rawArguments)
-        : undefined;
-    if (!wait || !action || !parsed?.ok) {
+    if (!wait || !action || !planned) {
       const summary = 'The pending approval could not be reconstructed safely.';
       this.deps.ui.onNotice(summary, 'warning');
       return { stopReason: 'awaiting_approval', rounds: run.rounds.length, summary };
     }
-    const review = await this.deps.gate.reviewPendingApproval(
-      action,
-      parsed.command,
-      parsed.purpose,
-      signal,
-    );
+    let review;
+    if (planned.invocation.kind === 'capability') {
+      const invocation = planned.invocation;
+      const active = (await this.capabilityManager.resolve(signal)).active;
+      const capability = capabilityForId(invocation.capabilityId, active.capabilities);
+      const resolved = capability
+        && capability.fingerprint === invocation.fingerprint
+        && invocation.operationName
+        ? this.capabilityRuntime.bindOperation(
+            capability,
+            invocation.operationName,
+            invocation.input,
+          )
+        : undefined;
+      if (!resolved?.ok) {
+        const summary = 'The pending page capability or artifact is no longer active.';
+        this.deps.ui.onNotice(summary, 'warning');
+        return { stopReason: 'awaiting_approval', rounds: run.rounds.length, summary };
+      }
+      const authorization = action.authorization;
+      if (authorization?.mode !== 'human') {
+        const summary = 'The pending capability Action has no human approval request.';
+        this.deps.ui.onNotice(summary, 'warning');
+        return { stopReason: 'awaiting_approval', rounds: run.rounds.length, summary };
+      }
+      review = await this.deps.gate.reviewPendingCompositeApproval(
+        resolved.invocation,
+        capabilityPurpose(invocation.input),
+        {
+          requestId: authorization.requestId,
+          strength: authorization.strength,
+          durablePageDigest: action.pageDigest,
+          intentDigest: action.intentDigest,
+          payloadDigest: authorization.payloadDigest,
+          presentationDigest: authorization.presentationDigest,
+        },
+        signal,
+      );
+    } else {
+      const parsed = planned.invocation.kind === 'browser'
+        ? {
+            ok: true as const,
+            command: planned.invocation.command,
+            purpose: planned.invocation.purpose,
+          }
+        : call
+          ? parseBrowserCall(call.rawArguments)
+          : undefined;
+      if (!parsed?.ok) {
+        const summary = 'The pending browser approval could not be reconstructed safely.';
+        this.deps.ui.onNotice(summary, 'warning');
+        return { stopReason: 'awaiting_approval', rounds: run.rounds.length, summary };
+      }
+      review = await this.deps.gate.reviewPendingApproval(
+        action,
+        parsed.command,
+        parsed.purpose,
+        signal,
+      );
+    }
     if (review.kind === 'invalid') {
       this.deps.ui.onNotice(review.message, 'warning');
       return {
@@ -1139,15 +1188,26 @@ export class Kernel {
             `Authorized action ${action.id} is missing from its normalized plan.`,
           );
         }
-        const dispatched = await dispatcher.resumeAuthorizedBrowserAction(
-          planned,
-          action,
-          trajectory,
-          current.instruction,
-          current.id,
-          checkpoint.round,
-          signal,
-        );
+        const dispatched = planned.invocation.kind === 'capability'
+          ? await dispatcher.resumeAuthorizedCapabilityAction(
+              planned,
+              action,
+              currentCapabilities,
+              trajectory,
+              current.instruction,
+              current.id,
+              checkpoint.round,
+              signal,
+            )
+          : await dispatcher.resumeAuthorizedBrowserAction(
+              planned,
+              action,
+              trajectory,
+              current.instruction,
+              current.id,
+              checkpoint.round,
+              signal,
+            );
         current = await requiredRun(this.deps.runStore, current.id);
         if (dispatched.kind === 'stop') {
           return { run: current, blocked: true };

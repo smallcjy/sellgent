@@ -203,13 +203,13 @@ they typed a correction instead. If there is a correction, act on it.
 
 ### Multi-step changes
 
-Run one durable write at a time. Batch writes, custom-dropdown macros, and page
-capabilities that combine several writes are unavailable until each sub-effect
-has its own recoverable action record. For a native \`<select>\`, use one
-\`["select", "@eN", "value"]\` command. For a custom dropdown, use explicit
-stateful clicks and take a fresh snapshot after each page transition. If the
-task requires an atomic multi-write operation, call report_blocked and explain
-that no page change was made.
+Run one durable write Action at a time. When an active page-capability prompt
+offers a composite operation, invoke it through \`browser_capability\`; the
+runtime owns its complete manifest, confirmation, recovery contract, and
+readback. Do not decompose its targets into browser-ref writes. For a native
+\`<select>\`, use one \`["select", "@eN", "value"]\` command. For an ordinary
+custom dropdown without such a capability, use explicit stateful clicks and
+take a fresh snapshot after each page transition.
 
 ### Anything else is refused
 

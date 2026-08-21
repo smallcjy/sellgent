@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { PermissionLevel } from '../../runtime/config/config.js';
+import type { JsonValue } from '../memory/capability/types.js';
 import type {
   SensitivityReason,
   WriteSensitivity,
@@ -111,7 +112,37 @@ export function approvalPayloadDigest(command: readonly string[]): string {
 export function approvalPresentationDigest(
   presentation: ApprovalPresentation,
 ): string {
+  return digest(canonicalPresentation(presentation));
+}
+
+/** 将复合写确认卡上展示的完整 intent 集合绑定到一个 durable approval。 */
+export function approvalBatchPresentationDigest(
+  presentations: readonly ApprovalPresentation[],
+  purpose: string | undefined,
+): string {
   return digest({
+    purpose: purpose?.trim() ?? null,
+    presentations: presentations.map(canonicalPresentation),
+  });
+}
+
+/** 将通用页面能力调用冻结为不依赖私有工具名或临时 DOM ref 的 payload 摘要。 */
+export function approvalCapabilityPayloadDigest(input: {
+  capabilityId: string;
+  fingerprint: string;
+  operationName: string;
+  operationInput: JsonValue;
+}): string {
+  return digest({
+    capabilityId: input.capabilityId,
+    fingerprint: input.fingerprint,
+    operationName: input.operationName,
+    operationInput: input.operationInput,
+  });
+}
+
+function canonicalPresentation(presentation: ApprovalPresentation): object {
+  return {
     verb: presentation.verb,
     targetLabel: presentation.targetLabel?.trim() ?? null,
     before: normalizedFact(presentation.before),
@@ -121,7 +152,7 @@ export function approvalPresentationDigest(
       level: presentation.sensitivity.level,
       reason: presentation.sensitivity.reason ?? null,
     },
-  });
+  };
 }
 
 /** 将 Action 语义与确认卡摘要绑定成可跨进程复用的 request ID。 */

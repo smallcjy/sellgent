@@ -48,6 +48,26 @@ export interface WindowedTextPlan {
   readonly intentionalSkips: readonly string[];
 }
 
+/** 为 durable expected-before/after 对账生成不含 DOM ref 的稳定表格状态。 */
+export function windowedTextPlanState(
+  plan: WindowedTextPlan,
+  side: 'before' | 'after',
+): string {
+  return JSON.stringify({
+    url: plan.url,
+    totalRows: plan.totalRows,
+    targets: plan.targets.map((target) => ({
+      id: target.id,
+      value: windowedTextComparableValue(target[side]),
+    })),
+  });
+}
+
+/** Durable completion frontier 用稳定语义单元格集合判断完整 manifest 覆盖。 */
+export function windowedTextPlanTargetIds(plan: WindowedTextPlan): string[] {
+  return plan.targets.map((target) => target.id);
+}
+
 /**
  * 在虚拟表格上实现两阶段复合写：先遍历所有窗口生成稳定 manifest，再在批准后按语义行定位
  * 执行并逐格回读。DOM 细节全部由 artifact 固定程序拥有，本类只维护完整性、绑定和停止条件。
@@ -620,13 +640,15 @@ function isWindowedTextPlan(value: unknown): value is WindowedTextPlan {
 }
 
 function windowedTextValuesEqual(observed: string, approved: string): boolean {
-  if (observed === approved) return true;
-  const left = observed.trim();
-  const right = approved.trim();
-  if (left === '' || right === '') return false;
-  const leftNumber = Number(left);
-  const rightNumber = Number(right);
-  return Number.isFinite(leftNumber) && Number.isFinite(rightNumber) && leftNumber === rightNumber;
+  return windowedTextComparableValue(observed) === windowedTextComparableValue(approved);
+}
+
+/** 表单可能规范化数字展示；durable 摘要必须复用写后回读已经接受的等价规则。 */
+function windowedTextComparableValue(value: string): string {
+  const trimmed = value.trim();
+  if (trimmed === '') return value;
+  const numeric = Number(trimmed);
+  return Number.isFinite(numeric) ? String(numeric) : value;
 }
 
 function windowedTextWindowFrom(value: unknown): WindowedTextWindow | undefined {

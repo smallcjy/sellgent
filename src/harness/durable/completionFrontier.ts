@@ -43,6 +43,14 @@ function orderedVerifiedActions(run: DurableRun): DurableAction[] {
 
 function effectKey(action: DurableAction): string {
   if (action.reconciliation.kind === 'url_equals') return 'navigation:url';
+  if (action.reconciliation.kind === 'capability_manifest') {
+    return JSON.stringify([
+      action.pageDigest,
+      action.reconciliation.capabilityId,
+      action.reconciliation.operationName,
+      action.reconciliation.targetIds,
+    ]);
+  }
   if (!action.target || action.reconciliation.kind === 'unsupported') {
     // 不可验证效果不得互相覆盖，否则只检查最后一个会隐藏更早的 coverage 缺口。
     return `unsupported:${action.id}`;

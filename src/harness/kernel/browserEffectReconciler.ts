@@ -6,6 +6,12 @@ import type {
 } from '../durable/actionEffect.js';
 import type { Perception } from '../perception/perception.js';
 import { SemanticTargetResolver } from '../perception/semanticTarget.js';
+import {
+  capabilityForId,
+  type CapabilityManager,
+} from '../memory/capability/manager.js';
+import type { CapabilityRuntime } from '../memory/capability/runtime.js';
+import { windowedTextPlanState } from '../memory/capability/windowedText.js';
 import type {
   DurableAction,
 } from '../durable/run.js';
@@ -22,7 +28,13 @@ export class BrowserEffectReconciler implements
   ActionExpectedEffectVerifier {
   private readonly targets: SemanticTargetResolver;
 
-  constructor(private readonly perception: Perception) {
+  constructor(
+    private readonly perception: Perception,
+    private readonly capabilities?: {
+      manager: CapabilityManager;
+      runtime: Pick<CapabilityRuntime, 'bindOperation' | 'prepareCompositeWrite'>;
+    },
+  ) {
     this.targets = new SemanticTargetResolver(perception);
   }
 
@@ -41,6 +53,9 @@ export class BrowserEffectReconciler implements
     action: DurableAction,
     signal?: AbortSignal,
   ): Promise<ActionEffectResult> {
+    if (action.reconciliation.kind === 'capability_manifest') {
+      return this.reconcileCapabilityManifest(action, signal);
+    }
     if (action.reconciliation.kind === 'unsupported' || !action.target) {
       return recoveryRequired('This write has no automatic expected-after verification contract.');
     }
@@ -99,6 +114,60 @@ export class BrowserEffectReconciler implements
           signal,
         );
     }
+  }
+
+  private async reconcileCapabilityManifest(
+    action: DurableAction,
+    signal?: AbortSignal,
+  ): Promise<ActionEffectResult> {
+    const contract = action.reconciliation;
+    if (contract.kind !== 'capability_manifest' || !this.capabilities) {
+      return recoveryRequired('The capability manifest verifier is not available.');
+    }
+    const url = await this.perception.currentUrl(signal, true);
+    if (!url || durableFactDigest(url) !== action.pageDigest) {
+      return recoveryRequired('The live page no longer matches the capability manifest page.');
+    }
+    const active = (await this.capabilities.manager.resolve(signal)).active;
+    const capability = capabilityForId(contract.capabilityId, active.capabilities);
+    if (!capability || capability.fingerprint !== contract.fingerprint) {
+      return recoveryRequired('The approved capability artifact is not active on the live page.');
+    }
+    const resolved = this.capabilities.runtime.bindOperation(
+      capability,
+      contract.operationName,
+      contract.input,
+    );
+    if (!resolved.ok) return recoveryRequired(resolved.message);
+    const prepared = await this.capabilities.runtime.prepareCompositeWrite(
+      resolved.invocation,
+      signal,
+    );
+    if (!prepared.ok || durableFactDigest(prepared.plan.url) !== action.pageDigest) {
+      return recoveryRequired(
+        prepared.ok
+          ? 'The capability manifest moved to a different page.'
+          : prepared.message,
+      );
+    }
+    if (
+      JSON.stringify(prepared.plan.targets.map((target) => target.id))
+      !== JSON.stringify(contract.targetIds)
+      || durableFactDigest(windowedTextPlanState(prepared.plan, 'after'))
+        !== contract.expectedAfterDigest
+    ) {
+      return recoveryRequired('The live capability manifest no longer has the approved target set.');
+    }
+    const observedDigest = durableFactDigest(windowedTextPlanState(prepared.plan, 'before'));
+    if (observedDigest === contract.expectedAfterDigest) return effectVerified();
+    if (observedDigest === contract.expectedBeforeDigest) {
+      return effectAbsent(
+        'The live capability targets still match their pre-write values; the interrupted manifest was not replayed.',
+      );
+    }
+    return recoveryRequired(
+      'The live capability targets match neither side of the approved manifest contract.',
+    );
   }
 
   private async reconcileValue(

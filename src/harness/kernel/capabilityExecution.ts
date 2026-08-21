@@ -3,11 +3,14 @@ import type {
   VerifiedChannelOutcome,
 } from '../channel/channel.js';
 import type { DurableToolInvocation } from '../durable/actionPlan.js';
+import type { DurableAction } from '../durable/run.js';
 import type { Gate } from '../gate/gate.js';
+import type { WriteLifecycle } from '../gate/writeFlow.js';
 import { renderVerdict } from '../gate/judge.js';
 import {
   type ActiveCapabilitySet,
   CapabilityManager,
+  capabilityForId,
   capabilityForTool,
   type PageCapability,
 } from '../memory/capability/manager.js';
@@ -52,9 +55,12 @@ export class CapabilityExecutor {
   async execute(
     planned: PlannedCapabilityInvocation,
     disclosed: ActiveCapabilitySet,
+    lifecycle?: WriteLifecycle,
     signal?: AbortSignal,
   ): Promise<CapabilityExecutionResult> {
-    const capability = capabilityForTool(planned.toolName, disclosed.capabilities);
+    const capability = planned.operationName
+      ? capabilityForId(planned.capabilityId, disclosed.capabilities)
+      : capabilityForTool(planned.toolName, disclosed.capabilities);
     if (!capability) return { kind: 'not_capability' };
     if (
       capability.id !== planned.capabilityId
@@ -66,14 +72,24 @@ export class CapabilityExecutor {
       };
     }
 
-    if (!(await this.deps.manager.allows(disclosed, planned.toolName, signal))) {
+    const allowed = planned.operationName
+      ? await this.deps.manager.allowsCapability(
+          disclosed,
+          planned.capabilityId,
+          planned.fingerprint,
+          signal,
+        )
+      : await this.deps.manager.allows(disclosed, planned.toolName, signal);
+    if (!allowed) {
       return {
         kind: 'rejected',
         content: `The ${capability.id} page capability is not active on the current page. Navigate to a page where it is supported, then inspect it before trying again.`,
       };
     }
 
-    const resolved = this.deps.runtime.bind(capability, planned.toolName, planned.input);
+    const resolved = planned.operationName
+      ? this.deps.runtime.bindOperation(capability, planned.operationName, planned.input)
+      : this.deps.runtime.bind(capability, planned.toolName, planned.input);
     if (!resolved.ok) return { kind: 'rejected', content: resolved.message };
 
     const { invocation } = resolved;
@@ -91,7 +107,96 @@ export class CapabilityExecutor {
 
     const purpose = capabilityPurpose(invocation.input) || operation.progress;
     this.deps.ui.onProgress(purpose, command);
-    const outcome = await this.deps.gate.requestCompositeWrite(invocation, purpose, signal);
+    const outcome = await this.deps.gate.requestCompositeWrite(
+      invocation,
+      purpose,
+      signal,
+      lifecycle,
+    );
+    const writes = outcome.kind === 'ran' ? 1 : 0;
+    if (writes > 0) this.deps.manager.invalidate();
+    const ok = outcome.kind === 'ran' && (outcome.verdict == null || outcome.verdict.ok);
+    this.deps.ui.onProgressDone?.(ok);
+    return this.result(capability, command, purpose, outcome, writes);
+  }
+
+  /** 恢复已授权、尚未 dispatch 的复合写；重新绑定实时 capability 后才允许 Gate 复核。 */
+  async executeAuthorized(
+    planned: PlannedCapabilityInvocation,
+    disclosed: ActiveCapabilitySet,
+    action: DurableAction,
+    lifecycle: Pick<WriteLifecycle, 'dispatchStarted'>,
+    signal?: AbortSignal,
+  ): Promise<CapabilityExecutionResult> {
+    const authorization = action.authorization;
+    const reconciliation = action.reconciliation;
+    if (
+      !planned.operationName
+      || action.status !== 'authorized'
+      || authorization?.status !== 'approved'
+      || reconciliation.kind !== 'capability_manifest'
+      || reconciliation.capabilityId !== planned.capabilityId
+      || reconciliation.fingerprint !== planned.fingerprint
+      || reconciliation.operationName !== planned.operationName
+    ) {
+      return {
+        kind: 'rejected',
+        content: 'The authorized capability Action does not match its persisted manifest invocation.',
+      };
+    }
+    const capability = capabilityForId(planned.capabilityId, disclosed.capabilities);
+    if (
+      !capability
+      || capability.fingerprint !== planned.fingerprint
+      || !(await this.deps.manager.allowsCapability(
+        disclosed,
+        planned.capabilityId,
+        planned.fingerprint,
+        signal,
+      ))
+    ) {
+      return {
+        kind: 'rejected',
+        content: 'The authorized page capability is no longer active with the approved artifact.',
+      };
+    }
+    const resolved = this.deps.runtime.bindOperation(
+      capability,
+      planned.operationName,
+      planned.input,
+    );
+    if (!resolved.ok) return { kind: 'rejected', content: resolved.message };
+
+    const purpose = capabilityPurpose(resolved.invocation.input)
+      || resolved.invocation.operation.progress;
+    const command = ['capability', capability.id, resolved.invocation.operation.name];
+    this.deps.ui.onProgress(purpose, command);
+    const outcome = await this.deps.gate.executeAuthorizedCompositeWrite(
+      resolved.invocation,
+      purpose,
+      {
+        durablePageDigest: action.pageDigest,
+        intentDigest: action.intentDigest,
+        payloadDigest: authorization.payloadDigest,
+        presentationDigest: authorization.presentationDigest,
+        approvalMode: authorization.mode,
+        permissionLevel: authorization.permissionLevel,
+        sensitivity: authorization.sensitivity,
+        ...(authorization.sensitivityReason
+          ? { sensitivityReason: authorization.sensitivityReason }
+          : {}),
+        ...(authorization.mode === 'human'
+          ? {
+              approvalReference: {
+                requestId: authorization.requestId,
+                decidedAt: authorization.decidedAt!,
+              },
+            }
+          : {}),
+      },
+      signal,
+      lifecycle,
+    );
     const writes = outcome.kind === 'ran' ? 1 : 0;
     if (writes > 0) this.deps.manager.invalidate();
     const ok = outcome.kind === 'ran' && (outcome.verdict == null || outcome.verdict.ok);

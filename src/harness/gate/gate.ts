@@ -26,10 +26,14 @@ import {
   type WriteFlowDeps,
 } from './writeFlow.js';
 import {
+  executeAuthorizedCompositeWrite,
   requestChoose,
   requestCompositeWrite,
+  reviewPendingCompositeApproval,
+  type AuthorizedCompositeBinding,
   type ChooseSpec,
   type CompositeFlowDeps,
+  type PendingCompositeApprovalBinding,
 } from './compositeFlow.js';
 
 export type { ChooseSpec } from './compositeFlow.js';
@@ -131,8 +135,41 @@ export class Gate {
     invocation: CapabilityInvocation,
     purpose: string | undefined,
     signal?: AbortSignal,
+    lifecycle?: WriteLifecycle,
   ): Promise<VerifiedChannelOutcome> {
-    return requestCompositeWrite(this.compositeFlow, invocation, purpose, signal);
+    return requestCompositeWrite(this.compositeFlow, invocation, purpose, signal, lifecycle);
+  }
+
+  async reviewPendingCompositeApproval(
+    invocation: CapabilityInvocation,
+    purpose: string | undefined,
+    binding: PendingCompositeApprovalBinding,
+    signal?: AbortSignal,
+  ): Promise<PendingApprovalReview> {
+    return reviewPendingCompositeApproval(
+      this.compositeFlow,
+      invocation,
+      purpose,
+      binding,
+      signal,
+    );
+  }
+
+  async executeAuthorizedCompositeWrite(
+    invocation: CapabilityInvocation,
+    purpose: string | undefined,
+    binding: AuthorizedCompositeBinding,
+    signal?: AbortSignal,
+    lifecycle?: Pick<WriteLifecycle, 'dispatchStarted'>,
+  ): Promise<VerifiedChannelOutcome> {
+    return executeAuthorizedCompositeWrite(
+      this.compositeFlow,
+      invocation,
+      purpose,
+      binding,
+      signal,
+      lifecycle,
+    );
   }
 
   async requestWrite(
@@ -279,6 +316,7 @@ export class Gate {
     const verb = command[0];
     if (verb === 'close' || verb === 'cookies' || verb === 'storage') return 'high';
     if (verb === 'fill' || verb === 'type' || verb === 'upload') return 'medium';
+    if (verb === 'capability' && command[2] === 'fill-text') return 'medium';
     return 'low';
   }
 

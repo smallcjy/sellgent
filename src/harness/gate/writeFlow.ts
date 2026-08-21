@@ -5,6 +5,7 @@ import {
   durableEffectContract,
   durableFactDigest,
   durableIntentDigest,
+  type DurableEffectSource,
 } from '../durable/effectContract.js';
 import {
   approvalPayloadDigest,
@@ -76,7 +77,7 @@ export type WriteRecoveryIntent = {
   verb: string;
   pageDigest: string;
   target?: RefIdentity;
-  effect: WriteEffectIntent;
+  effect: DurableEffectSource;
   authorization: ActionAuthorizationPlan;
 };
 

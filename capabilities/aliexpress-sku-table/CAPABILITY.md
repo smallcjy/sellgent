@@ -126,46 +126,58 @@ verification:
 
 The current AliExpress product publish page exposes a supported SKU table. For
 requests involving that SKU list, inventory matrix, or regional pricing matrix,
-use the dedicated table tools even when the current snapshot shows only a few
-rows or the table looks small.
+use `browser_capability` with capability `aliexpress-sku-table` even when the
+current snapshot shows only a few rows or the table looks small.
 
-- To understand the table before reading or writing, call
-  `browser_table_scan`.
+- To understand the table before reading or writing, invoke operation `scan`
+  with input `{}`.
 - When the user needs every row in a virtualized table, call
-  `browser_table_enumerate` after the scan. It traverses every table window and
-  returns the complete row set; do not reconstruct it by manually scrolling and
-  taking snapshots.
-- For text values in table cells, call `browser_table_fill_text`. It handles
-  complete virtual-table coverage, confirmation, and readback in one operation.
-  Do not use snapshot refs or `browser_batch` for any table cell.
+  operation `enumerate` after the scan. It traverses every table window and
+  returns the complete row set; do not reconstruct it by manually scrolling
+  and taking snapshots.
+- For text values in table cells, invoke operation `fill-text`. It handles
+  complete virtual-table coverage, one durable manifest Action, confirmation,
+  and readback. Do not use snapshot refs or `browser_batch` for any table cell.
 - When different cells need different values, use `cells` for a sparse change
   or `matrix` for a dense grid. Use the exact `rowKey` and `columnKey`
-  returned by `browser_table_scan` / `browser_table_enumerate`. You choose
-  semantic cells and values; deterministic code locates them.
+  returned by the `scan` / `enumerate` operations. You choose semantic cells
+  and values; deterministic code locates them.
 - If a requested table control is not a supported textbox or textarea, scan it
   and report that it is unsupported. Do not downgrade to `browser_batch`.
 
 For example, to set a text price across the SKU table:
 
 ```
-{}                                      // browser_table_scan
 {
-  "values": { "retail": "100" },
-  "purpose": "Set retail price for every SKU"
-}                                       // browser_table_fill_text
+  "capability": "aliexpress-sku-table",
+  "operation": "scan",
+  "input": {}
+}
+{
+  "capability": "aliexpress-sku-table",
+  "operation": "fill-text",
+  "input": {
+    "values": { "retail": "100" },
+    "purpose": "Set retail price for every SKU"
+  }
+}
 ```
 
 For regional prices that differ by SKU and country:
 
 ```
 {
-  "matrix": {
-    "columnKeys": ["country:美国", "country:法国"],
-    "rows": [
-      { "rowKey": "1602A / Model 1", "values": ["1000", "1050"] },
-      { "rowKey": "1602A / Model 2", "values": ["1100", "1150"] }
-    ]
-  },
-  "purpose": "Set the requested regional price matrix"
-}                                       // browser_table_fill_text
+  "capability": "aliexpress-sku-table",
+  "operation": "fill-text",
+  "input": {
+    "matrix": {
+      "columnKeys": ["country:美国", "country:法国"],
+      "rows": [
+        { "rowKey": "1602A / Model 1", "values": ["1000", "1050"] },
+        { "rowKey": "1602A / Model 2", "values": ["1100", "1150"] }
+      ]
+    },
+    "purpose": "Set the requested regional price matrix"
+  }
+}
 ```

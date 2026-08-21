@@ -8,12 +8,13 @@ import {
   type UnsignedDurableActionPlan,
 } from '../durable/actionPlan.js';
 import {
-  capabilityForTool,
+  capabilityForId,
   type ActiveCapabilitySet,
 } from '../memory/capability/manager.js';
 import type { CapabilityRuntime } from '../memory/capability/runtime.js';
 import {
   BROWSER_BATCH_TOOL_NAME,
+  BROWSER_CAPABILITY_TOOL_NAME,
   BROWSER_CHOOSE_TOOL_NAME,
   BROWSER_TOOL_NAME,
   COMPLETE_TASK_TOOL_NAME,
@@ -234,6 +235,56 @@ function compileAction(
     };
   }
 
+  if (call.name === BROWSER_CAPABILITY_TOOL_NAME) {
+    const parsed = parseCapabilityCall(call.rawArguments);
+    if (!parsed.ok) return parsed;
+    const capability = capabilityForId(parsed.capabilityId, active.capabilities);
+    if (!capability) {
+      return {
+        ok: false,
+        problem: {
+          code: 'inactive_page_capability',
+          message: `Page capability "${parsed.capabilityId}" is not active in this model round.`,
+        },
+      };
+    }
+    const resolved = runtime.resolveOperation(
+      capability,
+      parsed.operationName,
+      JSON.stringify(parsed.input),
+    );
+    if (!resolved.ok) {
+      return {
+        ok: false,
+        problem: { code: 'invalid_capability_arguments', message: resolved.message },
+      };
+    }
+    const operation = resolved.invocation.operation;
+    const write = operation.effect === 'composite-write';
+    return {
+      ok: true,
+      action: {
+        index,
+        callId: call.id,
+        toolName: call.name,
+        invocation: {
+          kind: 'capability',
+          toolName: operation.tool.name,
+          capabilityId: capability.id,
+          fingerprint: capability.fingerprint,
+          operationName: operation.name,
+          input: resolved.invocation.input,
+        },
+        contract: {
+          risk: write ? 'gated_write' : 'pass_through',
+          concurrency: 'serial',
+          resources: [{ key: 'browser_session', access: write ? 'write' : 'read' }],
+          idempotency: write ? 'unknown' : 'idempotent',
+        },
+      },
+    };
+  }
+
   if (call.name === BROWSER_BATCH_TOOL_NAME || call.name === BROWSER_CHOOSE_TOOL_NAME) {
     return {
       ok: false,
@@ -244,47 +295,65 @@ function compileAction(
     };
   }
 
-  const capability = capabilityForTool(call.name, active.capabilities);
-  if (!capability) {
+  return {
+    ok: false,
+    problem: { code: 'unknown_tool', message: `There is no disclosed tool named "${call.name}".` },
+  };
+}
+
+function parseCapabilityCall(raw: string):
+  | {
+      ok: true;
+      capabilityId: string;
+      operationName: string;
+      input: Record<string, unknown>;
+    }
+  | { ok: false; problem: PlanProblem } {
+  let value: unknown;
+  try {
+    value = JSON.parse(raw || '{}');
+  } catch {
     return {
       ok: false,
-      problem: { code: 'unknown_tool', message: `There is no disclosed tool named "${call.name}".` },
+      problem: { code: 'invalid_capability_call', message: 'browser_capability arguments must be valid JSON.' },
     };
   }
-  const resolved = runtime.resolve(capability, call.name, call.rawArguments);
-  if (!resolved.ok) {
-    return { ok: false, problem: { code: 'invalid_capability_arguments', message: resolved.message } };
+  if (!isPlainObject(value)) {
+    return {
+      ok: false,
+      problem: { code: 'invalid_capability_call', message: 'browser_capability arguments must be an object.' },
+    };
   }
-  if (resolved.invocation.operation.effect !== 'read') {
+  const keys = Object.keys(value);
+  const extra = keys.filter((key) => !['capability', 'operation', 'input'].includes(key));
+  const input = value.input;
+  if (
+    extra.length > 0
+    || typeof value.capability !== 'string'
+    || !value.capability.trim()
+    || typeof value.operation !== 'string'
+    || !value.operation.trim()
+    || !isPlainObject(input)
+  ) {
     return {
       ok: false,
       problem: {
-        code: 'unsupported_durable_write',
-        message: `Capability ${capability.id} operation ${resolved.invocation.operation.name} has no durable single-action contract.`,
+        code: 'invalid_capability_call',
+        message:
+          'browser_capability requires only capability, operation, and an object input.',
       },
     };
   }
   return {
     ok: true,
-    action: {
-      index,
-      callId: call.id,
-      toolName: call.name,
-      invocation: {
-        kind: 'capability',
-        toolName: call.name,
-        capabilityId: capability.id,
-        fingerprint: capability.fingerprint,
-        input: resolved.invocation.input,
-      },
-      contract: {
-        risk: 'pass_through',
-        concurrency: 'serial',
-        resources: [{ key: 'browser_session', access: 'read' }],
-        idempotency: 'idempotent',
-      },
-    },
+    capabilityId: value.capability.trim(),
+    operationName: value.operation.trim(),
+    input,
   };
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
 function browserContract(

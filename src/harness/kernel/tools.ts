@@ -1,7 +1,6 @@
 import type { ChatCompletionTool } from 'openai/resources/chat/completions';
 import { FilesystemCapabilityRegistry } from '../memory/capability/registry.js';
 import type {
-  CapabilityOperation,
   CapabilityRegistry,
   InstalledPageCapability,
 } from '../memory/capability/types.js';
@@ -15,6 +14,8 @@ import type {
 
 /** 浏览器通道；command 是模型给出的子命令 argv 数组。 */
 export const BROWSER_TOOL_NAME = 'browser';
+/** 调用当前页面已激活 Capability 中的命名操作。 */
+export const BROWSER_CAPABILITY_TOOL_NAME = 'browser_capability';
 /** 使用一张确认卡批准的一批浏览器写入。 */
 export const BROWSER_BATCH_TOOL_NAME = 'browser_batch';
 /**
@@ -68,6 +69,37 @@ const ALL_TOOLS: ChatCompletionTool[] = [
           },
         },
         required: ['command'],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: BROWSER_CAPABILITY_TOOL_NAME,
+      description:
+        'Invoke one operation from a page capability that is active on the current page. ' +
+        'Use the exact capability ID and operation name disclosed in the page-capability ' +
+        'instructions. Put operation-specific arguments in input. Read operations run fixed ' +
+        'installed page programs; write operations execute as one manifest-bound durable Action ' +
+        'through the Gate. Never translate a capability operation into transient browser refs.',
+      parameters: {
+        type: 'object',
+        properties: {
+          capability: {
+            type: 'string',
+            description: 'Exact active page-capability ID, for example "aliexpress-sku-table".',
+          },
+          operation: {
+            type: 'string',
+            description: 'Exact operation name from that capability, for example "scan" or "fill-text".',
+          },
+          input: {
+            type: 'object',
+            description: 'Arguments defined by the selected operation. Use {} when it takes no arguments.',
+          },
+        },
+        required: ['capability', 'operation', 'input'],
         additionalProperties: false,
       },
     },
@@ -287,29 +319,9 @@ export const PAGE_CAPABILITY_REGISTRY: CapabilityRegistry = new FilesystemCapabi
   new Set([...ALL_TOOLS.map((tool) => tool.function.name), 'finish']),
 );
 
-function toolsForInstalledCapability(
-  capability: InstalledPageCapability,
-): readonly ChatCompletionTool[] {
-  return capability.operations
-    .filter((operation) => operation.effect === 'read')
-    .map((operation) => toolForOperation(operation));
-}
-
-function toolForOperation(operation: CapabilityOperation): ChatCompletionTool {
-  return {
-    type: 'function',
-    function: {
-      name: operation.tool.name,
-      description: operation.tool.description,
-      parameters: operation.tool.parameters as ChatCompletionTool['function']['parameters'],
-    },
-  };
-}
-
-
-/** 只披露已有 durable contract 的基础工具与只读页面 Capability。 */
+/** Capability 说明随页面变化，模型可调用的工具协议保持稳定。 */
 export function toolsForCapabilities(
-  capabilities: readonly InstalledPageCapability[],
+  _capabilities: readonly InstalledPageCapability[],
 ): ChatCompletionTool[] {
-  return [...BASE_TOOLS, ...capabilities.flatMap((capability) => toolsForInstalledCapability(capability))];
+  return [...BASE_TOOLS];
 }

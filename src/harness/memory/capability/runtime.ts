@@ -70,6 +70,21 @@ export class CapabilityRuntime {
     return this.bind(capability, toolName, input);
   }
 
+  /** 解析通用入口的 operation input，并立即按当前 artifact schema 校验。 */
+  resolveOperation(
+    capability: InstalledPageCapability,
+    operationName: string,
+    rawArguments: string,
+  ): CapabilityInvocationResult {
+    let input: JsonValue;
+    try {
+      input = jsonValue(JSON.parse(rawArguments || '{}'));
+    } catch {
+      return { ok: false, message: 'Those capability arguments were not valid JSON. Send them again.' };
+    }
+    return this.bindOperation(capability, operationName, input);
+  }
+
   /** 将已规范化并持久化的 JSON 输入重新绑定到当前可信 artifact，不再解析模型原文。 */
   bind(
     capability: InstalledPageCapability,
@@ -78,6 +93,30 @@ export class CapabilityRuntime {
   ): CapabilityInvocationResult {
     const operation = capability.operations.find((candidate) => candidate.tool.name === toolName);
     if (!operation) return { ok: false, message: `Capability ${capability.id} does not provide ${toolName}.` };
+    return this.bindResolvedOperation(capability, operation, input);
+  }
+
+  /** 通用模型入口按 artifact operation 名绑定，不把私有 operation 工具注册进系统工具面。 */
+  bindOperation(
+    capability: InstalledPageCapability,
+    operationName: string,
+    input: JsonValue,
+  ): CapabilityInvocationResult {
+    const operation = capability.operations.find((candidate) => candidate.name === operationName);
+    if (!operation) {
+      return {
+        ok: false,
+        message: `Capability ${capability.id} does not provide operation ${operationName}.`,
+      };
+    }
+    return this.bindResolvedOperation(capability, operation, input);
+  }
+
+  private bindResolvedOperation(
+    capability: InstalledPageCapability,
+    operation: CapabilityOperation,
+    input: JsonValue,
+  ): CapabilityInvocationResult {
     const validation = validateJsonSchema(input, operation.tool.parameters, 'arguments');
     if (validation) return { ok: false, message: validation };
     return {

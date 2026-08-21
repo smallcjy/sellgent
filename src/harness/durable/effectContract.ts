@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import type { JsonValue } from '../memory/capability/types.js';
 
 /** 重启后只读对账可使用的非敏感效果契约。 */
 export type DurableEffectContract =
@@ -23,6 +24,16 @@ export type DurableEffectContract =
       expectedBeforeDigest: string;
       expectedAfterDigest: string;
     }
+  | {
+      kind: 'capability_manifest';
+      capabilityId: string;
+      fingerprint: string;
+      operationName: string;
+      input: JsonValue;
+      targetIds: string[];
+      expectedBeforeDigest: string;
+      expectedAfterDigest: string;
+    }
   | { kind: 'unsupported'; reason?: string };
 
 /** Gate 实时效果转换为非敏感 durable contract 所需的最小结构。 */
@@ -31,6 +42,16 @@ export type DurableEffectSource =
   | { kind: 'checked_equals'; expectedBefore: boolean; expectedAfter: boolean }
   | { kind: 'expanded_equals'; expectedBefore: boolean; expectedAfter: boolean }
   | { kind: 'url_equals'; expectedBefore: string; expectedAfter: string }
+  | {
+      kind: 'capability_manifest';
+      capabilityId: string;
+      fingerprint: string;
+      operationName: string;
+      input: JsonValue;
+      targetIds: string[];
+      expectedBefore: string;
+      expectedAfter: string;
+    }
   | { kind: 'unsupported'; reason?: string };
 
 /** Durable Action 的语义摘要输入；字段顺序由实现固定，不能传入任意对象。 */
@@ -52,6 +73,18 @@ export function durableEffectContract(
   effect: DurableEffectSource,
   targetPresent: boolean,
 ): DurableEffectContract {
+  if (effect.kind === 'capability_manifest') {
+    return {
+      kind: effect.kind,
+      capabilityId: effect.capabilityId,
+      fingerprint: effect.fingerprint,
+      operationName: effect.operationName,
+      input: effect.input,
+      targetIds: [...effect.targetIds],
+      expectedBeforeDigest: durableFactDigest(effect.expectedBefore),
+      expectedAfterDigest: durableFactDigest(effect.expectedAfter),
+    };
+  }
   if (!targetPresent) {
     return { kind: 'unsupported', reason: 'missing_target_identity' };
   }
@@ -150,6 +183,17 @@ function canonicalEffect(effect: DurableEffectContract): object {
     case 'url_equals':
       return {
         kind: effect.kind,
+        expectedBeforeDigest: effect.expectedBeforeDigest,
+        expectedAfterDigest: effect.expectedAfterDigest,
+      };
+    case 'capability_manifest':
+      return {
+        kind: effect.kind,
+        capabilityId: effect.capabilityId,
+        fingerprint: effect.fingerprint,
+        operationName: effect.operationName,
+        input: effect.input,
+        targetIds: [...effect.targetIds],
         expectedBeforeDigest: effect.expectedBeforeDigest,
         expectedAfterDigest: effect.expectedAfterDigest,
       };

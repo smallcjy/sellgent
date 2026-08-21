@@ -141,6 +141,20 @@ export class CapabilityManager {
       && currentCapability.fingerprint === disclosedCapability.fingerprint;
   }
 
+  /** 通用入口按能力身份校验披露集合和 dispatch 时实时集合，没有私有工具名旁路。 */
+  async allowsCapability(
+    disclosed: ActiveCapabilitySet,
+    capabilityId: string,
+    fingerprint: string,
+    signal?: AbortSignal,
+  ): Promise<boolean> {
+    const current = await this.resolve(signal);
+    const disclosedCapability = capabilityForId(capabilityId, disclosed.capabilities);
+    const currentCapability = capabilityForId(capabilityId, current.active.capabilities);
+    return disclosedCapability?.fingerprint === fingerprint
+      && currentCapability?.fingerprint === fingerprint;
+  }
+
   /**
    * 只持久化 artifact 明确声明可验证的操作结果；记录经验失败不能中断用户任务。
    */
@@ -216,4 +230,12 @@ export function capabilityForTool(
   return capabilities.find((capability) => (
     capability.operations.some((operation) => operation.tool.name === name)
   ));
+}
+
+/** 按稳定 artifact ID 查找模型回合或实时页面中的能力。 */
+export function capabilityForId(
+  id: string,
+  capabilities: readonly PageCapability[],
+): PageCapability | undefined {
+  return capabilities.find((capability) => capability.id === id);
 }

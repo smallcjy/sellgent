@@ -1,12 +1,34 @@
 import type { Channel, VerifiedChannelOutcome } from '../channel/channel.js';
 import {
+  approvalBatchPresentationDigest,
+  approvalCapabilityPayloadDigest,
+  type ActionAuthorizationPlan,
+  type ApprovalPresentation,
+} from '../approval/contract.js';
+import {
+  durableEffectContract,
+  durableFactDigest,
+  durableIntentDigest,
+  type DurableEffectSource,
+} from '../durable/effectContract.js';
+import {
   CapabilityRuntime,
   type CapabilityInvocation,
 } from '../memory/capability/runtime.js';
+import {
+  windowedTextPlanState,
+  windowedTextPlanTargetIds,
+  type WindowedTextPlan,
+} from '../memory/capability/windowedText.js';
 import type { Perception } from '../perception/perception.js';
 import type { PermissionLevel } from '../../runtime/config/config.js';
 import { debugLog } from '../../runtime/logging/debug.js';
-import type { ApprovalCredential, ApprovalMode, CredentialRequest } from './credential.js';
+import type {
+  ApprovalCredential,
+  ApprovalMode,
+  ApprovalReference,
+  CredentialRequest,
+} from './credential.js';
 import {
   askBatchConfirmation,
   askConfirmation,
@@ -17,6 +39,11 @@ import {
 import { judge } from './judge.js';
 import { readbackState } from './readback.js';
 import { classifySensitivity, type SensitivityReason } from './sensitivity.js';
+import type {
+  PendingApprovalReview,
+  PreparedWriteAction,
+  WriteLifecycle,
+} from './writeFlow.js';
 
 export interface ChooseSpec {
   /** 模型已读取 snapshot 中的下拉触发器 ref。 */
@@ -45,6 +72,29 @@ export interface CompositeFlowDeps {
   witnessPage: (signal?: AbortSignal) => Promise<void>;
 }
 
+/** authorized Capability Action 恢复时必须重新证明的持久摘要。 */
+export type AuthorizedCompositeBinding = {
+  durablePageDigest: string;
+  intentDigest: string;
+  payloadDigest: string;
+  presentationDigest: string;
+  approvalMode: ApprovalMode;
+  permissionLevel: PermissionLevel;
+  sensitivity: 'ordinary' | 'sensitive';
+  sensitivityReason?: SensitivityReason;
+  approvalReference?: ApprovalReference;
+};
+
+/** pending Capability approval 的实时重建绑定。 */
+export type PendingCompositeApprovalBinding = {
+  requestId: string;
+  strength: ConfirmStrength;
+  durablePageDigest: string;
+  intentDigest: string;
+  payloadDigest: string;
+  presentationDigest: string;
+};
+
 interface ElementIdentity {
   ref: string;
   role: string;
@@ -61,6 +111,7 @@ export async function requestCompositeWrite(
   invocation: CapabilityInvocation,
   purpose: string | undefined,
   signal?: AbortSignal,
+  lifecycle?: WriteLifecycle,
 ): Promise<VerifiedChannelOutcome> {
   const prepared = await deps.capabilityRuntime.prepareCompositeWrite(invocation, signal);
   if (!prepared.ok) {
@@ -83,6 +134,193 @@ export async function requestCompositeWrite(
     };
   }
 
+  const context = compositeContext(invocation, plan, purpose);
+  const { intents, fullPurpose, anySensitive } = context;
+  const decision = deps.decide(anySensitive ? 'sensitive' : 'ordinary');
+  const authorization: ActionAuthorizationPlan = {
+    mode: decision.ask ? 'human' : 'auto',
+    permissionLevel: deps.permissionLevel(),
+    ...(decision.ask ? { strength: decision.strength! } : {}),
+    sensitivity: anySensitive ? 'sensitive' : 'ordinary',
+    payloadDigest: context.payloadDigest,
+    presentationDigest: context.presentationDigest,
+  };
+  let preparedAction: PreparedWriteAction | undefined;
+  if (lifecycle) {
+    preparedAction = await lifecycle.intentPrepared({
+      verb: context.verb,
+      pageDigest: plan.url,
+      effect: context.effect,
+      authorization,
+    });
+    if (preparedAction.kind === 'duplicate') {
+      return {
+        kind: 'refused',
+        reason: 'duplicate_write',
+        message: preparedAction.message,
+      };
+    }
+  }
+  let approvalMode: ApprovalMode = 'auto';
+  let approvalReference: ApprovalReference | undefined;
+  if (decision.ask) {
+    approvalMode = 'human';
+    deps.onBeforeAsk();
+    let result: Awaited<ReturnType<typeof askBatchConfirmation>>;
+    try {
+      result = await askBatchConfirmation(intents, fullPurpose, deps.ask, decision.strength!);
+    } finally {
+      lifecycle?.approvalSettled();
+    }
+    if (result.decision !== 'approved') {
+      if (result.correction) {
+        deps.onCorrection(result.correction, batchSummary(intents, fullPurpose));
+      }
+      return {
+        kind: 'refused',
+        reason: 'not_approved',
+        message: 'The user did not approve this capability manifest, so the page was not touched.',
+      };
+    }
+    approvalReference = lifecycle ? await lifecycle.approvalGranted() : undefined;
+  } else {
+    deps.onAutoApproved(`${plan.targets.length} capability writes (auto-approved)`);
+  }
+
+  // 批准后重新生成完整 manifest；仅 URL 相同不足以证明虚拟行、旧值和 artifact 身份未变。
+  const refreshed = await deps.capabilityRuntime.prepareCompositeWrite(invocation, signal);
+  if (!refreshed.ok || refreshed.plan.binding !== plan.binding) {
+    return {
+      kind: 'refused',
+      reason: 'page-changed-after-approval',
+      message: 'The page or approved capability manifest changed after preflight. Nothing was written.',
+    };
+  }
+  plan = refreshed.plan;
+  const pageDigest = await deps.pageDigest(signal);
+  if (pageDigest !== plan.url) {
+    return {
+      kind: 'refused',
+      reason: 'page-changed-after-approval',
+      message: 'The page changed after preflight. Nothing was written.',
+    };
+  }
+  const credential = compositeCredential(deps, plan, {
+    approvalMode,
+    permissionLevel: authorization.permissionLevel,
+    sensitivity: authorization.sensitivity,
+    ...(approvalReference ? { approvalReference } : {}),
+  });
+  await lifecycle?.dispatchStarted();
+  return deps.capabilityRuntime.applyCompositeWrite(plan, credential, signal);
+}
+
+/** 使用实时表格重新展示一个 durable pending Capability approval，不签发凭证或写页面。 */
+export async function reviewPendingCompositeApproval(
+  deps: CompositeFlowDeps,
+  invocation: CapabilityInvocation,
+  purpose: string | undefined,
+  binding: PendingCompositeApprovalBinding,
+  signal?: AbortSignal,
+): Promise<PendingApprovalReview> {
+  const prepared = await deps.capabilityRuntime.prepareCompositeWrite(invocation, signal);
+  if (!prepared.ok || prepared.plan.targets.length === 0) {
+    return {
+      kind: 'invalid',
+      message: prepared.ok
+        ? 'The pending capability manifest no longer has writable text cells.'
+        : prepared.message,
+    };
+  }
+  const context = compositeContext(invocation, prepared.plan, purpose);
+  const effect = durableEffectContract(context.effect, false);
+  if (
+    durableFactDigest(prepared.plan.url) !== binding.durablePageDigest
+    || context.payloadDigest !== binding.payloadDigest
+    || context.presentationDigest !== binding.presentationDigest
+    || durableIntentDigest({
+      verb: context.verb,
+      pageDigest: binding.durablePageDigest,
+      effect,
+    }) !== binding.intentDigest
+  ) {
+    return {
+      kind: 'invalid',
+      message: 'The live capability approval facts no longer match the durable request.',
+    };
+  }
+  deps.onBeforeAsk();
+  const result = await askBatchConfirmation(
+    context.intents,
+    context.fullPurpose,
+    deps.ask,
+    binding.strength,
+  );
+  return result.decision === 'approved'
+    ? { kind: 'approved' }
+    : {
+        kind: 'not_approved',
+        ...(result.correction ? { correction: result.correction } : {}),
+      };
+}
+
+/** 从 durable authorized 边界恢复 Capability 写；重新扫描不匹配时零写入停止。 */
+export async function executeAuthorizedCompositeWrite(
+  deps: CompositeFlowDeps,
+  invocation: CapabilityInvocation,
+  purpose: string | undefined,
+  binding: AuthorizedCompositeBinding,
+  signal?: AbortSignal,
+  lifecycle?: Pick<WriteLifecycle, 'dispatchStarted'>,
+): Promise<VerifiedChannelOutcome> {
+  const prepared = await deps.capabilityRuntime.prepareCompositeWrite(invocation, signal);
+  if (!prepared.ok || prepared.plan.targets.length === 0) {
+    return changedCompositeAfterApproval(
+      prepared.ok ? 'The authorized manifest no longer has writable text cells.' : prepared.message,
+    );
+  }
+  const plan = prepared.plan;
+  const context = compositeContext(invocation, plan, purpose);
+  const livePageDigest = durableFactDigest(plan.url);
+  const liveIntentDigest = durableIntentDigest({
+    verb: context.verb,
+    pageDigest: livePageDigest,
+    effect: durableEffectContract(context.effect, false),
+  });
+  if (
+    livePageDigest !== binding.durablePageDigest
+    || liveIntentDigest !== binding.intentDigest
+    || context.payloadDigest !== binding.payloadDigest
+    || context.presentationDigest !== binding.presentationDigest
+  ) {
+    return changedCompositeAfterApproval(
+      'The page, artifact, manifest, or approval presentation changed after approval.',
+    );
+  }
+  const pageDigest = await deps.pageDigest(signal);
+  if (pageDigest !== plan.url) {
+    return changedCompositeAfterApproval('The page changed after approval.');
+  }
+  const credential = compositeCredential(deps, plan, binding);
+  await lifecycle?.dispatchStarted();
+  return deps.capabilityRuntime.applyCompositeWrite(plan, credential, signal);
+}
+
+type CompositeContext = {
+  verb: string;
+  intents: WriteIntent[];
+  fullPurpose: string;
+  anySensitive: boolean;
+  payloadDigest: string;
+  presentationDigest: string;
+  effect: DurableEffectSource;
+};
+
+function compositeContext(
+  invocation: CapabilityInvocation,
+  plan: WindowedTextPlan,
+  purpose: string | undefined,
+): CompositeContext {
   const intents: WriteIntent[] = plan.targets.map((target) => {
     const fieldLabel = target.slot === 0
       ? target.column
@@ -113,50 +351,57 @@ export async function requestCompositeWrite(
   const fullPurpose = [purpose?.trim() || invocation.operation.progress, skipNote]
     .filter(Boolean)
     .join(' ');
+  const presentations: ApprovalPresentation[] = intents.map((intent) => ({
+    verb: intent.verb,
+    args: intent.args,
+    ...(intent.targetLabel ? { targetLabel: intent.targetLabel } : {}),
+    before: intent.before,
+    ...(intent.after !== undefined ? { after: intent.after } : {}),
+    sensitivity: {
+      level: intent.sensitivity?.level ?? 'ordinary',
+      ...(intent.sensitivity?.reason ? { reason: intent.sensitivity.reason } : {}),
+    },
+  }));
+  return {
+    verb: `capability:${invocation.capability.id}/${invocation.operation.name}`,
+    intents,
+    fullPurpose,
+    anySensitive: intents.some((intent) => intent.sensitivity?.level === 'sensitive'),
+    payloadDigest: approvalCapabilityPayloadDigest({
+      capabilityId: invocation.capability.id,
+      fingerprint: invocation.capability.fingerprint,
+      operationName: invocation.operation.name,
+      operationInput: invocation.input,
+    }),
+    presentationDigest: approvalBatchPresentationDigest(presentations, fullPurpose),
+    effect: {
+      kind: 'capability_manifest',
+      capabilityId: invocation.capability.id,
+      fingerprint: invocation.capability.fingerprint,
+      operationName: invocation.operation.name,
+      input: invocation.input,
+      targetIds: windowedTextPlanTargetIds(plan),
+      expectedBefore: windowedTextPlanState(plan, 'before'),
+      expectedAfter: windowedTextPlanState(plan, 'after'),
+    },
+  };
+}
 
-  const anySensitive = intents.some((intent) => intent.sensitivity?.level === 'sensitive');
-  const decision = deps.decide(anySensitive ? 'sensitive' : 'ordinary');
-  let approvalMode: ApprovalMode = 'auto';
-  if (decision.ask) {
-    approvalMode = 'human';
-    deps.onBeforeAsk();
-    const result = await askBatchConfirmation(intents, fullPurpose, deps.ask, decision.strength!);
-    if (result.decision !== 'approved') {
-      if (result.correction) {
-        deps.onCorrection(result.correction, batchSummary(intents, fullPurpose));
-      }
-      return {
-        kind: 'refused',
-        reason: 'not_approved',
-        message: 'The user did not approve this capability manifest, so the page was not touched.',
-      };
-    }
-  } else {
-    deps.onAutoApproved(`${plan.targets.length} capability writes (auto-approved)`);
-  }
-
-  // 批准后重新生成完整 manifest；仅 URL 相同不足以证明虚拟行、旧值和 artifact 身份未变。
-  const refreshed = await deps.capabilityRuntime.prepareCompositeWrite(invocation, signal);
-  if (!refreshed.ok || refreshed.plan.binding !== plan.binding) {
-    return {
-      kind: 'refused',
-      reason: 'page-changed-after-approval',
-      message: 'The page or approved capability manifest changed after preflight. Nothing was written.',
-    };
-  }
-  plan = refreshed.plan;
-  const pageDigest = await deps.pageDigest(signal);
-  if (pageDigest !== plan.url) {
-    return {
-      kind: 'refused',
-      reason: 'page-changed-after-approval',
-      message: 'The page changed after preflight. Nothing was written.',
-    };
-  }
-  const credential = deps.issueCredential({
+function compositeCredential(
+  deps: CompositeFlowDeps,
+  plan: WindowedTextPlan,
+  authorization: {
+    approvalMode: ApprovalMode;
+    permissionLevel: PermissionLevel;
+    sensitivity: 'ordinary' | 'sensitive';
+    sensitivityReason?: SensitivityReason;
+    approvalReference?: ApprovalReference;
+  },
+): ApprovalCredential {
+  return deps.issueCredential({
     target: `capability-manifest:${plan.binding}`,
     columnVerified: true,
-    pageDigest,
+    pageDigest: plan.url,
     before: plan.targets.map((target) => ({
       row: target.row,
       column: target.column,
@@ -169,11 +414,25 @@ export async function requestCompositeWrite(
       slot: target.slot,
       value: target.after,
     })),
-    approvalMode,
-    permissionLevel: deps.permissionLevel(),
-    sensitivity: anySensitive ? 'sensitive' : 'ordinary',
+    approvalMode: authorization.approvalMode,
+    permissionLevel: authorization.permissionLevel,
+    sensitivity: authorization.sensitivity,
+    ...(authorization.sensitivityReason
+      ? { sensitivityReason: authorization.sensitivityReason }
+      : {}),
+    ...(authorization.approvalReference
+      ? { approvalReference: authorization.approvalReference }
+      : {}),
   });
-  return deps.capabilityRuntime.applyCompositeWrite(plan, credential, signal);
+}
+
+function changedCompositeAfterApproval(message: string): VerifiedChannelOutcome {
+  const suffix = message.trim().replace(/\s*Nothing was written\.\s*$/i, '');
+  return {
+    kind: 'refused',
+    reason: 'page-changed-after-approval',
+    message: `${suffix} Nothing was written.`,
+  };
 }
 
 /**
