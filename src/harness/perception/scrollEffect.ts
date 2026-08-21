@@ -16,7 +16,7 @@ interface Point {
 
 /** 一次滚动效果观察。 */
 export type ScrollEffect =
-  | { kind: 'moved'; dx: number; dy: number }
+  | { kind: 'moved'; dx: number; dy: number; before: Point; after: Point }
   | { kind: 'still'; anchor: string }
   | { kind: 'unknown' };
 
@@ -78,15 +78,28 @@ export function compareAnchor(
   if (Math.abs(dx) < MOVED_THRESHOLD && Math.abs(dy) < MOVED_THRESHOLD) {
     return { kind: 'still', anchor };
   }
-  return { kind: 'moved', dx, dy };
+  return { kind: 'moved', dx, dy, before: { ...before }, after: { ...after } };
 }
 
 /**
- * 滚动未生效时给模型的说明，同时提供 scrollintoview 替代方案，避免模型只改写参数后
- * 重复同一无效操作。
+ * 将滚动测量渲染成可进入 durable progress ledger 的外部事实。
+ *
+ * @param effect - 滚动前后的视口测量结果。
+ * @returns 移动时包含绝对坐标；静止或无法测量时包含下一步建议。
  */
 export function renderScrollEffect(effect: ScrollEffect): string {
-  if (effect.kind !== 'still') return '';
+  if (effect.kind === 'moved') {
+    return (
+      'The scroll moved the page: the measured anchor changed viewport position from '
+      + `(${effect.before.x}, ${effect.before.y}) to (${effect.after.x}, ${effect.after.y}).`
+    );
+  }
+  if (effect.kind === 'unknown') {
+    return (
+      'The scroll command completed, but page movement could not be measured. '
+      + 'Take a fresh snapshot before deciding whether another scroll is needed.'
+    );
+  }
 
   return (
     'The scroll command was accepted, but nothing moved: the page is in the same ' +

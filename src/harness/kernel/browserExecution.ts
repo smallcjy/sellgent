@@ -221,10 +221,8 @@ export class BrowserExecutor {
   ): Promise<BrowserCommandResult> {
     this.deps.ui.onProgress(purpose, command);
 
-    const targeted = command[1];
-    if (targeted && /^@?e\d+$/.test(targeted.trim())) {
-      this.lastRef = targeted.trim();
-    }
+    const targeted = lastElementRef(command);
+    if (targeted) this.lastRef = targeted;
 
     const anchor = isScroll(command)
       ? scrollAnchor(command, this.lastRef)
@@ -431,6 +429,14 @@ export class BrowserExecutor {
       ...(arrival ? { arrival } : {}),
     };
   }
+}
+
+function lastElementRef(command: readonly string[]): string | undefined {
+  for (let index = command.length - 1; index >= 1; index--) {
+    const candidate = command[index]?.trim();
+    if (candidate && /^@?e\d+$/.test(candidate)) return candidate;
+  }
+  return undefined;
 }
 
 export function isSnapshot(command: readonly string[]): boolean {
