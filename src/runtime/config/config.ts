@@ -217,9 +217,14 @@ function requiredNonNegativeNumber(name: string): number {
   return value;
 }
 
-function loadRunBudgetConfig(): RunBudgetConfig {
-  const activeTimeMs = positiveIntegerEnv('RUN_ACTIVE_TIME_BUDGET_MS', 10 * 60 * 1000);
-  const providerTokens = positiveIntegerEnv('RUN_PROVIDER_TOKEN_BUDGET', 320_000);
+function loadRunBudgetConfig(
+  defaults: Pick<RunBudgetConfig, 'activeTimeMs' | 'providerTokens'>,
+): RunBudgetConfig {
+  const activeTimeMs = positiveIntegerEnv('RUN_ACTIVE_TIME_BUDGET_MS', defaults.activeTimeMs);
+  const providerTokens = positiveIntegerEnv(
+    'RUN_PROVIDER_TOKEN_BUDGET',
+    defaults.providerTokens,
+  );
   const moneyRaw = process.env.RUN_MONEY_BUDGET_USD;
   if (moneyRaw == null || moneyRaw.trim() === '') return { activeTimeMs, providerTokens };
   const limitUsd = Number(moneyRaw);
@@ -239,6 +244,16 @@ function loadRunBudgetConfig(): RunBudgetConfig {
       ),
     },
   };
+}
+
+function scaledRunBudgetLimit(name: string, maxRounds: number, perRoundLimit: number): number {
+  const value = maxRounds * perRoundLimit;
+  if (!Number.isSafeInteger(value) || value <= 0) {
+    throw new Error(
+      `Derived ${name} must be a positive safe integer; check MAX_ROUNDS and its per-round limit.`,
+    );
+  }
+  return value;
 }
 
 /** 启用 embedding 时严格校验向量空间契约；关闭时不要求任何关联凭证。 */
@@ -335,13 +350,16 @@ export function parsePermissionLevel(raw: string | undefined): PermissionLevel {
  */
 export function loadConfig(): Config {
   const memoryDir = process.env.MEMORY_DIR ?? join(getBaseDir(), 'memory');
+  const llmTimeoutMs = numberEnv('LLM_TIMEOUT_MS', 60000);
+  const contextWindowTokens = numberEnv('SESSION_CONTEXT_WINDOW_TOKENS', 32000);
+  const maxRounds = numberEnv('MAX_ROUNDS', 10);
 
   return {
     llm: {
       apiKey: required('LLM_API_KEY'),
       baseURL: required('LLM_BASE_URL'),
       model: required('LLM_MODEL'),
-      timeoutMs: numberEnv('LLM_TIMEOUT_MS', 60000),
+      timeoutMs: llmTimeoutMs,
     },
     ...loadEmbeddingConfig(),
     ...loadRerankConfig(),
@@ -351,7 +369,7 @@ export function loadConfig(): Config {
       maxDelayMs: numberEnv('RETRY_MAX_DELAY_MS', 30000),
     },
     session: {
-      contextWindowTokens: numberEnv('SESSION_CONTEXT_WINDOW_TOKENS', 32000),
+      contextWindowTokens,
       outputReserveTokens: numberEnv('SESSION_OUTPUT_RESERVE_TOKENS', 8000),
       minKeepTurns: numberEnv('SESSION_MIN_KEEP_TURNS', 2),
       charsPerToken: numberEnv('SESSION_CHARS_PER_TOKEN', 4),
@@ -359,8 +377,19 @@ export function loadConfig(): Config {
       inputHistoryFile:
         process.env.INPUT_HISTORY_FILE ?? join(getBaseDir(), 'sessions', '.input_history'),
     },
-    maxRounds: numberEnv('MAX_ROUNDS', 10),
-    runBudget: loadRunBudgetConfig(),
+    maxRounds,
+    runBudget: loadRunBudgetConfig({
+      activeTimeMs: scaledRunBudgetLimit(
+        'RUN_ACTIVE_TIME_BUDGET_MS',
+        maxRounds,
+        llmTimeoutMs,
+      ),
+      providerTokens: scaledRunBudgetLimit(
+        'RUN_PROVIDER_TOKEN_BUDGET',
+        maxRounds,
+        contextWindowTokens,
+      ),
+    }),
     logFile: process.env.LOG_FILE ?? join(getBaseDir(), 'logs', 'operations.jsonl'),
     memoryDir,
     memoryFile: process.env.MEMORY_FILE ?? join(memoryDir, 'memories.jsonl'),
