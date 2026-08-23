@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { LlmResponse } from '../../runtime/llm/types.js';
-import type { JsonValue } from '../memory/capability/types.js';
+import type { JsonValue } from '../capability/sdk/types.js';
 
 /** 工具调用是否可以绕过 Gate、必须经 Gate，或因未知风险而拒绝。 */
 export type ToolRiskClass = 'pass_through' | 'gated_write' | 'deny';

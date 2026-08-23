@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { PermissionLevel } from '../../runtime/config/config.js';
-import type { JsonValue } from '../memory/capability/types.js';
+import type { JsonValue } from '../capability/sdk/types.js';
 import type {
   SensitivityReason,
   WriteSensitivity,

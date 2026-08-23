@@ -1,4 +1,4 @@
-import { BROWSER_CAPABILITIES } from '../memory/capability/prompt.js';
+import { BROWSER_CAPABILITIES } from '../channel/prompt.js';
 
 /**
  * 领域中立的系统 Prompt。

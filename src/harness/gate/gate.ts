@@ -1,8 +1,8 @@
 import type { Channel, VerifiedChannelOutcome } from '../channel/channel.js';
 import {
   CapabilityRuntime,
-  type CapabilityInvocation,
-} from '../memory/capability/runtime.js';
+  type PageCapabilityInvocation,
+} from '../capability/host/runtime.js';
 import type { Perception } from '../perception/perception.js';
 import type { RiskLevel } from '../../runtime/logging/operationLog.js';
 import type { PermissionLevel } from '../../runtime/config/config.js';
@@ -132,7 +132,7 @@ export class Gate {
   }
 
   async requestCompositeWrite(
-    invocation: CapabilityInvocation,
+    invocation: PageCapabilityInvocation,
     purpose: string | undefined,
     signal?: AbortSignal,
     lifecycle?: WriteLifecycle,
@@ -141,7 +141,7 @@ export class Gate {
   }
 
   async reviewPendingCompositeApproval(
-    invocation: CapabilityInvocation,
+    invocation: PageCapabilityInvocation,
     purpose: string | undefined,
     binding: PendingCompositeApprovalBinding,
     signal?: AbortSignal,
@@ -156,7 +156,7 @@ export class Gate {
   }
 
   async executeAuthorizedCompositeWrite(
-    invocation: CapabilityInvocation,
+    invocation: PageCapabilityInvocation,
     purpose: string | undefined,
     binding: AuthorizedCompositeBinding,
     signal?: AbortSignal,

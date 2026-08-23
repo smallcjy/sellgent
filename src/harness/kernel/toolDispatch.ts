@@ -17,7 +17,7 @@ import {
   capabilityForTool,
   type ActiveCapabilitySet,
   type CapabilityManager,
-} from '../memory/capability/manager.js';
+} from '../capability/host/manager.js';
 import type { EvidencePack } from '../memory/retrieval/evidencePack.js';
 import type {
   CommitActionResult,

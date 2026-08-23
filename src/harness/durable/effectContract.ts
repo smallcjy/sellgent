@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { JsonValue } from '../memory/capability/types.js';
+import type { JsonValue } from '../capability/sdk/types.js';
 
 /** 重启后只读对账可使用的非敏感效果契约。 */
 export type DurableEffectContract =

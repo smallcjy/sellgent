@@ -4,41 +4,59 @@ import type {
   VerifiedChannelOutcome,
 } from '../../channel/channel.js';
 import type { ApprovalCredential } from '../../gate/credential.js';
-import {
-  pageProgramEvidence,
-  renderCapabilityProgram,
-} from './artifact.js';
+import { pageProgramEvidence } from '../sdk/evidence.js';
 import type {
   CapabilityOperation,
+  DomainCapabilityOperation,
+  InstalledCapability,
+  InstalledDomainCapability,
   InstalledPageCapability,
   JsonValue,
-} from './types.js';
-import { WindowedTextExecutor, type WindowedTextPlan } from './windowedText.js';
+  PageCapabilityOperation,
+  PreparedCapabilityWrite,
+} from '../sdk/types.js';
 
 const INVOCATION = Symbol('CapabilityInvocation');
+const WRITE_PLAN = Symbol('CapabilityWritePlan');
 
-/** 已验证且绑定到当前激活 Capability generation 的操作。 */
-export interface CapabilityInvocation {
+export type PageCapabilityInvocation = {
   readonly [INVOCATION]: true;
+  readonly kind: 'page';
   readonly capability: InstalledPageCapability;
-  readonly operation: CapabilityOperation;
+  readonly operation: PageCapabilityOperation;
   readonly input: JsonValue;
-}
+};
+
+export type DomainCapabilityInvocation = {
+  readonly [INVOCATION]: true;
+  readonly kind: 'domain';
+  readonly capability: InstalledDomainCapability;
+  readonly operation: DomainCapabilityOperation;
+  readonly input: JsonValue;
+};
+
+/** Host 已按当前插件定义校验并绑定的 Page/Domain 调用。 */
+export type CapabilityInvocation = PageCapabilityInvocation | DomainCapabilityInvocation;
+
+/** Host 绑定到唯一 Page 插件实现的通用写计划。 */
+export type CapabilityWritePlan = PreparedCapabilityWrite & {
+  readonly [WRITE_PLAN]: true;
+  readonly capability: InstalledPageCapability;
+  readonly operation: PageCapabilityOperation;
+};
 
 export type CapabilityInvocationResult =
   | { readonly ok: true; readonly invocation: CapabilityInvocation }
   | { readonly ok: false; readonly message: string };
 
 /**
- * 唯一可将已安装 Capability 页面程序转成浏览器 eval 的运行时。复合写入刻意拆成准备与
- * 应用两个方法，只有 Gate 能用 credential 连接两阶段，Capability 自身无法绕过批准。
+ * Capability Host 的调用绑定与分发器。
+ *
+ * @remarks Page 实现只能经受限浏览器端口运行；Domain 实现的接口不接收浏览器端口或凭证。
+ * 复合写计划必须再次回到 Gate，只有 Gate 能把单次凭证交给对应 Page 插件。
  */
 export class CapabilityRuntime {
-  private readonly windowedText: WindowedTextExecutor;
-
-  constructor(private readonly channel: Channel) {
-    this.windowedText = new WindowedTextExecutor(channel);
-  }
+  constructor(private readonly channel: Channel) {}
 
   async isActive(
     capability: InstalledPageCapability,
@@ -47,58 +65,53 @@ export class CapabilityRuntime {
     const operation = capability.operations.find(
       (candidate) => candidate.name === capability.activation.probeOperation,
     );
-    if (!operation || operation.effect !== 'read' || !operation.program) return false;
-    const outcome: ChannelOutcome = {
-      kind: 'ran',
-      verbClass: 'read',
-      result: await this.channel.runFixedProgram(capability.program(operation.program), signal),
-    };
+    if (!operation || operation.effect !== 'read') return false;
+    const outcome = await capability.implementation.executeRead(
+      this.channel,
+      operation,
+      {},
+      signal,
+    );
     return pageProgramEvidence(outcome, capability.activation.assertions) !== undefined;
   }
 
   resolve(
-    capability: InstalledPageCapability,
+    capability: InstalledCapability,
     toolName: string,
     rawArguments: string,
   ): CapabilityInvocationResult {
-    let input: JsonValue;
-    try {
-      input = jsonValue(JSON.parse(rawArguments || '{}'));
-    } catch {
-      return { ok: false, message: 'Those capability arguments were not valid JSON. Send them again.' };
-    }
-    return this.bind(capability, toolName, input);
+    const input = parseArguments(rawArguments);
+    if (!input.ok) return input;
+    return this.bind(capability, toolName, input.value);
   }
 
-  /** 解析通用入口的 operation input，并立即按当前 artifact schema 校验。 */
+  /** 解析统一入口的 operation input，并立即按当前插件 schema 校验。 */
   resolveOperation(
-    capability: InstalledPageCapability,
+    capability: InstalledCapability,
     operationName: string,
     rawArguments: string,
   ): CapabilityInvocationResult {
-    let input: JsonValue;
-    try {
-      input = jsonValue(JSON.parse(rawArguments || '{}'));
-    } catch {
-      return { ok: false, message: 'Those capability arguments were not valid JSON. Send them again.' };
-    }
-    return this.bindOperation(capability, operationName, input);
+    const input = parseArguments(rawArguments);
+    if (!input.ok) return input;
+    return this.bindOperation(capability, operationName, input.value);
   }
 
-  /** 将已规范化并持久化的 JSON 输入重新绑定到当前可信 artifact，不再解析模型原文。 */
+  /** 将已规范化并持久化的 JSON 输入重新绑定到当前可信插件。 */
   bind(
-    capability: InstalledPageCapability,
+    capability: InstalledCapability,
     toolName: string,
     input: JsonValue,
   ): CapabilityInvocationResult {
     const operation = capability.operations.find((candidate) => candidate.tool.name === toolName);
-    if (!operation) return { ok: false, message: `Capability ${capability.id} does not provide ${toolName}.` };
+    if (!operation) {
+      return { ok: false, message: `Capability ${capability.id} does not provide ${toolName}.` };
+    }
     return this.bindResolvedOperation(capability, operation, input);
   }
 
-  /** 通用模型入口按 artifact operation 名绑定，不把私有 operation 工具注册进系统工具面。 */
+  /** 按插件内部稳定 operation 名绑定，不注册插件私有系统工具。 */
   bindOperation(
-    capability: InstalledPageCapability,
+    capability: InstalledCapability,
     operationName: string,
     input: JsonValue,
   ): CapabilityInvocationResult {
@@ -112,68 +125,112 @@ export class CapabilityRuntime {
     return this.bindResolvedOperation(capability, operation, input);
   }
 
+  async executeRead(
+    invocation: CapabilityInvocation,
+    signal?: AbortSignal,
+  ): Promise<ChannelOutcome> {
+    if (!invocation[INVOCATION] || invocation.operation.effect !== 'read') {
+      return { kind: 'refused', message: 'This capability operation is not a runnable read.' };
+    }
+    return invocation.kind === 'page'
+      ? invocation.capability.implementation.executeRead(
+          this.channel,
+          invocation.operation,
+          invocation.input,
+          signal,
+        )
+      : invocation.capability.implementation.executeRead(
+          invocation.operation,
+          invocation.input,
+          signal,
+        );
+  }
+
+  /** Page 插件只读生成稳定写清单；Domain 调用在类型与运行时都不能进入此路径。 */
+  async prepareCompositeWrite(
+    invocation: CapabilityInvocation,
+    signal?: AbortSignal,
+  ): Promise<{ ok: true; plan: CapabilityWritePlan } | { ok: false; message: string }> {
+    if (
+      !invocation[INVOCATION]
+      || invocation.kind !== 'page'
+      || invocation.operation.effect !== 'composite-write'
+    ) {
+      return { ok: false, message: 'This capability operation is not a supported composite write.' };
+    }
+    const prepared = await invocation.capability.implementation.prepareWrite(
+      this.channel,
+      invocation.operation,
+      invocation.input,
+      signal,
+    );
+    if (!prepared.ok) return prepared;
+    return {
+      ok: true,
+      plan: Object.freeze({
+        ...prepared.plan,
+        [WRITE_PLAN]: true as const,
+        capability: invocation.capability,
+        operation: invocation.operation,
+      }),
+    };
+  }
+
+  /** Gate 将单次批准凭证交回生成该计划的 Page 插件并执行回读。 */
+  async applyCompositeWrite(
+    plan: CapabilityWritePlan,
+    credential: ApprovalCredential,
+    signal?: AbortSignal,
+  ): Promise<VerifiedChannelOutcome> {
+    if (!plan[WRITE_PLAN]) {
+      return { kind: 'refused', message: 'Invalid capability write manifest.' };
+    }
+    return plan.capability.implementation.applyWrite(this.channel, plan, credential, signal);
+  }
+
   private bindResolvedOperation(
-    capability: InstalledPageCapability,
+    capability: InstalledCapability,
     operation: CapabilityOperation,
     input: JsonValue,
   ): CapabilityInvocationResult {
     const validation = validateJsonSchema(input, operation.tool.parameters, 'arguments');
     if (validation) return { ok: false, message: validation };
+    if (capability.kind === 'page') {
+      const pageOperation = capability.operations.find((candidate) => candidate.name === operation.name);
+      if (!pageOperation) return { ok: false, message: 'The page capability operation is unavailable.' };
+      return {
+        ok: true,
+        invocation: Object.freeze({
+          [INVOCATION]: true as const,
+          kind: 'page' as const,
+          capability,
+          operation: pageOperation,
+          input,
+        }),
+      };
+    }
+    const domainOperation = capability.operations.find((candidate) => candidate.name === operation.name);
+    if (!domainOperation) return { ok: false, message: 'The domain capability operation is unavailable.' };
     return {
       ok: true,
-      invocation: Object.freeze({ [INVOCATION]: true as const, capability, operation, input }),
+      invocation: Object.freeze({
+        [INVOCATION]: true as const,
+        kind: 'domain' as const,
+        capability,
+        operation: domainOperation,
+        input,
+      }),
     };
   }
+}
 
-  async executeRead(
-    invocation: CapabilityInvocation,
-    signal?: AbortSignal,
-  ): Promise<ChannelOutcome> {
-    if (!invocation[INVOCATION] || invocation.operation.effect !== 'read' || !invocation.operation.program) {
-      return { kind: 'refused', message: 'This capability operation is not a runnable read.' };
-    }
-    const program = invocation.operation.inputToken
-      ? renderCapabilityProgram(
-        invocation.capability,
-        invocation.operation.program,
-        { [invocation.operation.inputToken]: invocation.input },
-      )
-      : invocation.capability.program(invocation.operation.program);
-    return {
-      kind: 'ran',
-      verbClass: 'read',
-      result: await this.channel.runFixedProgram(program, signal),
-    };
-  }
-
-  /** 读取生成稳定复合写 manifest 所需的全部目标。 */
-  async prepareCompositeWrite(
-    invocation: CapabilityInvocation,
-    signal?: AbortSignal,
-  ): Promise<{ ok: true; plan: WindowedTextPlan } | { ok: false; message: string }> {
-    if (
-      !invocation[INVOCATION]
-      || invocation.operation.effect !== 'composite-write'
-      || !invocation.operation.windowedText
-    ) {
-      return { ok: false, message: 'This capability operation is not a supported composite write.' };
-    }
-    return this.windowedText.prepare(
-      invocation.capability,
-      invocation.operation.name,
-      invocation.operation.windowedText,
-      invocation.input,
-      signal,
-    );
-  }
-
-  /** 应用已批准 manifest，并执行 artifact 定义的回读。 */
-  async applyCompositeWrite(
-    plan: WindowedTextPlan,
-    credential: ApprovalCredential,
-    signal?: AbortSignal,
-  ): Promise<VerifiedChannelOutcome> {
-    return this.windowedText.apply(plan, credential, signal);
+function parseArguments(rawArguments: string):
+  | { ok: true; value: JsonValue }
+  | { ok: false; message: string } {
+  try {
+    return { ok: true, value: jsonValue(JSON.parse(rawArguments || '{}')) };
+  } catch {
+    return { ok: false, message: 'Those capability arguments were not valid JSON. Send them again.' };
   }
 }
 
@@ -203,8 +260,12 @@ function validateJsonSchema(value: JsonValue, schema: JsonValue, path: string): 
     return `${path} must be one of the supported values.`;
   }
   if (Array.isArray(value)) {
-    if (typeof schema.minItems === 'number' && value.length < schema.minItems) return `${path} needs at least ${schema.minItems} items.`;
-    if (typeof schema.maxItems === 'number' && value.length > schema.maxItems) return `${path} allows at most ${schema.maxItems} items.`;
+    if (typeof schema.minItems === 'number' && value.length < schema.minItems) {
+      return `${path} needs at least ${schema.minItems} items.`;
+    }
+    if (typeof schema.maxItems === 'number' && value.length > schema.maxItems) {
+      return `${path} allows at most ${schema.maxItems} items.`;
+    }
     if (schema.uniqueItems === true && new Set(value.map((item) => JSON.stringify(item))).size !== value.length) {
       return `${path} must not contain duplicates.`;
     }

@@ -1,18 +1,32 @@
 import {
   ChannelAbortError,
-  type Channel,
   type FixedProgramRunner,
   type VerifiedChannelOutcome,
-} from '../../channel/channel.js';
-import type { ApprovalCredential } from '../../gate/credential.js';
-import { renderCapabilityProgram } from './artifact.js';
+} from '../../src/harness/channel/channel.js';
+import type { ApprovalCredential } from '../../src/harness/gate/credential.js';
 import type {
-  InstalledPageCapability,
+  CapabilityPackageResources,
   JsonValue,
-  WindowedTextRuntime,
-} from './types.js';
+  PageCapabilityRuntimePort,
+} from '../../src/harness/capability/sdk/types.js';
 
-interface WindowedTextTarget {
+export type WindowedTextRuntime = {
+  kind: 'windowed-text';
+  scan: string;
+  scroll: string;
+  seek: string;
+  text: string;
+  uniform: Readonly<Record<string, { column: string; slots: number }>>;
+  collection?: { field: string; row: string; column: string };
+  context?: { token: string; value: JsonValue };
+};
+
+export type WindowedCapabilityIdentity = {
+  id: string;
+  version: string;
+};
+
+export interface WindowedTextTarget {
   id: string;
   row: string;
   column: string;
@@ -23,7 +37,7 @@ interface WindowedTextTarget {
   exact?: boolean;
 }
 
-interface WindowedTextSkip {
+export interface WindowedTextSkip {
   target: string;
   reason: string;
 }
@@ -36,7 +50,8 @@ const WINDOWED_TEXT_PLAN = Symbol('WindowedTextPlan');
  */
 export interface WindowedTextPlan {
   readonly [WINDOWED_TEXT_PLAN]: true;
-  readonly capability: InstalledPageCapability;
+  readonly capability: WindowedCapabilityIdentity;
+  readonly resources: CapabilityPackageResources;
   readonly operation: string;
   readonly runtime: WindowedTextRuntime;
   readonly binding: string;
@@ -63,24 +78,22 @@ export function windowedTextPlanState(
   });
 }
 
-/** Durable completion frontier 用稳定语义单元格集合判断完整 manifest 覆盖。 */
-export function windowedTextPlanTargetIds(plan: WindowedTextPlan): string[] {
-  return plan.targets.map((target) => target.id);
-}
-
 /**
  * 在虚拟表格上实现两阶段复合写：先遍历所有窗口生成稳定 manifest，再在批准后按语义行定位
  * 执行并逐格回读。DOM 细节全部由 artifact 固定程序拥有，本类只维护完整性、绑定和停止条件。
  */
 export class WindowedTextExecutor {
-  constructor(private readonly channel: Channel) {}
+  constructor(
+    private readonly channel: PageCapabilityRuntimePort,
+    private readonly resources: CapabilityPackageResources,
+  ) {}
 
   /**
    * 遍历 artifact 声明的虚拟文本表格，生成完整且稳定的写入清单。prepare 只读取页面，
    * 任何歧义、缺行或页面身份变化都在 Gate 确认前 fail-closed。
    */
   async prepare(
-    capability: InstalledPageCapability,
+    capability: WindowedCapabilityIdentity,
     operation: string,
     runtime: WindowedTextRuntime,
     input: JsonValue,
@@ -88,7 +101,7 @@ export class WindowedTextExecutor {
   ): Promise<{ ok: true; plan: WindowedTextPlan } | { ok: false; message: string }> {
     const run: FixedProgramRunner = (program, currentSignal) =>
       this.channel.runFixedProgram(program, currentSignal);
-    const firstResult = await run(windowedProgram(capability, runtime, 'scan'), signal);
+    const firstResult = await run(windowedProgram(this.resources, runtime, 'scan'), signal);
     const first = findWindowedScan(firstResult.stdout);
     if (!first || !first.url || !first.totalRows || first.totalRows < 1) {
       return { ok: false, message: 'The editable grid must expose a stable URL and total row count before a manifest can be prepared.' };
@@ -123,7 +136,7 @@ export class WindowedTextExecutor {
       return undefined;
     };
 
-    const movedToStart = await run(windowedProgram(capability, runtime, 'scroll', { __SELLGENT_FRACTION__: 0 }), signal);
+    const movedToStart = await run(windowedProgram(this.resources, runtime, 'scroll', { __SELLGENT_FRACTION__: 0 }), signal);
     if (movedToStart.exitCode !== 0 && movedToStart.exitCode !== null) {
       return { ok: false, message: movedToStart.stderr || movedToStart.stdout || 'The virtual grid did not accept the scroll.' };
     }
@@ -138,7 +151,7 @@ export class WindowedTextExecutor {
     // 虚拟窗口充分重叠；收集到稳定 rowOrder 后，执行阶段才能精确 seek 待处理行。
     const windows = Math.max(1, Math.ceil(first.totalRows / Math.max(1, Math.floor(rendered / 2))));
     for (let step = 1; step <= windows && rows.size < first.totalRows; step++) {
-      const moved = await run(windowedProgram(capability, runtime, 'scroll', { __SELLGENT_FRACTION__: step / windows }), signal);
+      const moved = await run(windowedProgram(this.resources, runtime, 'scroll', { __SELLGENT_FRACTION__: step / windows }), signal);
       if (moved.exitCode !== 0 && moved.exitCode !== null) {
         return { ok: false, message: moved.stderr || moved.stdout || 'The virtual grid did not accept the scroll.' };
       }
@@ -174,6 +187,7 @@ export class WindowedTextExecutor {
       plan: {
         [WINDOWED_TEXT_PLAN]: true,
         capability,
+        resources: this.resources,
         operation,
         runtime,
         binding,
@@ -264,7 +278,7 @@ export class WindowedTextExecutor {
         if (!row) break;
         const rowIndex = plan.rowOrder.indexOf(row);
         const fraction = plan.totalRows <= 1 ? 0 : rowIndex / (plan.totalRows - 1);
-        const moved = await run(windowedProgram(plan.capability, plan.runtime, 'seek', {
+        const moved = await run(windowedProgram(plan.resources, plan.runtime, 'seek', {
           __SELLGENT_ROW_KEY__: row,
           __SELLGENT_FRACTION__: fraction,
         }), signal);
@@ -300,7 +314,7 @@ export class WindowedTextExecutor {
       return undefined;
     };
 
-    const movedToStart = await run(windowedProgram(plan.capability, plan.runtime, 'scroll', { __SELLGENT_FRACTION__: 0 }), signal);
+    const movedToStart = await run(windowedProgram(plan.resources, plan.runtime, 'scroll', { __SELLGENT_FRACTION__: 0 }), signal);
     if (movedToStart.exitCode !== 0 && movedToStart.exitCode !== null) {
       return { kind: 'refused', message: movedToStart.stderr || movedToStart.stdout || 'The virtual grid did not accept the scroll.' };
     }
@@ -334,7 +348,7 @@ export class WindowedTextExecutor {
         }
         return undefined;
       };
-      const movedToReadStart = await run(windowedProgram(plan.capability, plan.runtime, 'scroll', { __SELLGENT_FRACTION__: 0 }), signal);
+      const movedToReadStart = await run(windowedProgram(plan.resources, plan.runtime, 'scroll', { __SELLGENT_FRACTION__: 0 }), signal);
       if (movedToReadStart.exitCode !== 0 && movedToReadStart.exitCode !== null) {
         failure = movedToReadStart.stderr || movedToReadStart.stdout || 'The virtual grid did not accept the scroll.';
       } else {
@@ -368,7 +382,7 @@ export class WindowedTextExecutor {
   }
 
   private async readWindowedTextWindow(
-    capability: InstalledPageCapability,
+    capability: WindowedCapabilityIdentity,
     runtime: WindowedTextRuntime,
     requested: readonly WindowedTextRequestedValue[],
     signal: AbortSignal | undefined,
@@ -389,7 +403,7 @@ export class WindowedTextExecutor {
    * 仍来自同一 manifest，并在写后逐项回读。
    */
   private async runWindowedTextPrograms(
-    capability: InstalledPageCapability,
+    capability: WindowedCapabilityIdentity,
     runtime: WindowedTextRuntime,
     mode: 'read' | 'write',
     targets: readonly (WindowedTextRequestedValue | WindowedTextTarget)[],
@@ -399,12 +413,12 @@ export class WindowedTextExecutor {
     const windows: WindowedTextWindow[] = [];
     let chunks: (WindowedTextRequestedValue | WindowedTextTarget)[][];
     try {
-      chunks = windowedTextProgramChunks(capability, runtime, mode, targets);
+      chunks = windowedTextProgramChunks(this.resources, runtime, mode, targets);
     } catch (error) {
       return { ok: false, message: error instanceof Error ? error.message : 'The grid request was too large to send safely.' };
     }
     for (const chunk of chunks) {
-      const result = await run(windowedProgram(capability, runtime, 'text', {
+      const result = await run(windowedProgram(this.resources, runtime, 'text', {
         __SELLGENT_PAYLOAD__: { mode, targets: chunk },
       }), signal);
       const window = windowedTextWindowFrom(result.stdout);
@@ -679,7 +693,7 @@ function matrixSlotValues(
 }
 
 function windowedManifestBinding(
-  capability: InstalledPageCapability,
+  capability: WindowedCapabilityIdentity,
   operation: string,
   url: string,
   totalRows: number,
@@ -699,7 +713,7 @@ function windowedManifestBinding(
   });
 }
 
-function isWindowedTextPlan(value: unknown): value is WindowedTextPlan {
+export function isWindowedTextPlan(value: unknown): value is WindowedTextPlan {
   return typeof value === 'object' && value !== null && WINDOWED_TEXT_PLAN in value;
 }
 
@@ -773,7 +787,7 @@ function isWindowedTextSkip(value: unknown): value is WindowedTextSkip {
 const MAX_WINDOWED_TEXT_EVAL_BYTES = 24 * 1024;
 
 function windowedTextProgramChunks<T extends WindowedTextRequestedValue | WindowedTextTarget>(
-  capability: InstalledPageCapability,
+  resources: CapabilityPackageResources,
   runtime: WindowedTextRuntime,
   mode: 'read' | 'write',
   targets: readonly T[],
@@ -782,13 +796,13 @@ function windowedTextProgramChunks<T extends WindowedTextRequestedValue | Window
   let chunk: T[] = [];
   for (const target of targets) {
     const candidate = [...chunk, target];
-    if (chunk.length > 0 && windowedTextProgramSize(capability, runtime, mode, candidate) > MAX_WINDOWED_TEXT_EVAL_BYTES) {
+    if (chunk.length > 0 && windowedTextProgramSize(resources, runtime, mode, candidate) > MAX_WINDOWED_TEXT_EVAL_BYTES) {
       chunks.push(chunk);
       chunk = [target];
     } else {
       chunk = candidate;
     }
-    if (windowedTextProgramSize(capability, runtime, mode, chunk) > MAX_WINDOWED_TEXT_EVAL_BYTES) {
+    if (windowedTextProgramSize(resources, runtime, mode, chunk) > MAX_WINDOWED_TEXT_EVAL_BYTES) {
       throw new Error('One grid cell is too large to send safely to the browser. Shorten its row label or value and try again.');
     }
   }
@@ -797,12 +811,12 @@ function windowedTextProgramChunks<T extends WindowedTextRequestedValue | Window
 }
 
 function windowedTextProgramSize(
-  capability: InstalledPageCapability,
+  resources: CapabilityPackageResources,
   runtime: WindowedTextRuntime,
   mode: 'read' | 'write',
   targets: readonly (WindowedTextRequestedValue | WindowedTextTarget)[],
 ): number {
-  return Buffer.byteLength(windowedProgram(capability, runtime, 'text', {
+  return Buffer.byteLength(windowedProgram(resources, runtime, 'text', {
     __SELLGENT_PAYLOAD__: { mode, targets },
   }), 'utf8');
 }
@@ -835,13 +849,13 @@ function mergeWindowedTextWindows(windows: readonly WindowedTextWindow[]): Windo
 
 
 function windowedProgram(
-  capability: InstalledPageCapability,
+  resources: CapabilityPackageResources,
   runtime: WindowedTextRuntime,
   role: 'scan' | 'scroll' | 'seek' | 'text',
   values: Readonly<Record<string, unknown>> = {},
 ): string {
   const context = runtime.context;
-  return renderCapabilityProgram(capability, runtime[role], {
+  return resources.renderProgram(runtime[role], {
     ...(context ? { [context.token]: context.value } : {}),
     ...values,
   });

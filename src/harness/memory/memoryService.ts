@@ -1,5 +1,11 @@
 import { randomUUID } from 'node:crypto';
+import { appendFile, mkdir } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import type { LlmClient, RerankProvider } from '../../runtime/llm/client.js';
+import { getBaseDir } from '../../runtime/env/baseDir.js';
+import type { ChannelOutcome } from '../channel/channel.js';
+import { atPointer, pageProgramEvidence } from '../capability/sdk/evidence.js';
+import type { InstalledCapability, JsonValue } from '../capability/sdk/types.js';
 import type { RouteLearningCandidate, MemoryPort } from './port.js';
 import {
   RetrievalController,
@@ -383,4 +389,55 @@ export class MemoryService implements MemoryPort {
     await this.deps.store.remember(result.entry);
     this.deps.onNotice?.(`Noted for next time: ${result.entry.text}`);
   }
+}
+
+type CapabilityExperience = {
+  recordType: 'capability_experience';
+  timestamp: string;
+  capability: { id: string; fingerprint: string; kind: 'page' | 'domain'; source: 'plugin' };
+  verification: {
+    operation: string;
+    facts: Readonly<Record<string, JsonValue>>;
+    wrote: false;
+  };
+};
+
+/**
+ * 将已验证的插件读取结果记录为使用经验。
+ *
+ * @remarks Memory 只接收 Host 已执行后的事实，不参与插件安装、激活、绑定或执行。
+ */
+export async function rememberCapabilityExperience(
+  capability: InstalledCapability,
+  operation: string,
+  outcome: ChannelOutcome,
+): Promise<CapabilityExperience | undefined> {
+  const verification = capability.verifications.find(
+    (candidate) => candidate.operation === operation,
+  );
+  if (!verification) return undefined;
+  const value = pageProgramEvidence(outcome, verification.assertions);
+  if (value === undefined) return undefined;
+  const experience: CapabilityExperience = {
+    recordType: 'capability_experience',
+    timestamp: new Date().toISOString(),
+    capability: {
+      id: capability.id,
+      fingerprint: capability.fingerprint,
+      kind: capability.kind,
+      source: capability.source,
+    },
+    verification: {
+      operation,
+      facts: Object.fromEntries(Object.entries(verification.facts).map(([name, pointer]) => [
+        name,
+        atPointer(value, pointer) ?? null,
+      ])),
+      wrote: false,
+    },
+  };
+  const path = join(getBaseDir(), 'memory', 'capability-experience.jsonl');
+  await mkdir(dirname(path), { recursive: true });
+  await appendFile(path, `${JSON.stringify(experience)}\n`, 'utf8');
+  return experience;
 }

@@ -10,8 +10,8 @@ import {
 import {
   capabilityForId,
   type ActiveCapabilitySet,
-} from '../memory/capability/manager.js';
-import type { CapabilityRuntime } from '../memory/capability/runtime.js';
+} from '../capability/host/manager.js';
+import type { CapabilityRuntime } from '../capability/host/runtime.js';
 import {
   BROWSER_BATCH_TOOL_NAME,
   BROWSER_CAPABILITY_TOOL_NAME,

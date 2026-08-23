@@ -9,9 +9,8 @@ import { SemanticTargetResolver } from '../perception/semanticTarget.js';
 import {
   capabilityForId,
   type CapabilityManager,
-} from '../memory/capability/manager.js';
-import type { CapabilityRuntime } from '../memory/capability/runtime.js';
-import { windowedTextPlanState } from '../memory/capability/windowedText.js';
+} from '../capability/host/manager.js';
+import type { CapabilityRuntime } from '../capability/host/runtime.js';
 import type {
   DurableAction,
 } from '../durable/run.js';
@@ -139,11 +138,14 @@ export class BrowserEffectReconciler implements
       contract.input,
     );
     if (!resolved.ok) return recoveryRequired(resolved.message);
+    if (resolved.invocation.kind !== 'page' || resolved.invocation.operation.effect !== 'composite-write') {
+      return recoveryRequired('The approved capability is not a Page write plugin operation.');
+    }
     const prepared = await this.capabilities.runtime.prepareCompositeWrite(
       resolved.invocation,
       signal,
     );
-    if (!prepared.ok || durableFactDigest(prepared.plan.url) !== action.pageDigest) {
+    if (!prepared.ok || durableFactDigest(prepared.plan.pageDigest) !== action.pageDigest) {
       return recoveryRequired(
         prepared.ok
           ? 'The capability manifest moved to a different page.'
@@ -153,12 +155,12 @@ export class BrowserEffectReconciler implements
     if (
       JSON.stringify(prepared.plan.targets.map((target) => target.id))
       !== JSON.stringify(contract.targetIds)
-      || durableFactDigest(windowedTextPlanState(prepared.plan, 'after'))
+      || durableFactDigest(prepared.plan.expectedAfter)
         !== contract.expectedAfterDigest
     ) {
       return recoveryRequired('The live capability manifest no longer has the approved target set.');
     }
-    const observedDigest = durableFactDigest(windowedTextPlanState(prepared.plan, 'before'));
+    const observedDigest = durableFactDigest(prepared.plan.expectedBefore);
     if (observedDigest === contract.expectedAfterDigest) return effectVerified();
     if (observedDigest === contract.expectedBeforeDigest) {
       return effectAbsent(

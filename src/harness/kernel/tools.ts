@@ -1,9 +1,9 @@
 import type { ChatCompletionTool } from 'openai/resources/chat/completions';
-import { FilesystemCapabilityRegistry } from '../memory/capability/registry.js';
+import { PluginCapabilityRegistry } from '../artifact-store/capabilityRegistry.js';
 import type {
   CapabilityRegistry,
-  InstalledPageCapability,
-} from '../memory/capability/types.js';
+  InstalledCapability,
+} from '../capability/sdk/types.js';
 
 /**
  * 模型可见的稳定工具面：一个浏览器通道、少量语义读取，以及显式暂停/完成控制工具。
@@ -14,7 +14,7 @@ import type {
 
 /** 浏览器通道；command 是模型给出的子命令 argv 数组。 */
 export const BROWSER_TOOL_NAME = 'browser';
-/** 调用当前页面已激活 Capability 中的命名操作。 */
+/** 调用已披露 Page 或 Domain Capability 中的命名操作。 */
 export const BROWSER_CAPABILITY_TOOL_NAME = 'browser_capability';
 /** 使用一张确认卡批准的一批浏览器写入。 */
 export const BROWSER_BATCH_TOOL_NAME = 'browser_batch';
@@ -78,17 +78,17 @@ const ALL_TOOLS: ChatCompletionTool[] = [
     function: {
       name: BROWSER_CAPABILITY_TOOL_NAME,
       description:
-        'Invoke one operation from a page capability that is active on the current page. ' +
-        'Use the exact capability ID and operation name disclosed in the page-capability ' +
-        'instructions. Put operation-specific arguments in input. Read operations run fixed ' +
-        'installed page programs; write operations execute as one manifest-bound durable Action ' +
-        'through the Gate. Never translate a capability operation into transient browser refs.',
+        'Invoke one operation from a disclosed Page or Domain capability. Use the exact ' +
+        'capability ID and operation name from the capability instructions. Domain reads run ' +
+        'deterministic plugin code without a browser. Page reads use the live page; Page writes ' +
+        'execute as one manifest-bound durable Action through the Gate. Never translate a ' +
+        'capability operation into transient browser refs.',
       parameters: {
         type: 'object',
         properties: {
           capability: {
             type: 'string',
-            description: 'Exact active page-capability ID, for example "aliexpress-sku-table".',
+            description: 'Exact disclosed capability ID, for example "aliexpress-sku-table".',
           },
           operation: {
             type: 'string',
@@ -314,14 +314,14 @@ const DURABLE_UNSUPPORTED_BASE_TOOLS = new Set([
 const BASE_TOOLS = ALL_TOOLS.filter(
   (tool) => !DURABLE_UNSUPPORTED_BASE_TOOLS.has(tool.function.name),
 );
-export const PAGE_CAPABILITY_REGISTRY: CapabilityRegistry = new FilesystemCapabilityRegistry(
+export const CAPABILITY_REGISTRY: CapabilityRegistry = new PluginCapabilityRegistry(
   undefined,
   new Set([...ALL_TOOLS.map((tool) => tool.function.name), 'finish']),
 );
 
 /** Capability 说明随页面变化，模型可调用的工具协议保持稳定。 */
 export function toolsForCapabilities(
-  _capabilities: readonly InstalledPageCapability[],
+  _capabilities: readonly InstalledCapability[],
 ): ChatCompletionTool[] {
   return [...BASE_TOOLS];
 }

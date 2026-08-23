@@ -12,9 +12,11 @@ import {
   CapabilityManager,
   capabilityForId,
   capabilityForTool,
-  type PageCapability,
-} from '../memory/capability/manager.js';
-import { CapabilityRuntime } from '../memory/capability/runtime.js';
+} from '../capability/host/manager.js';
+import { CapabilityRuntime } from '../capability/host/runtime.js';
+import type { InstalledCapability } from '../capability/sdk/types.js';
+import { rememberCapabilityExperience } from '../memory/memoryService.js';
+import { debugLog } from '../../runtime/logging/debug.js';
 import { renderResult } from './browserExecution.js';
 import { capabilityPurpose } from './toolProtocol.js';
 
@@ -83,7 +85,9 @@ export class CapabilityExecutor {
     if (!allowed) {
       return {
         kind: 'rejected',
-        content: `The ${capability.id} page capability is not active on the current page. Navigate to a page where it is supported, then inspect it before trying again.`,
+        content: capability.kind === 'page'
+          ? `The ${capability.id} page capability is not active on the current page. Navigate to a page where it is supported, then inspect it before trying again.`
+          : `The ${capability.id} domain capability is no longer installed with the disclosed fingerprint.`,
       };
     }
 
@@ -101,10 +105,29 @@ export class CapabilityExecutor {
       const outcome = await this.deps.runtime.executeRead(invocation, signal);
       const ok = outcome.kind === 'ran' && outcome.result.exitCode === 0;
       this.deps.ui.onProgressDone?.(ok);
-      await this.deps.manager.recordVerifiedOperation(capability, planned.toolName, outcome);
+      try {
+        const experience = await rememberCapabilityExperience(
+          capability,
+          operation.name,
+          outcome,
+        );
+        if (experience) {
+          debugLog(
+            `Capability experience recorded: ${capability.id}#${capability.fingerprint.slice(0, 12)} ${operation.name} read-only`,
+          );
+        }
+      } catch {
+        // Memory is an optional post-execution benefit and cannot break the user task.
+      }
       return this.result(capability, command, purpose, outcome, 0);
     }
 
+    if (invocation.kind !== 'page') {
+      return {
+        kind: 'rejected',
+        content: 'A Domain capability cannot declare or execute a browser write.',
+      };
+    }
     const purpose = capabilityPurpose(invocation.input) || operation.progress;
     this.deps.ui.onProgress(purpose, command);
     const outcome = await this.deps.gate.requestCompositeWrite(
@@ -157,7 +180,7 @@ export class CapabilityExecutor {
     ) {
       return {
         kind: 'rejected',
-        content: 'The authorized page capability is no longer active with the approved artifact.',
+        content: 'The authorized page capability is no longer active with the approved plugin.',
       };
     }
     const resolved = this.deps.runtime.bindOperation(
@@ -166,6 +189,9 @@ export class CapabilityExecutor {
       planned.input,
     );
     if (!resolved.ok) return { kind: 'rejected', content: resolved.message };
+    if (resolved.invocation.kind !== 'page' || resolved.invocation.operation.effect !== 'composite-write') {
+      return { kind: 'rejected', content: 'The authorized capability Action is not a Page write.' };
+    }
 
     const purpose = capabilityPurpose(resolved.invocation.input)
       || resolved.invocation.operation.progress;
@@ -205,7 +231,7 @@ export class CapabilityExecutor {
   }
 
   private result(
-    capability: PageCapability,
+    capability: InstalledCapability,
     command: string[],
     purpose: string,
     outcome: ChannelOutcome | VerifiedChannelOutcome,

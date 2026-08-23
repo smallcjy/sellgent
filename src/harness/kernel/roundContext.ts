@@ -1,6 +1,6 @@
 import type { ChatCompletionMessageParam, ChatCompletionTool } from 'openai/resources/chat/completions';
 import { debugLog } from '../../runtime/logging/debug.js';
-import type { CapabilityManager, CapabilityResolution } from '../memory/capability/manager.js';
+import type { CapabilityManager, CapabilityResolution } from '../capability/host/manager.js';
 import type { MemoryPort } from '../memory/port.js';
 import { ContextBudgetError, type Session } from '../session/session.js';
 import type { EvidenceLifecycle } from './evidenceLifecycle.js';

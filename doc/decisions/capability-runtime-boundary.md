@@ -1,13 +1,16 @@
-# Capability runtime boundary
+# Capability plugin boundary
 
-- Capability metadata owns each operation schema, activation probe, fixed page programs, and verification assertions.
-- The Registry loads only installed filesystem artifacts; page content and model text never register executable capability code.
-- The model sees one stable `browser_capability` protocol; artifact-private operation tool names are not system tools.
-- A runtime invocation binds active capability id, fingerprint, operation name, and schema-validated input before dispatch.
-- Kernel dispatches an active operation by effect, never by an AliExpress or table-specific system tool name.
-- The only read execution primitive is a fixed artifact page program through the browser channel; raw eval remains unavailable to the model.
-- Every operation input is validated against its installed artifact JSON Schema before planning and again when rebound.
-- Activation and experience verification use generic JSON Pointer assertions; the core has no SKU-row or table-column evaluator.
-- Composite writes become one manifest-bound durable Action through Gate prepare → approve → apply → verify.
-- Recovery rebinds the same active artifact and performs read-only manifest reconciliation; it cannot replay a write.
-- Capability workbench artifacts will not become installed artifacts without an explicit promotion boundary in a later change.
+- Capability is trusted code installed as a plugin, not a Memory subsystem or page-authored artifact.
+- `CapabilityDefinition` is a `page | domain` discriminated union; Domain definitions cannot express activation.
+- Page plugins own URL matching, live probes, page programs, semantic location, execution, and verification.
+- Domain plugins own deterministic computation and never receive a browser channel or approval credential.
+- The Artifact Store installs explicit plugin packages, loads their disclosure documents and resources, and fingerprints the result.
+- Capability Host owns registry snapshots, page generations, progressive disclosure, invocation binding, and dispatch.
+- Capability SDK contains only plugin contracts, JSON values, assertions, and generic prepared-change shapes.
+- Memory may record verified capability experience, routes, and learned skills, but owns no registry, runtime, lease, or execution authority.
+- The model sees one stable `browser_capability` protocol; plugin-private operation names are not system tools.
+- Every invocation binds plugin kind, id, fingerprint, operation, and schema-validated input before dispatch.
+- Page writes become one generic manifest-bound Durable Action through Gate prepare → approve → apply → verify.
+- Gate consumes labels, before/after values, digests, and target IDs; it has no table, row, column, slot, or domain knowledge.
+- Recovery reloads the same Page plugin and performs read-only manifest reconciliation; Domain reads remain idempotent.
+- Page text and model output can never register executable capability code.

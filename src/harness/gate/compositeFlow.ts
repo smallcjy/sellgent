@@ -13,13 +13,9 @@ import {
 } from '../durable/effectContract.js';
 import {
   CapabilityRuntime,
-  type CapabilityInvocation,
-} from '../memory/capability/runtime.js';
-import {
-  windowedTextPlanState,
-  windowedTextPlanTargetIds,
-  type WindowedTextPlan,
-} from '../memory/capability/windowedText.js';
+  type CapabilityWritePlan,
+  type PageCapabilityInvocation,
+} from '../capability/host/runtime.js';
 import type { Perception } from '../perception/perception.js';
 import type { PermissionLevel } from '../../runtime/config/config.js';
 import { debugLog } from '../../runtime/logging/debug.js';
@@ -108,7 +104,7 @@ interface ElementIdentity {
  */
 export async function requestCompositeWrite(
   deps: CompositeFlowDeps,
-  invocation: CapabilityInvocation,
+  invocation: PageCapabilityInvocation,
   purpose: string | undefined,
   signal?: AbortSignal,
   lifecycle?: WriteLifecycle,
@@ -124,13 +120,10 @@ export async function requestCompositeWrite(
 
   let plan = prepared.plan;
   if (plan.targets.length === 0) {
-    const skipped = plan.skips.length
-      ? ` ${plan.skips.length} requested cells were skipped without clicking.`
-      : '';
     return {
       kind: 'refused',
-      reason: 'no-supported-text-cells',
-      message: `No writable text cells were found.${skipped}`,
+      reason: 'no-supported-targets',
+      message: plan.emptyMessage,
     };
   }
 
@@ -149,7 +142,7 @@ export async function requestCompositeWrite(
   if (lifecycle) {
     preparedAction = await lifecycle.intentPrepared({
       verb: context.verb,
-      pageDigest: plan.url,
+      pageDigest: plan.pageDigest,
       effect: context.effect,
       authorization,
     });
@@ -198,7 +191,7 @@ export async function requestCompositeWrite(
   }
   plan = refreshed.plan;
   const pageDigest = await deps.pageDigest(signal);
-  if (pageDigest !== plan.url) {
+  if (pageDigest !== plan.pageDigest) {
     return {
       kind: 'refused',
       reason: 'page-changed-after-approval',
@@ -218,7 +211,7 @@ export async function requestCompositeWrite(
 /** 使用实时表格重新展示一个 durable pending Capability approval，不签发凭证或写页面。 */
 export async function reviewPendingCompositeApproval(
   deps: CompositeFlowDeps,
-  invocation: CapabilityInvocation,
+  invocation: PageCapabilityInvocation,
   purpose: string | undefined,
   binding: PendingCompositeApprovalBinding,
   signal?: AbortSignal,
@@ -228,14 +221,14 @@ export async function reviewPendingCompositeApproval(
     return {
       kind: 'invalid',
       message: prepared.ok
-        ? 'The pending capability manifest no longer has writable text cells.'
+        ? prepared.plan.emptyMessage
         : prepared.message,
     };
   }
   const context = compositeContext(invocation, prepared.plan, purpose);
   const effect = durableEffectContract(context.effect, false);
   if (
-    durableFactDigest(prepared.plan.url) !== binding.durablePageDigest
+    durableFactDigest(prepared.plan.pageDigest) !== binding.durablePageDigest
     || context.payloadDigest !== binding.payloadDigest
     || context.presentationDigest !== binding.presentationDigest
     || durableIntentDigest({
@@ -267,7 +260,7 @@ export async function reviewPendingCompositeApproval(
 /** 从 durable authorized 边界恢复 Capability 写；重新扫描不匹配时零写入停止。 */
 export async function executeAuthorizedCompositeWrite(
   deps: CompositeFlowDeps,
-  invocation: CapabilityInvocation,
+  invocation: PageCapabilityInvocation,
   purpose: string | undefined,
   binding: AuthorizedCompositeBinding,
   signal?: AbortSignal,
@@ -276,12 +269,12 @@ export async function executeAuthorizedCompositeWrite(
   const prepared = await deps.capabilityRuntime.prepareCompositeWrite(invocation, signal);
   if (!prepared.ok || prepared.plan.targets.length === 0) {
     return changedCompositeAfterApproval(
-      prepared.ok ? 'The authorized manifest no longer has writable text cells.' : prepared.message,
+      prepared.ok ? prepared.plan.emptyMessage : prepared.message,
     );
   }
   const plan = prepared.plan;
   const context = compositeContext(invocation, plan, purpose);
-  const livePageDigest = durableFactDigest(plan.url);
+  const livePageDigest = durableFactDigest(plan.pageDigest);
   const liveIntentDigest = durableIntentDigest({
     verb: context.verb,
     pageDigest: livePageDigest,
@@ -298,7 +291,7 @@ export async function executeAuthorizedCompositeWrite(
     );
   }
   const pageDigest = await deps.pageDigest(signal);
-  if (pageDigest !== plan.url) {
+  if (pageDigest !== plan.pageDigest) {
     return changedCompositeAfterApproval('The page changed after approval.');
   }
   const credential = compositeCredential(deps, plan, binding);
@@ -317,38 +310,27 @@ type CompositeContext = {
 };
 
 function compositeContext(
-  invocation: CapabilityInvocation,
-  plan: WindowedTextPlan,
+  invocation: PageCapabilityInvocation,
+  plan: CapabilityWritePlan,
   purpose: string | undefined,
 ): CompositeContext {
   const intents: WriteIntent[] = plan.targets.map((target) => {
-    const fieldLabel = target.slot === 0
-      ? target.column
-      : `${target.column}[${target.slot + 1}]`;
     const sensitivity = classifySensitivity({
-      verb: 'fill',
-      args: ['fill', target.column, target.after],
-      targetLabel: fieldLabel,
+      verb: target.verb,
+      args: target.args,
+      targetLabel: target.label,
     });
     return {
-      verb: 'fill',
-      args: ['fill', target.column, target.after],
-      targetLabel: `${target.row} / ${fieldLabel}`,
-      ...(target.exact ? {} : { groupLabel: fieldLabel }),
+      verb: target.verb,
+      args: target.args,
+      targetLabel: target.label,
+      ...(target.groupLabel ? { groupLabel: target.groupLabel } : {}),
       before: target.before,
       after: target.after,
       sensitivity,
     };
   });
-  const skipNote = [
-    plan.intentionalSkips.length
-      ? `Leaving these columns untouched without clicking: ${plan.intentionalSkips.join(', ')}.`
-      : '',
-    plan.skips.length
-      ? `${plan.skips.length} requested non-text, readonly, or ambiguous cells will also be skipped without clicking.`
-      : '',
-  ].filter(Boolean).join(' ');
-  const fullPurpose = [purpose?.trim() || invocation.operation.progress, skipNote]
+  const fullPurpose = [purpose?.trim() || invocation.operation.progress, ...plan.notes]
     .filter(Boolean)
     .join(' ');
   const presentations: ApprovalPresentation[] = intents.map((intent) => ({
@@ -380,16 +362,16 @@ function compositeContext(
       fingerprint: invocation.capability.fingerprint,
       operationName: invocation.operation.name,
       input: invocation.input,
-      targetIds: windowedTextPlanTargetIds(plan),
-      expectedBefore: windowedTextPlanState(plan, 'before'),
-      expectedAfter: windowedTextPlanState(plan, 'after'),
+      targetIds: plan.targets.map((target) => target.id),
+      expectedBefore: plan.expectedBefore,
+      expectedAfter: plan.expectedAfter,
     },
   };
 }
 
 function compositeCredential(
   deps: CompositeFlowDeps,
-  plan: WindowedTextPlan,
+  plan: CapabilityWritePlan,
   authorization: {
     approvalMode: ApprovalMode;
     permissionLevel: PermissionLevel;
@@ -400,18 +382,14 @@ function compositeCredential(
 ): ApprovalCredential {
   return deps.issueCredential({
     target: `capability-manifest:${plan.binding}`,
-    columnVerified: true,
-    pageDigest: plan.url,
+    columnVerified: plan.columnVerified,
+    pageDigest: plan.pageDigest,
     before: plan.targets.map((target) => ({
-      row: target.row,
-      column: target.column,
-      slot: target.slot,
+      id: target.id,
       value: target.before,
     })),
     after: plan.targets.map((target) => ({
-      row: target.row,
-      column: target.column,
-      slot: target.slot,
+      id: target.id,
       value: target.after,
     })),
     approvalMode: authorization.approvalMode,

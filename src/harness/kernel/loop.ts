@@ -37,13 +37,13 @@ import type { Perception } from '../perception/perception.js';
 import type { OperationLog } from '../../runtime/logging/operationLog.js';
 import type { Gate, WriteRecoveryIntent } from '../gate/gate.js';
 import { isAbortError } from '../../runtime/interrupt.js';
-import { PAGE_CAPABILITY_REGISTRY } from './tools.js';
+import { CAPABILITY_REGISTRY } from './tools.js';
 import {
   capabilityForId,
   CapabilityManager,
   type ActiveCapabilitySet,
-} from '../memory/capability/manager.js';
-import { CapabilityRuntime } from '../memory/capability/runtime.js';
+} from '../capability/host/manager.js';
+import { CapabilityRuntime } from '../capability/host/runtime.js';
 import { debugLog } from '../../runtime/logging/debug.js';
 import type { MemoryPort } from '../memory/port.js';
 import { EvidenceLifecycle } from './evidenceLifecycle.js';
@@ -154,7 +154,7 @@ export class Kernel {
     this.capabilityManager = new CapabilityManager({
       runtime: this.capabilityRuntime,
       currentUrl: (signal) => deps.perception.currentUrl(signal),
-      registry: PAGE_CAPABILITY_REGISTRY,
+      registry: CAPABILITY_REGISTRY,
     });
     this.capabilityExecutor = new CapabilityExecutor({
       manager: this.capabilityManager,
@@ -450,8 +450,12 @@ export class Kernel {
             invocation.input,
           )
         : undefined;
-      if (!resolved?.ok) {
-        const summary = 'The pending page capability or artifact is no longer active.';
+      if (
+        !resolved?.ok
+        || resolved.invocation.kind !== 'page'
+        || resolved.invocation.operation.effect !== 'composite-write'
+      ) {
+        const summary = 'The pending Page capability plugin is no longer active.';
         this.deps.ui.onNotice(summary, 'warning');
         return { stopReason: 'awaiting_approval', rounds: run.rounds.length, summary };
       }
