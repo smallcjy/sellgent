@@ -349,6 +349,9 @@ export class OpenAiClient implements LlmClient {
             messages,
             tools,
             tool_choice: 'auto',
+            ...(this.opts.model.startsWith('deepseek-v4-')
+              ? { reasoning_effort: 'high' as const }
+              : {}),
             stream: true,
             stream_options: { include_usage: true },
           },
