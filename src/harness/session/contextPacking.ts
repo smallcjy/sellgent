@@ -96,6 +96,9 @@ export class ContextBudgetError extends Error {
   }
 }
 
+const TASK_EVIDENCE_ID_PATTERN = /\b[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}:\d+:call_[A-Za-z0-9_-]+:task-evidence\b/giu;
+const EXPIRED_TASK_EVIDENCE = '[expired Task evidence ID: obtain fresh evidence in the current Durable Run]';
+
 /** Session 交给纯 packing 逻辑的持久状态快照。 */
 interface SessionPackingState {
   messages: ChatCompletionMessageParam[];
@@ -112,7 +115,9 @@ export function buildLlmView(
   state: SessionPackingState,
   opts: ViewOptions): LlmView {
     const estOpts = { charsPerToken: opts.charsPerToken };
-    const { messages: lived, collapsed } = collapseSupersededObservations(state.messages);
+    const collapsedView = collapseSupersededObservations(state.messages);
+    const lived = expireHistoricalTaskEvidence(collapsedView.messages);
+    const { collapsed } = collapsedView;
     const recoveryNote = state.restored
       ? resumedBrowserBoundary(state.recoveryObservation)
       : [];
@@ -157,7 +162,9 @@ export function packLlmView(
   state: SessionPackingState,
   opts: ViewOptions, runtime: LlmRuntimeContext): PackedLlmView {
     const est = { charsPerToken: opts.charsPerToken };
-    const { messages: lived, collapsed } = collapseSupersededObservations(state.messages);
+    const collapsedView = collapseSupersededObservations(state.messages);
+    const lived = expireHistoricalTaskEvidence(collapsedView.messages);
+    const { collapsed } = collapsedView;
     const turns = splitTurns(lived);
     const sys: ChatCompletionMessageParam = { role: 'system', content: state.systemPrompt };
     const recovery = state.restored
@@ -311,6 +318,26 @@ type RuntimeCategory =
   | 'route'
   | 'standingPreference'
   | 'capabilityPrompt';
+
+function expireHistoricalTaskEvidence(
+  messages: readonly ChatCompletionMessageParam[],
+): ChatCompletionMessageParam[] {
+  let currentUserIndex = -1;
+  for (let index = messages.length - 1; index >= 0; index--) {
+    if (messages[index]?.role !== 'user') continue;
+    currentUserIndex = index;
+    break;
+  }
+  if (currentUserIndex <= 0) return [...messages];
+  return messages.map((message, index) => {
+    if (index >= currentUserIndex) return message;
+    const serialized = JSON.stringify(message);
+    const expired = serialized.replace(TASK_EVIDENCE_ID_PATTERN, EXPIRED_TASK_EVIDENCE);
+    return expired === serialized
+      ? message
+      : JSON.parse(expired) as ChatCompletionMessageParam;
+  });
+}
 
 interface ToolCallInfo {
   name: string;

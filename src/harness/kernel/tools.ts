@@ -171,8 +171,10 @@ const ALL_TOOLS: ChatCompletionTool[] = [
       description:
         'Request task completion only after external browser evidence shows the requested outcome. ' +
         'Cite one or more exact Task evidence IDs returned by successful browser observations or ' +
-        'verified writes. This request is checked against live page state, every Action, and audit ' +
-        'records before it can succeed. It must be the only tool call in the response.',
+        'verified writes in the current Durable Run. Historical evidence IDs from earlier Runs are ' +
+        'expired; obtain a fresh snapshot, get, or is result when the current Run has no Task evidence. ' +
+        'This request is checked against live page state, every Action, and audit records before it ' +
+        'can succeed. It must be the only tool call in the response.',
       parameters: {
         type: 'object',
         properties: {
@@ -185,7 +187,7 @@ const ALL_TOOLS: ChatCompletionTool[] = [
             type: 'array',
             items: { type: 'string' },
             minItems: 1,
-            description: 'Exact Task evidence IDs from prior tool results in this same task.',
+            description: 'Exact Task evidence IDs from prior tool results in this current Durable Run.',
           },
         },
         required: ['summary', 'evidence_ids'],

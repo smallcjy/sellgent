@@ -200,6 +200,14 @@ function completionEvidence(
   const latestActionRound = Math.max(0, ...Object.values(run.actions).map((action) => action.round));
   const evidence: DurableTaskEvidence[] = [];
   for (const id of candidate.evidenceIds) {
+    if (!id.startsWith(`${run.id}:`)) {
+      return {
+        ok: false,
+        reason:
+          `Completion was rejected because task evidence ${id} belongs to a different Durable Run. `
+          + 'Obtain fresh browser evidence in the current Run.',
+      };
+    }
     const found = byId.get(id);
     if (!found || found.synthetic) {
       return { ok: false, reason: `Completion was rejected because task evidence ${id} is missing or synthetic.` };
