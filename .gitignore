@@ -13,7 +13,7 @@ sessions/
 # 跨会话记忆：用户自己的偏好与站点经验，属运行期产物，同 sessions/ 处理
 # 前导 / 锚定到仓库根，否则会连 src/memory/ 的源码一起忽略
 /memory/
-# 能力
+# 用户安装的 Capability 代码插件与资源
 /capabilities/
 # 默认 Chrome profile（持久登录态：含 cookie 与会话凭据，禁止入库 —— 同 NF-3.1）
 .sellgent/

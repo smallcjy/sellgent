@@ -328,6 +328,6 @@ export type CapabilityRegistrySnapshot = {
 
 /** Artifact Store 向 Host 暴露的插件 registry。 */
 export type CapabilityRegistry = {
-  refresh(): CapabilityRegistrySnapshot;
+  refresh(): Promise<CapabilityRegistrySnapshot>;
   current(): CapabilityRegistrySnapshot;
 };

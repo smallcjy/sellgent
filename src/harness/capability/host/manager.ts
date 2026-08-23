@@ -45,7 +45,7 @@ export class CapabilityManager {
   constructor(private readonly deps: CapabilityManagerDeps) {}
 
   async resolve(signal?: AbortSignal): Promise<CapabilityResolution> {
-    const registry = this.deps.registry.refresh();
+    const registry = await this.deps.registry.refresh();
     let url = '';
     let pageAvailable = true;
     try {

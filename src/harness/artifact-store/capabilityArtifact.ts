@@ -30,7 +30,7 @@ export function capabilityDigest(parts: readonly string[]): string {
   return hash.digest('hex');
 }
 
-/** 将一个显式注册的 TypeScript 插件与其披露文档、页面程序一起安装并指纹化。 */
+/** 将一个已发现的用户代码插件与其披露文档、页面程序一起安装并指纹化。 */
 export function installCapabilityPlugin(
   root: string,
   source: CapabilityPluginSource,
