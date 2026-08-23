@@ -55,14 +55,14 @@ export type DurableRunPhase =
 /**
  * 一轮模型披露的动态 Capability 绑定。
  *
- * @property toolName - 模型看见的私有工具名。
  * @property capabilityId - 受信任 artifact 的稳定 ID。
+ * @property operationName - 插件内稳定的操作名。
  * @property fingerprint - 模型决策时 artifact 的内容指纹。
  * @property effect - 恢复时可否自动重试的声明效果。
  */
 export type RunCapabilityBinding = {
-  toolName: string;
   capabilityId: string;
+  operationName: string;
   fingerprint: string;
   effect: 'read' | 'composite-write';
 };

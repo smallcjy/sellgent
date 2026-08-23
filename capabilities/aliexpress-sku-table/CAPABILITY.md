@@ -13,7 +13,7 @@ current snapshot shows only a few rows or the table looks small.
   and taking snapshots.
 - For text values in table cells, invoke operation `fill-text`. It handles
   complete virtual-table coverage, one durable manifest Action, confirmation,
-  and readback. Do not use snapshot refs or `browser_batch` for any table cell.
+  and readback. Do not use snapshot refs for table cells.
 - Before filling regional prices, invoke operation `select-countries` with the
   exact final `countries` array. It opens the regional-pricing selector,
   replaces the whole selected set by country name, closes the selector, and
@@ -28,7 +28,7 @@ current snapshot shows only a few rows or the table looks small.
   value does not contain exactly the declared number of slots, the whole
   manifest is refused before any write.
 - If a requested table control is not a supported textbox or textarea, scan it
-  and report that it is unsupported. Do not downgrade to `browser_batch`.
+  and report that it is unsupported.
 
 For example, to set a text price across the SKU table:
 

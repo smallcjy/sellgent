@@ -7,12 +7,7 @@ import { classify } from '../channel/verbs.js';
 import type { DurablePlannedAction } from '../durable/actionPlan.js';
 import { durableFactDigest } from '../durable/effectContract.js';
 import { normalizeProgressFact } from '../durable/progressState.js';
-import {
-  type ChooseSpec,
-  type Gate,
-  type WriteLifecycle,
-} from '../gate/gate.js';
-import { renderVerdict } from '../gate/judge.js';
+import type { Gate, WriteLifecycle } from '../gate/gate.js';
 import { annotateColumns, resolveColumns } from '../perception/columnLabels.js';
 import type { Perception } from '../perception/perception.js';
 import type { DurableAction } from '../durable/run.js';
@@ -28,7 +23,6 @@ import {
 interface BrowserExecutionUI {
   onProgress(purpose: string, command: readonly string[]): void;
   onProgressDone?(ok: boolean): void;
-  onNotice(message: string, kind?: 'warning' | 'error' | 'info'): void;
 }
 
 interface BrowserTiming {
@@ -76,23 +70,6 @@ export type TaskEvidencePageBoundary = {
 export interface AuthorizedBrowserCommandResult extends BrowserCommandResult {
   /** 旧 ref 已替换后的实际审计命令；解析失败时为语义目标占位。 */
   command: string[];
-}
-
-export interface BrowserBatchResult {
-  purpose: string;
-  outcomes: Awaited<ReturnType<Gate['requestBatchWrite']>>;
-  content: string;
-  arrival?: { snapshot: string; url: string };
-  writes: number;
-}
-
-export interface BrowserChooseResult {
-  command: string[];
-  purpose: string;
-  outcome: Awaited<ReturnType<Gate['requestChoose']>>;
-  content: string;
-  arrival?: { snapshot: string; url: string };
-  writes: number;
 }
 
 /**
@@ -338,97 +315,6 @@ export class BrowserExecutor {
     }
   }
 
-  /** 执行批量写并逐项呈现验证结果；writes 只统计真正到达浏览器的项目。 */
-  async executeBatch(
-    commands: ReadonlyArray<readonly string[]>,
-    purpose: string | undefined,
-    captureArrival: boolean,
-    signal?: AbortSignal,
-  ): Promise<BrowserBatchResult> {
-    const batchPurpose = purpose || `batch ${commands.length} writes`;
-    this.deps.ui.onProgress(batchPurpose, ['batch', `${commands.length}`]);
-    const arrival = captureArrival ? await this.captureArrival(signal) : undefined;
-    const outcomes = await this.deps.gate.requestBatchWrite(commands, purpose, signal);
-    const writes = outcomes.filter((outcome) => outcome.kind === 'ran').length;
-    const allOk = outcomes.every(
-      (outcome) => outcome.kind === 'ran' && (outcome.verdict == null || outcome.verdict.ok),
-    );
-    this.deps.ui.onProgressDone?.(allOk);
-
-    const content = outcomes.map((outcome, index) => {
-      const target = commands[index]?.[1] ?? '?';
-      if (outcome.kind === 'refused') {
-        return `[${index + 1}] ${target}: refused — ${outcome.message}`;
-      }
-      const verdict = outcome.verdict
-        ? renderVerdict(outcome.verdict)
-        : renderResult(outcome.result);
-      return `[${index + 1}] ${target}: ${verdict}`;
-    }).join('\n\n');
-
-    const intentFailures = outcomes.filter(
-      (outcome) => outcome.kind === 'ran'
-        && outcome.verdict?.ok === false
-        && outcome.verdict.failure === 'intent',
-    );
-    if (intentFailures.length > 0) {
-      this.deps.ui.onNotice(
-        `${intentFailures.length} write(s) in the batch did not land as approved.`,
-        'warning',
-      );
-    }
-
-    return {
-      purpose: batchPurpose,
-      outcomes,
-      content,
-      writes,
-      ...(arrival ? { arrival } : {}),
-    };
-  }
-
-  /** 执行下拉复合写入，并把整段交互作为一次语义操作返回给 ToolDispatcher。 */
-  async executeChoose(
-    spec: ChooseSpec,
-    purpose: string | undefined,
-    captureArrival: boolean,
-    signal?: AbortSignal,
-  ): Promise<BrowserChooseResult> {
-    const choosePurpose = purpose || `choose ${spec.option} from ${spec.trigger}`;
-    this.deps.ui.onProgress(choosePurpose, ['choose', spec.option]);
-    const arrival = captureArrival ? await this.captureArrival(signal) : undefined;
-    const outcome = await this.deps.gate.requestChoose(spec, purpose, signal);
-    const writes = outcome.kind === 'ran' ? 1 : 0;
-    const ok = outcome.kind === 'ran' && (outcome.verdict == null || outcome.verdict.ok);
-    this.deps.ui.onProgressDone?.(ok);
-
-    const content = outcome.kind === 'refused'
-      ? outcome.message
-      : [
-          renderResult(outcome.result),
-          outcome.verdict ? renderVerdict(outcome.verdict) : '',
-        ].filter(Boolean).join('\n\n');
-
-    if (
-      outcome.kind === 'ran'
-      && outcome.verdict?.ok === false
-      && outcome.verdict.failure === 'intent'
-    ) {
-      this.deps.ui.onNotice(
-        `The page did not end up as approved: ${outcome.verdict.observed}.`,
-        'warning',
-      );
-    }
-
-    return {
-      command: ['choose', spec.trigger, spec.option],
-      purpose: choosePurpose,
-      outcome,
-      content,
-      writes,
-      ...(arrival ? { arrival } : {}),
-    };
-  }
 }
 
 function lastElementRef(command: readonly string[]): string | undefined {

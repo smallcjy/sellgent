@@ -224,7 +224,7 @@ function externalFactDigests(
     const result = checkpoint.toolResults[call.id];
     if (!result) continue;
     const action = actionForTool(run, checkpoint.round, call.id);
-    const fact = action ? actionFact(action) : toolFact(checkpoint, call.name, result);
+    const fact = action ? actionFact(action) : toolFact(call.name, result);
     if (!fact) continue;
     const digest = progressDigest(`fact:v1:${fact}`);
     if (seen.has(digest)) continue;
@@ -240,7 +240,6 @@ function actionFact(action: DurableAction | undefined): string | undefined {
 }
 
 function toolFact(
-  checkpoint: DurableModelRound,
   toolName: string,
   result: DurableToolResult,
 ): string | undefined {
@@ -260,12 +259,10 @@ function toolFact(
       + `${result.taskEvidence.urlDigest}:${result.taskEvidence.structureDigest}`;
   }
   const builtIn = toolName === 'browser'
-    || toolName === 'browser_batch'
-    || toolName === 'browser_choose'
+    || toolName === 'browser_capability'
     || toolName === 'knowledge'
     || toolName === 'retrieve_evidence';
-  const capability = checkpoint.capabilityBindings.some((binding) => binding.toolName === toolName);
-  if (!builtIn && !capability) return undefined;
+  if (!builtIn) return undefined;
   const normalized = normalizeProgressFact(result.content);
   return normalized ? `tool:${toolName}:${normalized}` : undefined;
 }
@@ -287,8 +284,8 @@ function semanticInvocation(action: DurablePlannedAction): unknown {
     case 'capability':
       return {
         kind: invocation.kind,
-        toolName: invocation.toolName,
         capabilityId: invocation.capabilityId,
+        operationName: invocation.operationName,
         fingerprint: invocation.fingerprint,
         input: canonicalSemanticValue(invocation.input),
       };

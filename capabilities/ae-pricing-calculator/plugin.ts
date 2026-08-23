@@ -57,7 +57,6 @@ export const aePricingCalculatorPlugin = {
       effect: 'read',
       progress: 'Calculate the SKU price matrices',
       tool: {
-        name: 'browser_calculate_sku_prices',
         description: 'Deterministically calculate base and per-country original-price matrices from SKU costs and weights. Use this instead of doing pricing arithmetic yourself.',
         parameters: {
           type: 'object',
@@ -91,16 +90,6 @@ export const aePricingCalculatorPlugin = {
           required: ['skus'],
           additionalProperties: false,
         },
-      },
-    }],
-    verifications: [{
-      operation: 'calculate-original-prices',
-      assertions: [{ pointer: '/ok', equals: true }],
-      facts: {
-        skuCount: '/summary/skuCount',
-        requestedCountries: '/summary/requestedCountries',
-        supportedCountries: '/summary/supportedCountries',
-        unsupportedCountries: '/summary/unsupportedCountries',
       },
     }],
   },

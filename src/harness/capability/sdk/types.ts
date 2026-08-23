@@ -14,7 +14,7 @@ export type CapabilityEffect = 'read' | 'composite-write';
  * Capability 向模型披露的单个操作协议。
  *
  * @property name - 插件内稳定的操作名。
- * @property tool - 供模型理解和 Host 校验输入的工具描述。
+ * @property tool - 供模型理解和 Host 校验输入的操作描述。
  * @property progress - 运行时展示的英文进度文本。
  */
 export type CapabilityOperationBase = {
@@ -24,14 +24,12 @@ export type CapabilityOperationBase = {
 };
 
 /**
- * Capability 向模型公开的工具描述。
+ * Capability 向模型公开的操作描述。
  *
- * @property name - 插件私有工具名，用于持久化绑定和旧 Run 恢复。
  * @property description - 操作语义的英文说明。
  * @property parameters - Host 在执行前验证的 JSON Schema 子集。
  */
 export type CapabilityTool = {
-  name: string;
   description: string;
   parameters: JsonObject;
 };
@@ -79,19 +77,6 @@ export type CapabilityActivation = {
 };
 
 /**
- * 成功读取后可写入 Memory 的事实提取契约。
- *
- * @property operation - 被验证的操作名。
- * @property assertions - 结果可作为经验前必须满足的断言。
- * @property facts - 经验字段到结果 JSON Pointer 的映射。
- */
-export type CapabilityVerification = {
-  operation: string;
-  assertions: readonly CapabilityAssertion[];
-  facts: Readonly<Record<string, string>>;
-};
-
-/**
  * Page Capability 的类型层定义。
  *
  * @property kind - 固定 page 判别值。
@@ -99,7 +84,6 @@ export type CapabilityVerification = {
  * @property description - 渐进披露使用的一句话英文说明。
  * @property activation - 当前实时页面必须证明的激活条件。
  * @property operations - 页面读取和经 Gate 写入的语义操作。
- * @property verifications - 可形成只读经验的确定性事实提取规则。
  */
 export type PageCapabilityDefinition = {
   kind: 'page';
@@ -107,7 +91,6 @@ export type PageCapabilityDefinition = {
   description: string;
   activation: CapabilityActivation;
   operations: readonly PageCapabilityOperation[];
-  verifications: readonly CapabilityVerification[];
 };
 
 /**
@@ -117,7 +100,6 @@ export type PageCapabilityDefinition = {
  * @property id - 跨版本稳定的插件 ID。
  * @property description - 渐进披露使用的一句话英文说明。
  * @property operations - 不接触浏览器的确定性只读操作。
- * @property verifications - 可形成使用经验的确定性事实提取规则。
  *
  * @remarks Domain 定义没有 activation 字段，也不能声明 composite-write。
  */
@@ -126,7 +108,6 @@ export type DomainCapabilityDefinition = {
   id: string;
   description: string;
   operations: readonly DomainCapabilityOperation[];
-  verifications: readonly CapabilityVerification[];
 };
 
 /** Page 与 Domain 在类型层互斥的 Capability 定义。 */
@@ -315,8 +296,7 @@ export type CapabilityLoadDiagnosticCode =
   | 'missing-resource'
   | 'invalid-plugin'
   | 'invalid-program'
-  | 'duplicate-id'
-  | 'duplicate-tool-name';
+  | 'duplicate-id';
 
 /**
  * 单个插件安装失败的隔离诊断。
@@ -350,8 +330,4 @@ export type CapabilityRegistrySnapshot = {
 export type CapabilityRegistry = {
   refresh(): CapabilityRegistrySnapshot;
   current(): CapabilityRegistrySnapshot;
-  capabilityForTool(
-    toolName: string,
-    snapshot?: CapabilityRegistrySnapshot,
-  ): InstalledCapability | undefined;
 };

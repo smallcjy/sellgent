@@ -38,12 +38,11 @@ export class PluginCapabilityRegistry implements CapabilityRegistry {
 
   constructor(
     private readonly root = CAPABILITIES_DIR,
-    private readonly reservedToolNames: ReadonlySet<string> = new Set(),
     private readonly sources: readonly CapabilityPluginSource[] = INSTALLED_PLUGIN_SOURCES,
   ) {}
 
   refresh(): CapabilityRegistrySnapshot {
-    const discovered = installPlugins(this.root, this.sources, this.reservedToolNames);
+    const discovered = installPlugins(this.root, this.sources);
     if (discovered.signature === this.signature) return this.snapshot;
     this.signature = discovered.signature;
     this.snapshot = Object.freeze({
@@ -57,21 +56,11 @@ export class PluginCapabilityRegistry implements CapabilityRegistry {
   current(): CapabilityRegistrySnapshot {
     return this.snapshot;
   }
-
-  capabilityForTool(
-    toolName: string,
-    snapshot = this.snapshot,
-  ): InstalledCapability | undefined {
-    return snapshot.capabilities.find((capability) => (
-      capability.operations.some((operation) => operation.tool.name === toolName)
-    ));
-  }
 }
 
 function installPlugins(
   root: string,
   sources: readonly CapabilityPluginSource[],
-  reservedToolNames: ReadonlySet<string>,
 ): {
   signature: string;
   capabilities: readonly InstalledCapability[];
@@ -106,13 +95,6 @@ function installPlugins(
 
   const rejected = new Set<LoadedCapability>();
   const byId = groupBy(loaded, (candidate) => candidate.capability.id);
-  const byTool = groupBy(
-    loaded.flatMap((candidate) => candidate.capability.operations.map((operation) => ({
-      candidate,
-      key: operation.tool.name,
-    }))),
-    (entry) => entry.key,
-  );
   for (const [id, owners] of byId) {
     if (owners.length < 2) continue;
     for (const owner of owners) {
@@ -125,22 +107,6 @@ function installPlugins(
       });
     }
   }
-  for (const [toolName, entries] of byTool) {
-    const owners = entries.map((entry) => entry.candidate);
-    if (owners.length < 2 && !reservedToolNames.has(toolName)) continue;
-    for (const owner of owners) {
-      rejected.add(owner);
-      diagnostics.push({
-        directory: owner.directory,
-        capabilityId: owner.capability.id,
-        code: 'duplicate-tool-name',
-        message: reservedToolNames.has(toolName)
-          ? `Capability tool ${toolName} conflicts with a built-in tool.`
-          : `Capability tool ${toolName} is also declared by another plugin.`,
-      });
-    }
-  }
-
   return {
     signature: capabilityDigest([
       ...signatures,

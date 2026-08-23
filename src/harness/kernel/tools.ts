@@ -16,16 +16,6 @@ import type {
 export const BROWSER_TOOL_NAME = 'browser';
 /** 调用已披露 Page 或 Domain Capability 中的命名操作。 */
 export const BROWSER_CAPABILITY_TOOL_NAME = 'browser_capability';
-/** 使用一张确认卡批准的一批浏览器写入。 */
-export const BROWSER_BATCH_TOOL_NAME = 'browser_batch';
-/**
- * 将一次下拉选择封装为稳定交互形态，而不是包装某个上游浏览器能力。
- *
- * 选项 ref 只有展开下拉框后才存在；若交给模型逐步处理，中间 snapshot 会重编号已有 ref，
- * 同时引入多次模型往返。这里仍执行必要的 snapshot，但由确定性代码在两次点击之间完成，
- * 不使模型依赖失效的 ref。
- */
-export const BROWSER_CHOOSE_TOOL_NAME = 'browser_choose';
 /** 挂起当前任务并等待用户补充一个非敏感事实或选择。 */
 export const REQUEST_INPUT_TOOL_NAME = 'request_input';
 /** 提交带持久外部证据的成功候选；只有 Completion Gate 能将其变成终态。 */
@@ -123,85 +113,6 @@ const ALL_TOOLS: ChatCompletionTool[] = [
           },
         },
         required: ['query'],
-        additionalProperties: false,
-      },
-    },
-  },
-  {
-    type: 'function',
-    function: {
-      name: BROWSER_BATCH_TOOL_NAME,
-      description:
-        'Run multiple writes to stable controls with one approval. Pass an array ' +
-        'of commands formatted as in the `browser` tool. The user sees one card covering all ' +
-        'writes. Only fill, type, select, clear, and upload can be batched; the first failure ' +
-        'stops the batch. For a repeated or virtualized control surface, use an active page ' +
-        'capability when one is available instead of binding transient snapshot refs.',
-      parameters: {
-        type: 'object',
-        properties: {
-          commands: {
-            type: 'array',
-            items: {
-              type: 'array',
-              items: { type: 'string' },
-              minItems: 1,
-            },
-            minItems: 2,
-            description:
-              'Array of commands, each as a separate array of strings. Example: ' +
-              '[["fill","@e22","V1"],["fill","@e23","V2"],["fill","@e24","V3"]].',
-          },
-          purpose: {
-            type: 'string',
-            description:
-              'One short line describing what this batch accomplishes. Shown to the user above the batch card.',
-          },
-        },
-        required: ['commands'],
-        additionalProperties: false,
-      },
-    },
-  },
-  {
-    type: 'function',
-    function: {
-      name: BROWSER_CHOOSE_TOOL_NAME,
-      description:
-        'Choose an option from a dropdown, in one call. Give the dropdown\'s own ref and the ' +
-        'option as the text it shows on the page; if the dropdown is a modal that needs a ' +
-        'confirm button, name that too. The runtime opens the dropdown, finds the option, ' +
-        'clicks it, confirms, and returns a fresh snapshot — you do not snapshot in between. ' +
-        'Use this instead of click → snapshot → click → snapshot whenever you are picking a ' +
-        'listed option. Do not use it to open a menu you only want to look at: use `browser` ' +
-        'with ["click", ...] for that.',
-      parameters: {
-        type: 'object',
-        properties: {
-          trigger: {
-            type: 'string',
-            description:
-              "The dropdown's own element reference, from a snapshot. Example: \"@e56\".",
-          },
-          option: {
-            type: 'string',
-            description:
-              'The option to choose, exactly as the page shows it. Example: "普货". Not a ref — ' +
-              'the option does not exist until the dropdown opens.',
-          },
-          confirm: {
-            type: 'string',
-            description:
-              'Only for a dropdown that opens a dialog: the confirm button\'s visible text, ' +
-              'e.g. "确定". Leave this out when picking the option commits it directly.',
-          },
-          purpose: {
-            type: 'string',
-            description:
-              'One short line on what this selection is for. Shown to the user on the card.',
-          },
-        },
-        required: ['trigger', 'option'],
         additionalProperties: false,
       },
     },
@@ -307,17 +218,8 @@ const ALL_TOOLS: ChatCompletionTool[] = [
   },
 ];
 
-const DURABLE_UNSUPPORTED_BASE_TOOLS = new Set([
-  BROWSER_BATCH_TOOL_NAME,
-  BROWSER_CHOOSE_TOOL_NAME,
-]);
-const BASE_TOOLS = ALL_TOOLS.filter(
-  (tool) => !DURABLE_UNSUPPORTED_BASE_TOOLS.has(tool.function.name),
-);
-export const CAPABILITY_REGISTRY: CapabilityRegistry = new PluginCapabilityRegistry(
-  undefined,
-  new Set([...ALL_TOOLS.map((tool) => tool.function.name), 'finish']),
-);
+const BASE_TOOLS = ALL_TOOLS;
+export const CAPABILITY_REGISTRY: CapabilityRegistry = new PluginCapabilityRegistry();
 
 /** Capability 说明随页面变化，模型可调用的工具协议保持稳定。 */
 export function toolsForCapabilities(

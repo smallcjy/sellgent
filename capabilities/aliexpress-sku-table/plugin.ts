@@ -18,7 +18,6 @@ const operations = [
     effect: 'read',
     progress: 'Scan the editable table',
     tool: {
-      name: 'browser_table_scan',
       description: 'Read the supported editable table without writing it.',
       parameters: { type: 'object', additionalProperties: false },
     },
@@ -28,7 +27,6 @@ const operations = [
     effect: 'read',
     progress: 'Enumerate every table window',
     tool: {
-      name: 'browser_table_enumerate',
       description: 'Enumerate every row of the supported virtual editable table without writing it.',
       parameters: { type: 'object', additionalProperties: false },
     },
@@ -38,7 +36,6 @@ const operations = [
     effect: 'composite-write',
     progress: 'Fill text fields across the table',
     tool: {
-      name: 'browser_table_fill_text',
       description: 'Fill supported text fields across every row of the current virtual table after confirmation and readback.',
       parameters: {
         type: 'object',
@@ -112,7 +109,6 @@ const operations = [
     effect: 'composite-write',
     progress: 'Select regional pricing countries',
     tool: {
-      name: 'browser_regional_country_select',
       description: 'Replace the AliExpress regional-pricing country selection as one verified capability Action.',
       parameters: {
         type: 'object',
@@ -182,18 +178,6 @@ export const aliexpressSkuTablePlugin = {
       assertions: [{ pointer: '/supported', equals: true }],
     },
     operations,
-    verifications: [{
-      operation: 'enumerate',
-      assertions: [
-        { pointer: '/ok', equals: true },
-        { pointer: '/enumeratedRows', equalsPointer: '/totalRows' },
-      ],
-      facts: {
-        totalRows: '/totalRows',
-        enumeratedRows: '/enumeratedRows',
-        virtual: '/virtual',
-      },
-    }],
   },
   create(resources, identity) {
     const pageIdentity = { id: identity.id, version: identity.version };

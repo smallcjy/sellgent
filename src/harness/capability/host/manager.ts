@@ -15,7 +15,6 @@ export type ActiveCapabilitySet = {
   readonly registryGeneration: number;
   readonly url: string;
   readonly capabilities: readonly InstalledCapability[];
-  readonly toolNames: ReadonlySet<string>;
   readonly diagnostics: readonly CapabilityLoadDiagnostic[];
   readonly settling: boolean;
 };
@@ -81,9 +80,6 @@ export class CapabilityManager {
       registryGeneration: registry.generation,
       url,
       capabilities,
-      toolNames: new Set(capabilities.flatMap((capability) => (
-        capability.operations.map((operation) => operation.tool.name)
-      ))),
       diagnostics: registry.diagnostics,
       settling,
     };
@@ -106,21 +102,6 @@ export class CapabilityManager {
       || changesBrowsingContext(command)
       || (this.settling && mayAdvancePageEvidence(command))
     ) this.invalidate();
-  }
-
-  async allows(
-    disclosed: ActiveCapabilitySet,
-    toolName: string,
-    signal?: AbortSignal,
-  ): Promise<boolean> {
-    const current = await this.resolve(signal);
-    const disclosedCapability = capabilityForTool(toolName, disclosed.capabilities);
-    const currentCapability = capabilityForTool(toolName, current.active.capabilities);
-    return disclosedCapability !== undefined
-      && currentCapability !== undefined
-      && currentCapability.id === disclosedCapability.id
-      && currentCapability.kind === disclosedCapability.kind
-      && currentCapability.fingerprint === disclosedCapability.fingerprint;
   }
 
   /** 调用前按 kind、ID 和内容指纹重验当前披露绑定。 */
@@ -154,15 +135,6 @@ export async function activePageCapabilities(
     }
   }
   return active;
-}
-
-export function capabilityForTool(
-  name: string,
-  capabilities: readonly InstalledCapability[],
-): InstalledCapability | undefined {
-  return capabilities.find((capability) => (
-    capability.operations.some((operation) => operation.tool.name === name)
-  ));
 }
 
 export function capabilityForId(

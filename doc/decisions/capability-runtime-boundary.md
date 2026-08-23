@@ -7,8 +7,9 @@
 - The Artifact Store installs explicit plugin packages, loads their disclosure documents and resources, and fingerprints the result.
 - Capability Host owns registry snapshots, page generations, progressive disclosure, invocation binding, and dispatch.
 - Capability SDK contains only plugin contracts, JSON values, assertions, and generic prepared-change shapes.
-- Memory may record verified capability experience, routes, and learned skills, but owns no registry, runtime, lease, or execution authority.
+- Memory learns generic routes and successful skills from execution trajectories, but owns no capability-specific record, registry, runtime, lease, or execution authority.
 - The model sees one stable `browser_capability` protocol; plugin-private operation names are not system tools.
+- Durable bindings use capability ID, operation name, and fingerprint; plugin-private tool aliases do not exist.
 - Every invocation binds plugin kind, id, fingerprint, operation, and schema-validated input before dispatch.
 - Page writes become one generic manifest-bound Durable Action through Gate prepare → approve → apply → verify.
 - Gate consumes labels, before/after values, digests, and target IDs; it has no table, row, column, slot, or domain knowledge.

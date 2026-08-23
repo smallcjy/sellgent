@@ -75,16 +75,6 @@ export class CapabilityRuntime {
     return pageProgramEvidence(outcome, capability.activation.assertions) !== undefined;
   }
 
-  resolve(
-    capability: InstalledCapability,
-    toolName: string,
-    rawArguments: string,
-  ): CapabilityInvocationResult {
-    const input = parseArguments(rawArguments);
-    if (!input.ok) return input;
-    return this.bind(capability, toolName, input.value);
-  }
-
   /** 解析统一入口的 operation input，并立即按当前插件 schema 校验。 */
   resolveOperation(
     capability: InstalledCapability,
@@ -94,19 +84,6 @@ export class CapabilityRuntime {
     const input = parseArguments(rawArguments);
     if (!input.ok) return input;
     return this.bindOperation(capability, operationName, input.value);
-  }
-
-  /** 将已规范化并持久化的 JSON 输入重新绑定到当前可信插件。 */
-  bind(
-    capability: InstalledCapability,
-    toolName: string,
-    input: JsonValue,
-  ): CapabilityInvocationResult {
-    const operation = capability.operations.find((candidate) => candidate.tool.name === toolName);
-    if (!operation) {
-      return { ok: false, message: `Capability ${capability.id} does not provide ${toolName}.` };
-    }
-    return this.bindResolvedOperation(capability, operation, input);
   }
 
   /** 按插件内部稳定 operation 名绑定，不注册插件私有系统工具。 */

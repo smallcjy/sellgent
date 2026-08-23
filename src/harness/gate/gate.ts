@@ -17,7 +17,6 @@ import type { AskFn, ConfirmStrength } from './confirmation.js';
 import { RefWitness } from './refFreshness.js';
 import {
   executeAuthorizedWrite,
-  requestBatchWrite,
   reviewPendingApproval,
   requestWrite,
   type AuthorizedWriteBinding,
@@ -27,16 +26,13 @@ import {
 } from './writeFlow.js';
 import {
   executeAuthorizedCompositeWrite,
-  requestChoose,
   requestCompositeWrite,
   reviewPendingCompositeApproval,
   type AuthorizedCompositeBinding,
-  type ChooseSpec,
   type CompositeFlowDeps,
   type PendingCompositeApprovalBinding,
 } from './compositeFlow.js';
 
-export type { ChooseSpec } from './compositeFlow.js';
 export type {
   AuthorizedWriteBinding,
   PreparedWriteAction,
@@ -121,14 +117,6 @@ export class Gate {
    */
   async witnessPage(signal?: AbortSignal): Promise<void> {
     this.witness.record(await this.perception.refMapWithColumns(signal));
-  }
-
-  async requestBatchWrite(
-    commands: ReadonlyArray<readonly string[]>,
-    purpose: string | undefined,
-    signal?: AbortSignal,
-  ): Promise<VerifiedChannelOutcome[]> {
-    return requestBatchWrite(this.writeFlow, commands, purpose, signal);
   }
 
   async requestCompositeWrite(
@@ -302,14 +290,6 @@ export class Gate {
         lifecycle,
       ),
     };
-  }
-
-  async requestChoose(
-    spec: ChooseSpec,
-    purpose: string | undefined,
-    signal?: AbortSignal,
-  ): Promise<VerifiedChannelOutcome> {
-    return requestChoose(this.compositeFlow, spec, purpose, signal);
   }
 
   classifyRisk(command: readonly string[]): RiskLevel {

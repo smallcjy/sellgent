@@ -44,11 +44,9 @@ export type DurableToolInvocation =
   | { kind: 'retrieve_evidence'; query: string }
   | {
       kind: 'capability';
-      toolName: string;
       capabilityId: string;
       fingerprint: string;
-      /** 新通用入口按 artifact operation 绑定；缺失表示旧 Run 仍按私有工具名恢复。 */
-      operationName?: string;
+      operationName: string;
       input: JsonValue;
     };
 
@@ -307,13 +305,9 @@ function invocationMatchesTool(action: DurablePlannedAction): boolean {
     case 'retrieve_evidence':
       return action.toolName === 'retrieve_evidence' && Boolean(action.invocation.query.trim());
     case 'capability':
-      return (
-        action.toolName === action.invocation.toolName
-        || (
-          action.toolName === 'browser_capability'
-          && Boolean(action.invocation.operationName?.trim())
-        )
-      )
+      return action.toolName === 'browser_capability'
+        && typeof action.invocation.operationName === 'string'
+        && Boolean(action.invocation.operationName.trim())
         && Boolean(action.invocation.capabilityId)
         && Boolean(action.invocation.fingerprint);
   }

@@ -13,9 +13,7 @@ import {
 } from '../capability/host/manager.js';
 import type { CapabilityRuntime } from '../capability/host/runtime.js';
 import {
-  BROWSER_BATCH_TOOL_NAME,
   BROWSER_CAPABILITY_TOOL_NAME,
-  BROWSER_CHOOSE_TOOL_NAME,
   BROWSER_TOOL_NAME,
   COMPLETE_TASK_TOOL_NAME,
   KNOWLEDGE_TOOL_NAME,
@@ -269,7 +267,6 @@ function compileAction(
         toolName: call.name,
         invocation: {
           kind: 'capability',
-          toolName: operation.tool.name,
           capabilityId: capability.id,
           fingerprint: capability.fingerprint,
           operationName: operation.name,
@@ -281,16 +278,6 @@ function compileAction(
           resources: [{ key: 'browser_session', access: write ? 'write' : 'read' }],
           idempotency: write ? 'unknown' : 'idempotent',
         },
-      },
-    };
-  }
-
-  if (call.name === BROWSER_BATCH_TOOL_NAME || call.name === BROWSER_CHOOSE_TOOL_NAME) {
-    return {
-      ok: false,
-      problem: {
-        code: 'unsupported_durable_write',
-        message: `${call.name} has no durable single-action contract and cannot execute.`,
       },
     };
   }

@@ -20,7 +20,6 @@ import type {
   CredentialRequest,
 } from './credential.js';
 import {
-  askBatchConfirmation,
   askConfirmation,
   type AskFn,
   type ConfirmStrength,
@@ -33,7 +32,7 @@ import {
   readbackTarget,
   type Readback,
 } from './readback.js';
-import { checkRefFreshness, RefWitness, VALUE_WRITING_VERBS } from './refFreshness.js';
+import { checkRefFreshness, RefWitness } from './refFreshness.js';
 import {
   classifySensitivity,
   type SensitivityReason,
@@ -112,106 +111,6 @@ export type AuthorizedWriteBinding = CommittedWriteAuthorization & {
   payloadDigest: string;
   presentationDigest: string;
 };
-
-/**
- * 以一次确认处理一组值写入，但为每条命令保留独立的 credential、执行结果和写后验证。
- * 任一预检在确认前失败则整批不触达页面；执行开始后遇到首个拒绝或验证失败即停止，
- * 已完成的写入不自动回滚，避免在未知页面状态上扩大副作用。
- */
-export async function requestBatchWrite(
-  deps: WriteFlowDeps,
-  commands: ReadonlyArray<readonly string[]>,
-  purpose: string | undefined,
-  signal?: AbortSignal,
-): Promise<VerifiedChannelOutcome[]> {
-  if (commands.length === 0) return [];
-
-  for (const command of commands) {
-    const verb = command[0];
-    if (!verb || !VALUE_WRITING_VERBS.has(verb)) {
-      return [{
-        kind: 'refused',
-        message:
-          `Batch contains non-batchable verb "${verb}". Only fill, type, select, ` +
-          `clear, and upload can be batched. Run "${verb}" separately.`,
-      }];
-    }
-  }
-
-  const intents: WriteIntent[] = [];
-  for (const command of commands) {
-    const refusal = await preflightWrite(deps, command, signal);
-    if (refusal) return [refusal];
-
-    const probeResult = await probeForIntent(deps.perception, command, undefined, signal);
-    if (!probeResult.ok) {
-      return [{
-        kind: 'refused',
-        message: `Could not inspect page before write: ${probeResult.reason}`,
-      }];
-    }
-    intents.push(probeResult.intent);
-  }
-
-  const anySensitive = intents.some((intent) => intent.sensitivity?.level === 'sensitive');
-  const decision = deps.decide(anySensitive ? 'sensitive' : 'ordinary');
-  let approvalMode: ApprovalMode = 'auto';
-  if (decision.ask) {
-    approvalMode = 'human';
-    deps.onBeforeAsk();
-    const result = await askBatchConfirmation(intents, purpose, deps.ask, decision.strength!);
-    if (result.decision !== 'approved') {
-      if (result.correction) deps.onCorrection(result.correction, batchSummary(intents, purpose));
-      const correction = result.correction ? ` The user typed: "${result.correction}"` : '';
-      return [{
-        kind: 'refused',
-        reason: 'not_approved',
-        message:
-          'The user did not approve this batch, so the page was not touched. ' +
-          (correction
-            ? `${correction} — take that as an instruction.`
-            : 'Ask them what to do instead, or propose a different action.'),
-      }];
-    }
-  } else {
-    deps.onAutoApproved(`${commands.length} writes (batch, auto-approved)`);
-  }
-
-  const pageDigest = await deps.pageDigest(signal);
-  const outcomes: VerifiedChannelOutcome[] = [];
-  for (let index = 0; index < commands.length; index++) {
-    const command = commands[index]!;
-    const intent = intents[index]!;
-    const targetColumn = columnOf(deps.witness, command[1]);
-    const boundTarget = intent.targetLabel ?? command.join(' ');
-    const credential = deps.issueCredential({
-      target: targetColumn ? `${boundTarget} in column "${targetColumn}"` : boundTarget,
-      columnVerified: targetColumn !== undefined,
-      pageDigest,
-      before: intent.before,
-      after: intent.after,
-      approvalMode,
-      permissionLevel: deps.permissionLevel(),
-      sensitivity: intent.sensitivity!.level,
-      ...(intent.sensitivity!.reason ? { sensitivityReason: intent.sensitivity!.reason } : {}),
-    });
-    const outcome = await deps.channel.write(executableWriteCommand(command), credential, signal);
-    if (outcome.kind === 'refused') {
-      outcomes.push(outcome);
-      break;
-    }
-    const readback = await readbackTarget(deps.perception, command, signal);
-    const verdict = judge(
-      command,
-      outcome.result,
-      { target: intent.targetLabel, before: intent.before, after: intent.after },
-      readback,
-    );
-    outcomes.push({ ...outcome, verdict });
-    if (verdict && !verdict.ok) break;
-  }
-  return outcomes;
-}
 
 /**
  * 完成单条浏览器写入的完整 Gate 流程：验证 ref 与元素类型、构造可读 intent、按权限确认，
@@ -930,9 +829,4 @@ function cardSummary(intent: WriteIntent): string {
   const target = intent.targetLabel ?? intent.args[1] ?? '?';
   const after = intent.after !== undefined ? ` → ${display(intent.after)}` : '';
   return `${intent.verb} ${target}${after}`;
-}
-
-function batchSummary(intents: readonly WriteIntent[], purpose: string | undefined): string {
-  if (purpose?.trim()) return purpose.trim();
-  return `batch: ${intents.length} writes`;
 }

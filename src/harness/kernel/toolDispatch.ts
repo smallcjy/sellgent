@@ -14,7 +14,7 @@ import type {
 } from '../gate/gate.js';
 import type { ApprovalReference } from '../gate/credential.js';
 import {
-  capabilityForTool,
+  capabilityForId,
   type ActiveCapabilitySet,
   type CapabilityManager,
 } from '../capability/host/manager.js';
@@ -571,11 +571,14 @@ export function decideToolRecovery(
   }
 
   if (action.invocation.kind === 'capability') {
-    const capability = capabilityForTool(action.toolName, current.capabilities);
+    const invocation = action.invocation;
+    const capability = capabilityForId(invocation.capabilityId, current.capabilities);
     if (
       capability
-      && capability.id === action.invocation.capabilityId
-      && capability.fingerprint === action.invocation.fingerprint
+      && capability.fingerprint === invocation.fingerprint
+      && capability.operations.some(
+        (operation) => operation.name === invocation.operationName,
+      )
     ) {
       return { kind: 'retry' };
     }

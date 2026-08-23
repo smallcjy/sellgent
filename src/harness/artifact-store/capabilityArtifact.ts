@@ -133,12 +133,9 @@ function validateDefinition(source: CapabilityPluginSource): void {
     invalid(`Capability ${definition.id} must declare at least one operation.`);
   }
   const names = new Set<string>();
-  const tools = new Set<string>();
   for (const operation of definition.operations) {
     if (names.has(operation.name)) invalid(`Capability ${definition.id} repeats operation ${operation.name}.`);
-    if (tools.has(operation.tool.name)) invalid(`Capability ${definition.id} repeats tool ${operation.tool.name}.`);
     names.add(operation.name);
-    tools.add(operation.tool.name);
     if (definition.kind === 'domain' && operation.effect !== 'read') {
       invalid(`Domain capability ${definition.id} cannot declare ${operation.effect}.`);
     }
@@ -152,14 +149,6 @@ function validateDefinition(source: CapabilityPluginSource): void {
     );
     if (!probe || probe.effect !== 'read') {
       invalid(`Page capability ${definition.id} activation must reference a read operation.`);
-    }
-  }
-  for (const verification of definition.verifications) {
-    const operation = definition.operations.find(
-      (candidate) => candidate.name === verification.operation,
-    );
-    if (!operation || operation.effect !== 'read') {
-      invalid(`Capability ${definition.id} verification must reference a read operation.`);
     }
   }
 }

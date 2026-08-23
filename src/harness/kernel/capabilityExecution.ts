@@ -11,12 +11,9 @@ import {
   type ActiveCapabilitySet,
   CapabilityManager,
   capabilityForId,
-  capabilityForTool,
 } from '../capability/host/manager.js';
 import { CapabilityRuntime } from '../capability/host/runtime.js';
 import type { InstalledCapability } from '../capability/sdk/types.js';
-import { rememberCapabilityExperience } from '../memory/memoryService.js';
-import { debugLog } from '../../runtime/logging/debug.js';
 import { renderResult } from './browserExecution.js';
 import { capabilityPurpose } from './toolProtocol.js';
 
@@ -60,9 +57,7 @@ export class CapabilityExecutor {
     lifecycle?: WriteLifecycle,
     signal?: AbortSignal,
   ): Promise<CapabilityExecutionResult> {
-    const capability = planned.operationName
-      ? capabilityForId(planned.capabilityId, disclosed.capabilities)
-      : capabilityForTool(planned.toolName, disclosed.capabilities);
+    const capability = capabilityForId(planned.capabilityId, disclosed.capabilities);
     if (!capability) return { kind: 'not_capability' };
     if (
       capability.id !== planned.capabilityId
@@ -74,14 +69,12 @@ export class CapabilityExecutor {
       };
     }
 
-    const allowed = planned.operationName
-      ? await this.deps.manager.allowsCapability(
-          disclosed,
-          planned.capabilityId,
-          planned.fingerprint,
-          signal,
-        )
-      : await this.deps.manager.allows(disclosed, planned.toolName, signal);
+    const allowed = await this.deps.manager.allowsCapability(
+      disclosed,
+      planned.capabilityId,
+      planned.fingerprint,
+      signal,
+    );
     if (!allowed) {
       return {
         kind: 'rejected',
@@ -91,9 +84,11 @@ export class CapabilityExecutor {
       };
     }
 
-    const resolved = planned.operationName
-      ? this.deps.runtime.bindOperation(capability, planned.operationName, planned.input)
-      : this.deps.runtime.bind(capability, planned.toolName, planned.input);
+    const resolved = this.deps.runtime.bindOperation(
+      capability,
+      planned.operationName,
+      planned.input,
+    );
     if (!resolved.ok) return { kind: 'rejected', content: resolved.message };
 
     const { invocation } = resolved;
@@ -105,20 +100,6 @@ export class CapabilityExecutor {
       const outcome = await this.deps.runtime.executeRead(invocation, signal);
       const ok = outcome.kind === 'ran' && outcome.result.exitCode === 0;
       this.deps.ui.onProgressDone?.(ok);
-      try {
-        const experience = await rememberCapabilityExperience(
-          capability,
-          operation.name,
-          outcome,
-        );
-        if (experience) {
-          debugLog(
-            `Capability experience recorded: ${capability.id}#${capability.fingerprint.slice(0, 12)} ${operation.name} read-only`,
-          );
-        }
-      } catch {
-        // Memory is an optional post-execution benefit and cannot break the user task.
-      }
       return this.result(capability, command, purpose, outcome, 0);
     }
 
@@ -154,8 +135,7 @@ export class CapabilityExecutor {
     const authorization = action.authorization;
     const reconciliation = action.reconciliation;
     if (
-      !planned.operationName
-      || action.status !== 'authorized'
+      action.status !== 'authorized'
       || authorization?.status !== 'approved'
       || reconciliation.kind !== 'capability_manifest'
       || reconciliation.capabilityId !== planned.capabilityId

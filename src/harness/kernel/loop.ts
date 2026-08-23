@@ -443,7 +443,6 @@ export class Kernel {
       const capability = capabilityForId(invocation.capabilityId, active.capabilities);
       const resolved = capability
         && capability.fingerprint === invocation.fingerprint
-        && invocation.operationName
         ? this.capabilityRuntime.bindOperation(
             capability,
             invocation.operationName,
@@ -1521,8 +1520,8 @@ function toolsetDigest(tools: readonly ChatCompletionTool[]): string {
 function capabilityBindings(active: ActiveCapabilitySet): RunCapabilityBinding[] {
   return active.capabilities.flatMap((capability) => (
     capability.operations.map((operation) => ({
-      toolName: operation.tool.name,
       capabilityId: capability.id,
+      operationName: operation.name,
       fingerprint: capability.fingerprint,
       effect: operation.effect,
     }))
