@@ -522,6 +522,28 @@ function requestedWindowedValues(
   skipColumns: readonly string[];
 } | { ok: false; message: string } {
   if (!isJsonObject(input)) return { ok: false, message: 'Capability input must be an object.' };
+  const knownColumns = new Set(columns.map((column) => column.key));
+  const collection = runtime.collection;
+  if (collection) {
+    if (!knownColumns.has(collection.column)) {
+      return { ok: false, message: `Requested collection column was not detected: ${collection.column}. Nothing was written.` };
+    }
+    const requested = input[collection.field];
+    if (!Array.isArray(requested) || requested.length === 0 || requested.some((item) => typeof item !== 'string' || !item.trim())) {
+      return { ok: false, message: `Capability input.${collection.field} must be a non-empty array of non-empty strings.` };
+    }
+    const normalized = (requested as readonly string[]).map((item) => item.trim()).sort();
+    if (new Set(normalized).size !== normalized.length) {
+      return { ok: false, message: `Capability input.${collection.field} must not contain duplicates.` };
+    }
+    const id = `${collection.row}\u0001${collection.column}\u00010`;
+    return {
+      ok: true,
+      values: [{ row: collection.row, column: collection.column, slot: 0, after: JSON.stringify(normalized) }],
+      exactIds: new Set([id]),
+      skipColumns: [],
+    };
+  }
   const values: WindowedTextRequestedValue[] = [];
   const uniform = new Set<string>();
   const requestedUniform = input.values;
@@ -545,7 +567,6 @@ function requestedWindowedValues(
       values.push({ column: specification.column, slot, after: item as string });
     }
   }
-  const knownColumns = new Set(columns.map((column) => column.key));
   const slotsByColumn = new Map<string, number>();
   for (const specification of Object.values(runtime.uniform)) {
     const prior = slotsByColumn.get(specification.column);
@@ -819,7 +840,11 @@ function windowedProgram(
   role: 'scan' | 'scroll' | 'seek' | 'text',
   values: Readonly<Record<string, unknown>> = {},
 ): string {
-  return renderCapabilityProgram(capability, runtime[role], values);
+  const context = runtime.context;
+  return renderCapabilityProgram(capability, runtime[role], {
+    ...(context ? { [context.token]: context.value } : {}),
+    ...values,
+  });
 }
 
 function isJsonObject(value: JsonValue): value is { readonly [key: string]: JsonValue } {

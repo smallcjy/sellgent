@@ -1,6 +1,6 @@
 ---
 id: aliexpress-sku-table
-description: Read, enumerate, and fill the virtual SKU table on AliExpress CSP product publish pages.
+description: Read and fill the virtual SKU table, including regional country selection, on AliExpress CSP product publish pages.
 activation:
   urlPatterns:
     - https://csp.aliexpress.com/ait/cn_pop/item_product/product_publish
@@ -111,6 +111,37 @@ operations:
           stock: { column: stock, slots: 1 }
           weight: { column: weight, slots: 1 }
           package: { column: package, slots: 3 }
+  - name: select-countries
+    effect: composite-write
+    progress: Select regional pricing countries
+    tool:
+      name: browser_regional_country_select
+      description: Replace the AliExpress regional-pricing country selection as one verified capability Action.
+      parameters:
+        type: object
+        properties:
+          countries:
+            type: array
+            minItems: 1
+            uniqueItems: true
+            items: { type: string }
+          purpose: { type: string }
+        required: [countries]
+        additionalProperties: false
+    runtime:
+      kind: windowed-text
+      scan: operations/enumerate.page.js
+      scroll: operations/enumerate.page.js
+      seek: operations/enumerate.page.js
+      text: operations/enumerate.page.js
+      context:
+        token: __SELLGENT_WINDOWED_CONTEXT__
+        value: aliexpress-regional-country-selection
+      input:
+        collection:
+          field: countries
+          row: regional-pricing
+          column: countries
 verification:
   - operation: enumerate
     assertions:
@@ -140,6 +171,11 @@ current snapshot shows only a few rows or the table looks small.
 - For text values in table cells, invoke operation `fill-text`. It handles
   complete virtual-table coverage, one durable manifest Action, confirmation,
   and readback. Do not use snapshot refs or `browser_batch` for any table cell.
+- Before filling regional prices, invoke operation `select-countries` with the
+  exact final `countries` array. It opens the regional-pricing selector,
+  replaces the whole selected set by country name, closes the selector, and
+  reads the complete final set back inside one durable manifest Action. Do not
+  open the selector or check countries one by one with browser commands.
 - When different cells need different values, use `cells` for a sparse change
   or `matrix` for a dense grid. Use the exact `rowKey` and `columnKey`
   returned by the `scan` / `enumerate` operations. You choose semantic cells

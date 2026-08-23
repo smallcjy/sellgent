@@ -123,10 +123,14 @@ function windowedTextRuntime(value: unknown, field: string): WindowedTextRuntime
     throw new Error(`Composite write capability operation must use ${field}.kind windowed-text.`);
   }
   const input = value.input;
-  if (!isRecord(input) || !isRecord(input.uniform)) {
-    throw new Error(`Capability frontmatter requires ${field}.input.uniform.`);
+  if (!isRecord(input)) {
+    throw new Error(`Capability frontmatter requires ${field}.input.`);
   }
-  const uniform = Object.fromEntries(Object.entries(input.uniform).map(([name, raw]) => {
+  const rawUniform = input.uniform ?? {};
+  if (!isRecord(rawUniform)) {
+    throw new Error(`Capability frontmatter ${field}.input.uniform must be a mapping.`);
+  }
+  const uniform = Object.fromEntries(Object.entries(rawUniform).map(([name, raw]) => {
     if (!isRecord(raw)) throw new Error(`${field}.input.uniform.${name} must be a mapping.`);
     const slots = raw.slots;
     if (!Number.isInteger(slots) || (slots as number) < 1) {
@@ -137,7 +141,34 @@ function windowedTextRuntime(value: unknown, field: string): WindowedTextRuntime
       slots: slots as number,
     }];
   }));
-  if (Object.keys(uniform).length === 0) throw new Error(`Capability frontmatter requires ${field}.input.uniform entries.`);
+  const rawCollection = input.collection;
+  const collection = rawCollection === undefined
+    ? undefined
+    : (() => {
+      if (!isRecord(rawCollection)) {
+        throw new Error(`Capability frontmatter ${field}.input.collection must be a mapping.`);
+      }
+      return {
+        field: requiredString(rawCollection.field, `${field}.input.collection.field`),
+        row: requiredString(rawCollection.row, `${field}.input.collection.row`),
+        column: requiredString(rawCollection.column, `${field}.input.collection.column`),
+      };
+    })();
+  if (Object.keys(uniform).length === 0 && !collection) {
+    throw new Error(`Capability frontmatter requires ${field}.input.uniform entries or one collection adapter.`);
+  }
+  const rawContext = value.context;
+  const context = rawContext === undefined
+    ? undefined
+    : (() => {
+      if (!isRecord(rawContext)) {
+        throw new Error(`Capability frontmatter ${field}.context must be a mapping.`);
+      }
+      return {
+        token: programInputToken(rawContext.token, `${field}.context.token`),
+        value: jsonValue(rawContext.value, `${field}.context.value`),
+      };
+    })();
   return {
     kind: 'windowed-text',
     scan: requiredString(value.scan, `${field}.scan`),
@@ -145,6 +176,8 @@ function windowedTextRuntime(value: unknown, field: string): WindowedTextRuntime
     seek: requiredString(value.seek, `${field}.seek`),
     text: requiredString(value.text, `${field}.text`),
     uniform,
+    ...(collection ? { collection } : {}),
+    ...(context ? { context } : {}),
   };
 }
 
@@ -345,6 +378,19 @@ export function loadCapability(dir: string, document: string): InstalledPageCapa
         'invalid-program',
         `Capability program ${operation.program} must contain exactly one ${operation.inputToken} placeholder.`,
       );
+    }
+  }
+  for (const operation of frontmatter.operations) {
+    const context = operation.windowedText?.context;
+    if (!context) continue;
+    for (const program of new Set(operation.programs)) {
+      const source = programs.get(program)!;
+      if (source.split(context.token).length !== 2) {
+        throw new CapabilityArtifactError(
+          'invalid-program',
+          `Capability program ${program} must contain exactly one ${context.token} placeholder.`,
+        );
+      }
     }
   }
   const fingerprint = capabilityDigest([

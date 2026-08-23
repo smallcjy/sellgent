@@ -42,6 +42,15 @@ export interface WindowedTextRuntime {
   readonly seek: string;
   readonly text: string;
   readonly uniform: Readonly<Record<string, { readonly column: string; readonly slots: number }>>;
+  readonly collection?: {
+    readonly field: string;
+    readonly row: string;
+    readonly column: string;
+  };
+  readonly context?: {
+    readonly token: string;
+    readonly value: JsonValue;
+  };
 }
 
 /** 页面是否可激活 Capability 的探测协议；URL 匹配只是候选条件，断言必须全部成立。 */
