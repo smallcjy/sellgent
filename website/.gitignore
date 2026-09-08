@@ -1,0 +1,7 @@
+node_modules/
+.docusaurus/
+build/
+static/llms.txt
+static/llms-full.txt
+static/source-map.json
+docs/reference/environment.mdx

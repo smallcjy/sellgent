@@ -8,6 +8,8 @@ Sellgent 是一个本地运行的浏览器 agent CLI。你告诉它想完成什�
 
 [快速开始](#快速开始) · [安全边界](#安全边界) · [日常使用](#日常使用) · [开发](#开发)
 
+开发者文档站源码位于 [website/](website/README.md)，包含组件架构、Agent Harness 工程与设计记录。运行 `npm --prefix website ci`、`npm --prefix website start` 可在本地阅读；发布流程见 [部署文档](website/docs/developer-guide/publishing.md)。
+
 ## 先跑一次
 
 下面来自当前版本的一次真实只读运行，省略了 spinner、ANSI 控制字符和 evidence ID：
